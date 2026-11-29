@@ -1220,21 +1220,21 @@ func TestApplyReportsEveryInvalidKey(t *testing.T) {
 // with peertube-plugin-categories (which deletes the stock entries and adds its
 // own at higher ids) has every category rejected.
 func TestCustomCategoriesReplaceBuiltins(t *testing.T) {
-	if _, err := parseCustomCategory("51:Giantess"); err != nil {
+	if _, err := parseCustomCategory("51:Tutorials"); err != nil {
 		t.Fatalf("parse valid entry: %v", err)
 	}
 	if opt, _ := parseCustomCategory(" 64 : Sound: Track "); opt.ID != "64" || opt.Label != "Sound: Track" {
 		t.Errorf("label may contain a colon; got id=%q label=%q", opt.ID, opt.Label)
 	}
-	for _, bad := range []string{"Giantess", "51:", ":Giantess", "5a:Nope", ""} {
+	for _, bad := range []string{"Tutorials", "51:", ":Tutorials", "5a:Nope", ""} {
 		if _, err := parseCustomCategory(bad); err == nil {
 			t.Errorf("parseCustomCategory(%q) accepted a malformed entry", bad)
 		}
 	}
-	if err := validateCustomCategories(`["51:Giantess","51:Dup"]`); err == nil {
+	if err := validateCustomCategories(`["51:Tutorials","51:Dup"]`); err == nil {
 		t.Error("duplicate ids must be rejected; the effective set would depend on order")
 	}
-	if err := validateCustomCategories(`["51:Giantess","52:Shrunken"]`); err != nil {
+	if err := validateCustomCategories(`["51:Tutorials","52:Shorts"]`); err != nil {
 		t.Errorf("valid list rejected: %v", err)
 	}
 }

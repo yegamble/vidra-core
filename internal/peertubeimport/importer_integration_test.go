@@ -54,7 +54,7 @@ const secretPrivKeyAlice = "PRIVKEY-ALICE-DO-NOT-LOG"
 // LIVE instance stores: the taxonomy sits in the JSON settings column as a
 // STRING that is itself JSON, so it has to be decoded twice. The stock ids are
 // all deleted and the instance's own are added above them.
-const sourceCategorySettings = `{"json-categories-as-text": "{\"add\":[{\"key\":51,\"label\":\"Giantess\"},{\"key\":52,\"label\":\"Shrunken\"}],\"delete\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]}"}`
+const sourceCategorySettings = `{"json-categories-as-text": "{\"add\":[{\"key\":51,\"label\":\"Tutorials\"},{\"key\":52,\"label\":\"Shorts\"}],\"delete\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]}"}`
 
 func TestPeerTubeImportEndToEnd(t *testing.T) {
 	for _, version := range []int{800, 1040, 1130} {
@@ -242,7 +242,7 @@ func testPeerTubeImportEndToEnd(t *testing.T, sourceVersion int) {
 	// category ids the videos carry mean something. Video 1 carries category 1 —
 	// deleted on the source — so it reads as no category rather than as "Music",
 	// exactly as it did on the instance it came from.
-	if got := readInstanceSetting(t, ctx, dest, "instance_custom_categories"); got != `["51:Giantess","52:Shrunken"]` {
+	if got := readInstanceSetting(t, ctx, dest, "instance_custom_categories"); got != `["51:Tutorials","52:Shorts"]` {
 		t.Errorf("instance_custom_categories = %s, want the source's own two categories", got)
 	}
 
@@ -1128,7 +1128,7 @@ func TestPeerTubeImportSourceAuthoritativeResync(t *testing.T) {
 
 	// The taxonomy the operator replaced by hand is overwritten, because that is
 	// what asking for the source to win means.
-	if got := readInstanceSetting(t, ctx, dest, "instance_custom_categories"); got != `["51:Giantess","52:Shrunken"]` {
+	if got := readInstanceSetting(t, ctx, dest, "instance_custom_categories"); got != `["51:Tutorials","52:Shorts"]` {
 		t.Errorf("instance_custom_categories = %s, want the source's taxonomy", got)
 	}
 
@@ -1288,7 +1288,7 @@ func TestImportCategoryTaxonomyIsRerunSafe(t *testing.T) {
 		t.Fatalf("preflight: %v", err)
 	}
 	const key = "instance_custom_categories"
-	const sourceTaxonomy = `["51:Giantess","52:Shrunken"]`
+	const sourceTaxonomy = `["51:Tutorials","52:Shorts"]`
 	// Rewriting the source's plugin settings is the TEST's doing; the importer's
 	// own connection to the source is read-only.
 	setSourceTaxonomy := func(taxonomy string) {
@@ -1339,7 +1339,7 @@ func TestImportCategoryTaxonomyIsRerunSafe(t *testing.T) {
 
 	// 3. The source adds a category before the next run. The stored value is
 	//    still the one the import wrote, so the import updates its own value.
-	setSourceTaxonomy(`{"add":[{"key":51,"label":"Giantess"},{"key":52,"label":"Shrunken"},{"key":53,"label":"Growth"}],` + allStockDeleted + `}`)
+	setSourceTaxonomy(`{"add":[{"key":51,"label":"Tutorials"},{"key":52,"label":"Shorts"},{"key":53,"label":"Reviews"}],` + allStockDeleted + `}`)
 	report, err = imp.Run(ctx, version, nil)
 	if err != nil {
 		t.Fatalf("third run: %v", err)
@@ -1347,7 +1347,7 @@ func TestImportCategoryTaxonomyIsRerunSafe(t *testing.T) {
 	if got := report.Entities[KindCategoryTaxonomy].Imported; got != 1 {
 		t.Errorf("category taxonomy imported = %d, want 1 (the source gained a category)", got)
 	}
-	if got := readInstanceSetting(t, ctx, dest, key); got != `["51:Giantess","52:Shrunken","53:Growth"]` {
+	if got := readInstanceSetting(t, ctx, dest, key); got != `["51:Tutorials","52:Shorts","53:Reviews"]` {
 		t.Fatalf("after the source moved = %s, want the new category carried", got)
 	}
 
@@ -1362,7 +1362,7 @@ func TestImportCategoryTaxonomyIsRerunSafe(t *testing.T) {
 	if got := report.Entities[KindCategoryTaxonomy]; got.Unsupported != 1 || got.Imported != 0 {
 		t.Errorf("run against an empty source taxonomy reported %+v, want 1 unsupported / 0 imported", got)
 	}
-	if got := readInstanceSetting(t, ctx, dest, key); got != `["51:Giantess","52:Shrunken","53:Growth"]` {
+	if got := readInstanceSetting(t, ctx, dest, key); got != `["51:Tutorials","52:Shorts","53:Reviews"]` {
 		t.Fatalf("after an empty source taxonomy = %s, want the carried taxonomy left standing", got)
 	}
 
@@ -1370,7 +1370,7 @@ func TestImportCategoryTaxonomyIsRerunSafe(t *testing.T) {
 	//     the import's OWN value — which it only can be if the runs that wrote
 	//     nothing preserved the ledger's memory of what was applied instead of
 	//     blanking it.
-	setSourceTaxonomy(`{"add":[{"key":51,"label":"Giantess"},{"key":52,"label":"Shrunken"}],` + allStockDeleted + `}`)
+	setSourceTaxonomy(`{"add":[{"key":51,"label":"Tutorials"},{"key":52,"label":"Shorts"}],` + allStockDeleted + `}`)
 	report, err = imp.Run(ctx, version, nil)
 	if err != nil {
 		t.Fatalf("run after the source defined categories again: %v", err)
@@ -1385,9 +1385,9 @@ func TestImportCategoryTaxonomyIsRerunSafe(t *testing.T) {
 	// 4. The OPERATOR edits the taxonomy. From here the import must never touch
 	//    it again, however much the source moves — a scheduled import that
 	//    overwrites this every night is a nightly silent undo of a human's work.
-	const operatorTaxonomy = `["51:Giantess","52:Shrunken","99:Operator's Own"]`
+	const operatorTaxonomy = `["51:Tutorials","52:Shorts","99:Operator's Own"]`
 	mustExec(t, ctx, dest, `UPDATE instance_settings SET value=$1 WHERE key=$2`, operatorTaxonomy, key)
-	setSourceTaxonomy(`{"add":[{"key":51,"label":"Giantess"},{"key":54,"label":"Later"}],` + allStockDeleted + `}`)
+	setSourceTaxonomy(`{"add":[{"key":51,"label":"Tutorials"},{"key":54,"label":"Later"}],` + allStockDeleted + `}`)
 	report, err = imp.Run(ctx, version, nil)
 	if err != nil {
 		t.Fatalf("fourth run: %v", err)
