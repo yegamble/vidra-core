@@ -2,7 +2,7 @@
 
 Date: **2026-11-03**. **PASS within the native source-fixture scope below.**
 This verifies the importer source gate through schema **1130**. It does not
-qualify a published Vidra image or the BetaSite production database.
+qualify a published Vidra image or any production database.
 
 ## Upstream identity and fixture
 

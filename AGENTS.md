@@ -119,6 +119,13 @@ If docker is unavailable, say so plainly in the PR — and ALWAYS run
 7. **Do not bump dependencies** (Dependabot owns bumps — except the smallest
    upgrade that clears a `govulncheck` finding), do not touch
    `.github/workflows`, never commit secrets or `.env` files.
+8. **Never name a real deployment.** No file, commit message, branch
+   name, tag, PR title or PR body in this repo may name a real instance, its
+   domains, hosts, buckets, operator, or the kind of content it carries. Write
+   `example.com`, `ExampleTube`, "a private beta", "the production instance".
+   Operator records for a specific deployment live in a private repo, never
+   here: this repo is public and every such name becomes a permanent, searchable
+   link between the software and the people running it.
 
 ## Git hygiene — finished means merged (all agents / AI tools)
 
