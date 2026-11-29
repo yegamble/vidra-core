@@ -14,7 +14,7 @@ import (
 // which is silent — the import would carry category ids that validate against
 // nothing and nobody would see an error.
 const liveSettingsBlob = `{
-	"json-categories-as-text": "{\"add\":[{\"key\":51,\"label\":\"Giantess\"},{\"key\":52,\"label\":\"Shrunken\"}],\"delete\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]}"
+	"json-categories-as-text": "{\"add\":[{\"key\":51,\"label\":\"Tutorials\"},{\"key\":52,\"label\":\"Shorts\"}],\"delete\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]}"
 }`
 
 func TestParsePluginCategoriesDoubleEncoded(t *testing.T) {
@@ -22,7 +22,7 @@ func TestParsePluginCategoriesDoubleEncoded(t *testing.T) {
 	if !ok {
 		t.Fatal("the plugin settings were not recognised as a taxonomy")
 	}
-	if len(tax.Add) != 2 || tax.Add[0] != (SourceCategory{ID: 51, Label: "Giantess"}) || tax.Add[1].ID != 52 {
+	if len(tax.Add) != 2 || tax.Add[0] != (SourceCategory{ID: 51, Label: "Tutorials"}) || tax.Add[1].ID != 52 {
 		t.Fatalf("add = %+v, want the two custom categories", tax.Add)
 	}
 	if len(tax.Delete) != 18 || tax.Delete[0] != 1 || tax.Delete[17] != 18 {
@@ -63,7 +63,7 @@ func TestFoldCategoriesAddAndDelete(t *testing.T) {
 		t.Fatal("parse failed")
 	}
 	got := foldCategories(video.Categories, tax)
-	want := []video.ConfigOption{{ID: "51", Label: "Giantess"}, {ID: "52", Label: "Shrunken"}}
+	want := []video.ConfigOption{{ID: "51", Label: "Tutorials"}, {ID: "52", Label: "Shorts"}}
 	if !sameCategories(got, want) {
 		t.Fatalf("effective taxonomy = %+v, want only the instance's own two", got)
 	}
@@ -74,7 +74,7 @@ func TestFoldCategoriesKeepsUndeletedBuiltinsInNumericOrder(t *testing.T) {
 	// the order is NUMERIC — "10" sorting before "2" would be a taxonomy in a
 	// nonsense order.
 	got := foldCategories(video.Categories, SourceCategoryTaxonomy{
-		Add:    []SourceCategory{{ID: 51, Label: "Giantess"}},
+		Add:    []SourceCategory{{ID: 51, Label: "Tutorials"}},
 		Delete: []int{1, 18},
 	})
 	if len(got) != 17 {
@@ -129,7 +129,7 @@ func TestCarriedTaxonomyValidatesAndReadsBack(t *testing.T) {
 	if err := instancesettings.Validate(instancesettings.KeyInstanceCustomCategories, value); err != nil {
 		t.Fatalf("carried taxonomy rejected by the setting it is written to: %v", err)
 	}
-	if want := `["51:Giantess","52:Shrunken"]`; value != want {
+	if want := `["51:Tutorials","52:Shorts"]`; value != want {
 		t.Fatalf("stored value = %s, want %s", value, want)
 	}
 }
@@ -138,8 +138,8 @@ func TestCarriedTaxonomyValidatesAndReadsBack(t *testing.T) {
 // so every one of these happens repeatedly against a target that may have been
 // edited in between.
 func TestDecideTaxonomyRerunMatrix(t *testing.T) {
-	const source = `["51:Giantess"]`
-	const moved = `["51:Giantess","52:Shrunken"]`
+	const source = `["51:Tutorials"]`
+	const moved = `["51:Tutorials","52:Shorts"]`
 	cases := []struct {
 		name            string
 		desired         string
@@ -173,7 +173,7 @@ func TestDecideTaxonomyRerunMatrix(t *testing.T) {
 		{
 			name:            "an operator edited the taxonomy",
 			desired:         moved,
-			target:          taxonomyTarget{current: `["51:Giantesses (edited)"]`, hasOverride: true, applied: source},
+			target:          taxonomyTarget{current: `["51:Tutorials (edited)"]`, hasOverride: true, applied: source},
 			gapFill:         taxonomyOperatorOwned,
 			sourceAuthority: taxonomyWrite,
 			why:             "the default never clobbers; the operator asking for the source to win is the only thing that changes it",

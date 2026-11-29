@@ -53,7 +53,7 @@ func TestCategoryProviderReplacesBuiltins(t *testing.T) {
 	}
 
 	SetCategoryProvider(func() []ConfigOption {
-		return []ConfigOption{{ID: "51", Label: "Giantess"}, {ID: "65", Label: "Giant (Men)"}}
+		return []ConfigOption{{ID: "51", Label: "Tutorials"}, {ID: "65", Label: "Talks (Live)"}}
 	})
 	if !IsCategory("51") || !IsCategory("65") {
 		t.Error("provider ids must validate")
@@ -61,7 +61,7 @@ func TestCategoryProviderReplacesBuiltins(t *testing.T) {
 	if IsCategory("1") {
 		t.Error("a provider REPLACES the built-ins; stock ids must stop validating")
 	}
-	if got := CategoryOptions(); len(got) != 2 || got[0].Label != "Giantess" {
+	if got := CategoryOptions(); len(got) != 2 || got[0].Label != "Tutorials" {
 		t.Errorf("CategoryOptions() = %+v, want the provider's set with labels", got)
 	}
 
