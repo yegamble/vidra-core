@@ -272,6 +272,7 @@ func (s *Server) downloadStoredVideoFile(c *echo.Context, kind, fallbackName str
 		key:         f.StorageKey,
 		contentType: f.ContentType,
 		class:       delivery.ClassDownload,
+		size:        f.SizeBytes,
 		filename:    filename,
 		eligible:    s.publicDownload(v),
 		notFound:    "video not found",
@@ -407,6 +408,7 @@ func (s *Server) handleStreamVideoWebM(c *echo.Context) error {
 		key:         f.StorageKey,
 		contentType: f.ContentType,
 		class:       delivery.ClassWebM,
+		size:        f.SizeBytes,
 		eligible:    s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive),
 		notFound:    "video not found",
 	})

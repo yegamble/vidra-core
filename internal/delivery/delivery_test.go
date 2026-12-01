@@ -762,3 +762,57 @@ func TestPurgeFailureDoesNotBreakServing(t *testing.T) {
 		}
 	}
 }
+
+// TestCDNSourceObjectSizeFence. An edge has a largest object it will store, and
+// past it the edge is not merely useless but harmful: measured against a
+// shared-plan edge, a ranged request for an object over the limit was
+// intermittently answered 200 with the WHOLE object — the edge drops the Range
+// header to attempt a cache fill, cannot store the result, and streams all of
+// it to a player that asked for one megabyte, with every byte still crossing
+// the origin. So an object the caller knows to be over the limit is never sent
+// to the edge; the next source (or the api-proxy, which honours Range) serves.
+func TestCDNSourceObjectSizeFence(t *testing.T) {
+	const limit = 512 << 20
+	original := Request{
+		ObjectKey: "web-videos/x.mp4", Path: "/api/v1/videos/x/original",
+		Class: ClassOriginal, Eligible: true, ContentType: "video/mp4",
+	}
+	cases := []struct {
+		name  string
+		limit int64
+		size  int64
+		want  []SourceKind
+	}{
+		{"over the limit: never the edge", limit, limit + 1, []SourceKind{SourceAPIProxy}},
+		{"exactly the limit: the edge can store it", limit, limit, []SourceKind{SourceCDN, SourceAPIProxy}},
+		{"under the limit", limit, 1 << 20, []SourceKind{SourceCDN, SourceAPIProxy}},
+		// Unknown is not "large". Most routes (thumbnails, segments) never say,
+		// and a fence that fired on silence would take the edge away from them.
+		{"size unknown: the edge is offered", limit, 0, []SourceKind{SourceCDN, SourceAPIProxy}},
+		{"no limit configured: any size goes to the edge", 0, 8 << 30, []SourceKind{SourceCDN, SourceAPIProxy}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := original
+			req.Size = tc.size
+			got := kinds(New(WithCDN(edgeOK, nil, nil), WithCDNMaxObjectBytes(tc.limit)).Resolve(context.Background(), req))
+			if !sameKinds(got, tc.want...) {
+				t.Fatalf("sources = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// The fence removes the EDGE, not the redirect: an oversized object still
+	// goes straight to the object store when direct delivery is on, which is
+	// the one path that takes its bytes off the instance entirely.
+	presigner := &stubResponsePresigner{stubPresigner: stubPresigner{url: "https://s3.example/o"}}
+	req := original
+	req.Size = limit + 1
+	got := kinds(New(
+		WithCDN(edgeOK, nil, nil), WithCDNMaxObjectBytes(limit),
+		WithPresign(presigner, time.Minute, nil),
+	).Resolve(context.Background(), req))
+	if !sameKinds(got, SourcePresigned, SourceAPIProxy) {
+		t.Fatalf("sources = %v, want presigned then api-proxy", got)
+	}
+}

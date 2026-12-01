@@ -1919,6 +1919,9 @@ func TestLoadCDNDeliveryDefaults(t *testing.T) {
 		cfg.DeliveryCDNPurgeMethod != "" {
 		t.Errorf("CDN delivery is not inert by default: %+v", cfg.DeliveryCDNBaseURL)
 	}
+	if cfg.DeliveryCDNMaxObjectBytes != 512<<20 {
+		t.Errorf("DELIVERY_CDN_MAX_OBJECT_BYTES default = %d, want 512 MiB", cfg.DeliveryCDNMaxObjectBytes)
+	}
 	if cfg.DeliveryCDNPurgeTimeout != defaultCDNPurgeTimeout {
 		t.Errorf("DELIVERY_CDN_PURGE_TIMEOUT default = %v, want %v",
 			cfg.DeliveryCDNPurgeTimeout, defaultCDNPurgeTimeout)
@@ -2113,6 +2116,21 @@ func TestLoadCDNValidation(t *testing.T) {
 			env: map[string]string{
 				"DELIVERY_CDN_BASE_URL":      "https://cdn.example.com",
 				"DELIVERY_CDN_PURGE_TIMEOUT": "0s",
+			},
+			wantErr: true,
+		},
+		{
+			name: "edge object limit off",
+			env: map[string]string{
+				"DELIVERY_CDN_BASE_URL":         "https://cdn.example.com",
+				"DELIVERY_CDN_MAX_OBJECT_BYTES": "0",
+			},
+		},
+		{
+			name: "negative edge object limit",
+			env: map[string]string{
+				"DELIVERY_CDN_BASE_URL":         "https://cdn.example.com",
+				"DELIVERY_CDN_MAX_OBJECT_BYTES": "-1",
 			},
 			wantErr: true,
 		},

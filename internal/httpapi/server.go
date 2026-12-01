@@ -289,8 +289,12 @@ type Server struct {
 	// mediaCDNEdge / mediaCDNPurge are the configured CDN, passed as opaque
 	// funcs so neither this package nor internal/delivery learns the name of a
 	// provider (phase-4 item 2). Both nil — the default — means no CDN source.
-	mediaCDNEdge  delivery.CDNLookup
-	mediaCDNPurge delivery.CDNPurge
+	mediaCDNEdge delivery.CDNLookup
+	// mediaCDNMaxObject is the largest object the edge is offered; 0 is no
+	// limit. See WithDeliveryCDNMaxObjectBytes.
+	mediaCDNMaxObject int64
+	edgeSizes         edgeSizeCache
+	mediaCDNPurge     delivery.CDNPurge
 	// cdnPurgeAvailable reports whether that CDN has an invalidation path
 	// (WithCDNPurgeAvailable); nil = no.
 	cdnPurgeAvailable func() bool
@@ -840,6 +844,15 @@ func WithDeliveryCDN(edge delivery.CDNLookup, purge delivery.CDNPurge) Option {
 		s.mediaCDNEdge = edge
 		s.mediaCDNPurge = purge
 	}
+}
+
+// WithDeliveryCDNMaxObjectBytes sets the largest object a viewer is redirected
+// to the edge for (DELIVERY_CDN_MAX_OBJECT_BYTES). An edge will not STORE an
+// object past its own limit, and a redirect to one buys nothing but a second
+// hop — see delivery.WithCDNMaxObjectBytes for what it was measured to cost.
+// n <= 0 is no limit.
+func WithDeliveryCDNMaxObjectBytes(n int64) Option {
+	return func(s *Server) { s.mediaCDNMaxObject = n }
 }
 
 // WithCDNPurgeAvailable tells the server whether the wired CDN can invalidate
