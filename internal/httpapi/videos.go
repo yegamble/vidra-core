@@ -1710,7 +1710,9 @@ func (s *Server) handleGetVideoThumbnail(c *echo.Context) error {
 // http.ServeContent so Range, conditional, and 206 handling come for free.
 // A backend without a path can still return a seekable reader from Open (the
 // S3 backend does — seeks become ranged GETs), which gets the same
-// http.ServeContent treatment; only a plain reader degrades to a full-body 200.
+// http.ServeContent treatment, conditional requests included when the reader
+// carries the store's validators (storage.ObjectValidators); only a plain
+// reader degrades to a full-body 200.
 func (s *Server) serveStoredObjectNamed(c *echo.Context, key, contentType, notFoundMsg string) error {
 	if s.media == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "media storage not configured")
@@ -1747,9 +1749,21 @@ func (s *Server) serveStoredObjectNamed(c *echo.Context, key, contentType, notFo
 	}
 	defer func() { _ = rc.Close() }()
 	if rs, ok := rc.(io.ReadSeeker); ok {
-		// Zero modtime suppresses Last-Modified/conditional handling; the name
-		// is unused because Content-Type is already set above.
-		http.ServeContent(c.Response(), c.Request(), "", time.Time{}, rs)
+		// The store's validators, when its reader carries them, are what make
+		// a conditional request answerable with a 304. Every cache policy this
+		// api emits ends in must-revalidate, so without them "revalidate" means
+		// "send the whole object again" — to each browser, and to a CDN edge
+		// for every object each time its window lapses. A reader with none
+		// leaves the zero modtime, which suppresses conditional handling. The
+		// name is unused because Content-Type is already set above.
+		var modTime time.Time
+		if v, ok := rc.(storage.ObjectValidators); ok {
+			if tag := v.ETag(); tag != "" {
+				c.Response().Header().Set("ETag", `"`+tag+`"`)
+			}
+			modTime = v.ModTime()
+		}
+		http.ServeContent(c.Response(), c.Request(), "", modTime, rs)
 		return nil
 	}
 	c.Response().WriteHeader(http.StatusOK)
