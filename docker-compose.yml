@@ -640,6 +640,7 @@ x-api-env: &api-env
   DELIVERY_CDN_PURGE_HEADER: ${DELIVERY_CDN_PURGE_HEADER:-}
   DELIVERY_CDN_PURGE_TOKEN: ${DELIVERY_CDN_PURGE_TOKEN:-}
   DELIVERY_CDN_PURGE_TIMEOUT: ${DELIVERY_CDN_PURGE_TIMEOUT:-10s}
+  DELIVERY_CDN_MAX_OBJECT_BYTES: ${DELIVERY_CDN_MAX_OBJECT_BYTES:-536870912}
   # The DURABLE purge queue's retry ladder. A purge the edge REFUSES is retried
   # at CDN_PURGE_RETRY_BASE, doubling per attempt already spent and capped at
   # CDN_PURGE_RETRY_MAX, until CDN_PURGE_MAX_ATTEMPTS is reached — then the job

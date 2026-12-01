@@ -259,6 +259,11 @@ type Request struct {
 	// (the redirect would put a credential in front of a credential) and its
 	// response is never stored.
 	Credentialed bool
+	// Size is the object's byte length when the caller already knows it, and 0
+	// when it does not. It exists for one fence — WithCDNMaxObjectBytes — and
+	// "unknown" deliberately reads as "not large": most routes serve objects
+	// that are small by construction and never say.
+	Size int64
 	// MirrorClass is the peer-mirror media class as an opaque token (the
 	// httpapi adapter passes ipfsmirror.MediaClass through it, so this package
 	// keeps no dependency on the mirror). Empty means "this route has no mirror

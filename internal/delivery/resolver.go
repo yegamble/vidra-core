@@ -91,9 +91,10 @@ type chain struct {
 	mirror        MirrorLookup
 	mirrorEnabled func() bool
 
-	cdn        CDNLookup
-	cdnPurge   CDNPurge
-	cdnEnabled func() bool
+	cdn          CDNLookup
+	cdnPurge     CDNPurge
+	cdnEnabled   func() bool
+	cdnMaxObject int64
 
 	presigner      storage.Presigner
 	presignEnabled func() bool
@@ -150,6 +151,22 @@ func WithCDN(edge CDNLookup, purge CDNPurge, enabled func() bool) Option {
 		c.cdnPurge = purge
 		c.cdnEnabled = enabled
 	}
+}
+
+// WithCDNMaxObjectBytes sets the largest object the edge is offered. n <= 0
+// means no limit.
+//
+// An edge has a largest object it will STORE, and an object past it gains
+// nothing from the hop and can lose a great deal: an edge that attempts a cache
+// fill drops the viewer's Range header to fetch the whole object, finds it
+// cannot keep it, and — measured on a shared-plan edge — intermittently answers
+// the ranged request 200 with all of it. Every one of those bytes still crosses
+// the origin, so the redirect bought a second hop and a broken Range contract.
+//
+// The fence needs Request.Size, and a request that does not state one is
+// offered the edge as before.
+func WithCDNMaxObjectBytes(n int64) Option {
+	return func(c *chain) { c.cdnMaxObject = n }
 }
 
 // WithPresign wires the presigned-URL source.
@@ -290,6 +307,9 @@ func (c *chain) cdnSource(ctx context.Context, req Request) (Source, bool) {
 		return Source{}, false
 	}
 	if !Redirectable(req.Class) || !req.Eligible || req.Credentialed {
+		return Source{}, false
+	}
+	if c.cdnMaxObject > 0 && req.Size > c.cdnMaxObject {
 		return Source{}, false
 	}
 	if c.cdnEnabled != nil && !c.cdnEnabled() {

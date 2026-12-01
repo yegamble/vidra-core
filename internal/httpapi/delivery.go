@@ -3,6 +3,9 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"path"
+	"sync"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
@@ -40,6 +43,10 @@ type mediaAsset struct {
 	// suppresses the gateway source entirely — it is not a lookup that returns
 	// nothing, it is a lookup that never happens.
 	mirrorClass ipfsmirror.MediaClass
+	// size is the object's byte length when the route already holds it (a
+	// video_files row), else 0. serveMediaAsset measures the rest itself — see
+	// edgeObjectSize.
+	size int64
 	// eligible is the caller's public-and-published assertion. See above.
 	eligible bool
 	// versioned reports a generation-versioned request URL (HLS only today).
@@ -71,6 +78,7 @@ func (s *Server) newDeliveryResolver() delivery.Resolver {
 	// make impossible to assemble by accident.
 	if s.mediaCDNEdge != nil {
 		opts = append(opts, delivery.WithCDN(s.mediaCDNEdge, s.mediaCDNPurge, s.cdnDeliveryEnabled))
+		opts = append(opts, delivery.WithCDNMaxObjectBytes(s.mediaCDNMaxObject))
 	}
 	// No presigner wired (local storage, or a migration fallback is active —
 	// see cmd/api) means the presigned source simply does not exist.
@@ -163,6 +171,7 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 		MirrorClass:  string(a.mirrorClass),
 		ContentType:  a.contentType,
 	}
+	req.Size = s.edgeObjectSize(c.Request().Context(), a, req)
 	if a.filename != "" {
 		req.ContentDisposition = attachmentHeader(a.filename)
 	}
@@ -191,6 +200,84 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 	// the bytes is the only safe interpretation if that contract were ever
 	// broken, so say so rather than 500.
 	return s.serveStoredObjectNamed(c, a.key, a.contentType, a.notFound)
+}
+
+// edgeObjectSize is the size the resolver's edge fence compares against the
+// configured limit, or 0 for "not known, and not worth finding out".
+//
+// A row's size wins. Everything else is measured in the store, but ONLY when the
+// answer could change the outcome: a limit is configured, the request is one
+// the edge could be offered at all, and the object is a whole media file. The
+// last test is the one that keeps this off the hot path — a transcoder segment
+// (.ts, .m4s) and every image are small by construction, and one metadata call
+// per segment request would cost more than the fence saves. What is left is the
+// download and progressive files and the imported single-file renditions, which
+// are exactly the objects that run to gigabytes.
+//
+// A failed or impossible measurement is 0: the edge is offered, as it was
+// before this fence existed.
+func (s *Server) edgeObjectSize(ctx context.Context, a mediaAsset, req delivery.Request) int64 {
+	if a.size > 0 {
+		return a.size
+	}
+	if s.mediaCDNMaxObject <= 0 || s.mediaCDNEdge == nil || req.FromEdge || !req.Eligible || req.Credentialed {
+		return 0
+	}
+	switch path.Ext(a.key) {
+	case ".mp4", ".webm", ".m4a", ".mkv", ".mov":
+	default:
+		return 0
+	}
+	if size, ok := s.edgeSizes.get(a.key); ok {
+		return size
+	}
+	size, ok, err := s.downloadObjectSize(ctx, a.key)
+	if err != nil || !ok {
+		return 0
+	}
+	s.edgeSizes.put(a.key, size)
+	return size
+}
+
+// edgeSizeCache remembers measured object sizes so the fence costs one metadata
+// call per object rather than one per request — a player walks a single-file
+// rendition in dozens of ranged requests, each of which arrives here.
+//
+// Entries expire (a key can be overwritten by a replace) and the map is simply
+// dropped when full: it is a cost optimisation, and losing it costs one
+// metadata call per object, never a wrong answer for longer than the TTL.
+type edgeSizeCache struct {
+	mu sync.Mutex
+	m  map[string]edgeSizeEntry
+}
+
+type edgeSizeEntry struct {
+	size int64
+	at   time.Time
+}
+
+const (
+	edgeSizeCacheTTL = 10 * time.Minute
+	edgeSizeCacheMax = 16384
+)
+
+func (c *edgeSizeCache) get(key string) (int64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.m[key]
+	if !ok || time.Since(e.at) > edgeSizeCacheTTL {
+		return 0, false
+	}
+	return e.size, true
+}
+
+func (c *edgeSizeCache) put(key string, size int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.m == nil || len(c.m) >= edgeSizeCacheMax {
+		c.m = make(map[string]edgeSizeEntry)
+	}
+	c.m[key] = edgeSizeEntry{size: size, at: time.Now()}
 }
 
 // mediaObjectNotFound is the 404 for a media route whose object is absent from

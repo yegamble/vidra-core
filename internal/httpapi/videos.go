@@ -1666,6 +1666,7 @@ func (s *Server) handleStreamVideoOriginal(c *echo.Context) error {
 		key:         f.StorageKey,
 		contentType: f.ContentType,
 		class:       delivery.ClassOriginal,
+		size:        f.SizeBytes,
 		eligible:    s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive),
 		notFound:    "video not found",
 	})
