@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -16,6 +17,7 @@ import (
 type fakeRepo struct {
 	users    map[string]sqlcgen.UserImage
 	channels map[string]sqlcgen.ChannelImage
+	getErr   error // when set, every Get* fails with it (a store failure, not a missing row)
 }
 
 func newFakeRepo() *fakeRepo {
@@ -32,9 +34,12 @@ func (f *fakeRepo) UpsertUserImage(_ context.Context, a sqlcgen.UpsertUserImageP
 }
 
 func (f *fakeRepo) GetUserImage(_ context.Context, a sqlcgen.GetUserImageParams) (sqlcgen.UserImage, error) {
+	if f.getErr != nil {
+		return sqlcgen.UserImage{}, f.getErr
+	}
 	row, ok := f.users[key(a.UserID, a.Kind)]
 	if !ok {
-		return sqlcgen.UserImage{}, errors.New("no rows")
+		return sqlcgen.UserImage{}, pgx.ErrNoRows
 	}
 	return row, nil
 }
@@ -56,9 +61,12 @@ func (f *fakeRepo) UpsertChannelImage(_ context.Context, a sqlcgen.UpsertChannel
 }
 
 func (f *fakeRepo) GetChannelImage(_ context.Context, a sqlcgen.GetChannelImageParams) (sqlcgen.ChannelImage, error) {
+	if f.getErr != nil {
+		return sqlcgen.ChannelImage{}, f.getErr
+	}
 	row, ok := f.channels[key(a.ChannelID, a.Kind)]
 	if !ok {
-		return sqlcgen.ChannelImage{}, errors.New("no rows")
+		return sqlcgen.ChannelImage{}, pgx.ErrNoRows
 	}
 	return row, nil
 }
@@ -246,5 +254,30 @@ func TestImageKeyScheme(t *testing.T) {
 		if got := imageKey(c.kind, c.ownerDir, id, c.ext); got != c.want {
 			t.Errorf("imageKey(%s, %s) = %q, want %q", c.kind, c.ownerDir, got, c.want)
 		}
+	}
+}
+
+// TestImageLookupDoesNotCallAStoreFailureNotFound. "No image set" is an answer
+// a caller may act on and remember; "the lookup failed" is not. Folding every
+// repository error into ErrNotFound made a dropped connection or a cancelled
+// request indistinguishable from a channel that never uploaded an avatar.
+func TestImageLookupDoesNotCallAStoreFailureNotFound(t *testing.T) {
+	repo := newFakeRepo()
+	svc := NewService(repo, nil)
+	ctx := context.Background()
+
+	if _, err := svc.UserImage(ctx, uuid.New(), KindAvatar); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing user image: err = %v, want ErrNotFound", err)
+	}
+	if _, err := svc.ChannelImage(ctx, uuid.New(), KindAvatar); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing channel image: err = %v, want ErrNotFound", err)
+	}
+
+	repo.getErr = context.Canceled
+	if _, err := svc.UserImage(ctx, uuid.New(), KindAvatar); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("failed user lookup: err = %v, want the failure, not ErrNotFound", err)
+	}
+	if _, err := svc.ChannelImage(ctx, uuid.New(), KindAvatar); err == nil || errors.Is(err, ErrNotFound) {
+		t.Errorf("failed channel lookup: err = %v, want the failure, not ErrNotFound", err)
 	}
 }
