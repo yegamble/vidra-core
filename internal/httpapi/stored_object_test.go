@@ -187,6 +187,9 @@ func TestStoredObjectRevalidatesAgainstARemoteStore(t *testing.T) {
 		t.Errorf("Last-Modified = %q, want %q", got, modified.Format(http.TimeFormat))
 	}
 	cache := rec.Header().Get("Cache-Control")
+	if cache == "" {
+		t.Fatal("the 200 carried no Cache-Control, so the 304 comparison below would prove nothing")
+	}
 
 	for _, cond := range [][2]string{
 		{"If-None-Match", `"abc123-2"`},

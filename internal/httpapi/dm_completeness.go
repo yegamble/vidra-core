@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
+	"github.com/vidra/vidra-core/internal/delivery"
 	"github.com/vidra/vidra-core/internal/messaging"
 	"github.com/vidra/vidra-core/internal/moderation"
 )
@@ -136,6 +137,11 @@ func (s *Server) handleDownloadAttachment(c *echo.Context) error {
 		}
 		return err
 	}
+	// Participant-gated bytes get the policy every credentialed media response
+	// has. Left unstated, a store that supplies a Last-Modified hands a browser
+	// heuristic freshness, and a shared device could replay the attachment after
+	// sign-out without the participant check ever running again.
+	c.Response().Header().Set("Cache-Control", delivery.CacheNoStore)
 	return s.serveStoredObjectNamed(c, att.StorageKey, att.ContentType, "attachment not found")
 }
 

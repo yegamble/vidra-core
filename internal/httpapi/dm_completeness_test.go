@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/vidra/vidra-core/internal/delivery"
 )
 
 // uploadAttachment posts a multipart "file" to the DM-attachment endpoint.
@@ -82,6 +84,10 @@ func TestDMAttachmentFlow(t *testing.T) {
 		t.Fatalf("bob download = %d body=%q", dl.Code, dl.Body.String())
 	}
 	strangerTok, _ := registerAndUser(t, srv, `{"username":"eve","email":"eve@example.test","password":"supersecret"}`)
+	// Participant-gated bytes: nothing may keep them past the request.
+	if got := dl.Header().Get("Cache-Control"); got != delivery.CacheNoStore {
+		t.Errorf("attachment Cache-Control = %q, want %q", got, delivery.CacheNoStore)
+	}
 	if s := sendJSONAuth(srv, http.MethodGet, "/api/v1/attachments/"+up.AttachmentID, "", strangerTok); s.Code != http.StatusNotFound {
 		t.Fatalf("stranger download = %d, want 404", s.Code)
 	}

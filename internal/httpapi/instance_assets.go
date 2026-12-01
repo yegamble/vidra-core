@@ -110,10 +110,18 @@ func (s *Server) handleGetInstanceLogo(c *echo.Context) error {
 	return s.serveInstanceImage(c, kind)
 }
 
+// cacheRevalidateAlways lets a cache keep the bytes but never use them without
+// asking first. An instance image is replaced under the SAME key, and with no
+// policy at all a browser falls back to heuristic freshness — a tenth of the
+// object's age — so a logo that stood for a hundred days would outlive its
+// replacement by ten. The store's validators make the question a cheap 304.
+const cacheRevalidateAlways = "public, no-cache"
+
 func (s *Server) serveInstanceImage(c *echo.Context, kind string) error {
 	img, ok := s.imagesvc.InstanceImage(kind)
 	if !ok {
 		return echo.NewHTTPError(http.StatusNotFound, kind+" not found")
 	}
+	c.Response().Header().Set("Cache-Control", cacheRevalidateAlways)
 	return s.serveStoredObjectNamed(c, img.StorageKey, img.ContentType, kind+" not found")
 }
