@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
 	"github.com/vidra/vidra-core/internal/delivery"
+	"github.com/vidra/vidra-core/internal/profileimage"
+	"github.com/vidra/vidra-core/internal/storage"
 )
 
 // TestUnsetIdentityImageIsBrieflyCacheable. A video card asks for its channel's
@@ -49,5 +52,33 @@ func TestUnsetIdentityImageIsBrieflyCacheable(t *testing.T) {
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "" {
 		t.Errorf("unknown channel: Cache-Control = %q, want none", got)
+	}
+}
+
+// TestFailedIdentityImageLookupIsNotRemembered. Only "no image is set" may be
+// cached. A lookup that FAILED says nothing about the channel, and a browser
+// that remembered it would show the placeholder for five minutes over an
+// avatar that exists — where, uncached, the next request simply heals.
+func TestFailedIdentityImageLookupIsNotRemembered(t *testing.T) {
+	blobs, err := storage.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+	repo := newImageFakeRepo()
+	srv := profileImageServerWith(t, testConfig(), WithProfileImageService(profileimage.NewService(repo, blobs)))
+	tok, userID := registerUser(t, srv, `{"username":"ada","email":"ada@example.test","password":"supersecret"}`)
+	if rec := postJSONAuth(srv, "/api/v1/channels", `{"handle":"ada","display_name":"Ada"}`, tok); rec.Code != http.StatusCreated {
+		t.Fatalf("channel create = %d; body=%s", rec.Code, rec.Body.String())
+	}
+
+	repo.getErr = errors.New("connection reset")
+	for _, path := range []string{"/api/v1/channels/ada/avatar", "/api/v1/users/" + userID + "/avatar"} {
+		rec := getPath(srv, path)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s = %d, want 500", path, rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "" {
+			t.Errorf("%s: a failed lookup carried Cache-Control %q", path, got)
+		}
 	}
 }

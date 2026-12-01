@@ -193,6 +193,12 @@ func (s *Server) handleGetChannelImage(kind string) echo.HandlerFunc {
 // moment it is repaired. Here the row's absence IS the state. It changes when
 // the owner uploads, and an image that is replaced is already allowed to be
 // stale for exactly this long.
+//
+// Two limits on that. Only a lookup that FOUND NO ROW is cached — a lookup that
+// failed is not an answer (profileimage keeps the two apart). And on the user
+// route an id nobody holds gets the same cached 404, since the image table is
+// all this handler consults; the policy is private, so that costs one browser
+// one entry and tells it nothing the uncached 404 did not.
 func unsetIdentityImage(c *echo.Context, err error, kind string) error {
 	if errors.Is(err, profileimage.ErrNotFound) {
 		c.Response().Header().Set("Cache-Control",
