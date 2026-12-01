@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/vidra/vidra-core/internal/auth"
 	"github.com/vidra/vidra-core/internal/channel"
@@ -25,6 +25,7 @@ import (
 type imageFakeRepo struct {
 	users    map[string]sqlcgen.UserImage
 	channels map[string]sqlcgen.ChannelImage
+	getErr   error // when set, every Get* fails with it (a store failure, not a missing row)
 }
 
 func newImageFakeRepo() *imageFakeRepo {
@@ -41,9 +42,12 @@ func (f *imageFakeRepo) UpsertUserImage(_ context.Context, a sqlcgen.UpsertUserI
 }
 
 func (f *imageFakeRepo) GetUserImage(_ context.Context, a sqlcgen.GetUserImageParams) (sqlcgen.UserImage, error) {
+	if f.getErr != nil {
+		return sqlcgen.UserImage{}, f.getErr
+	}
 	row, ok := f.users[imageKeyOf(a.UserID, a.Kind)]
 	if !ok {
-		return sqlcgen.UserImage{}, errors.New("no rows")
+		return sqlcgen.UserImage{}, pgx.ErrNoRows
 	}
 	return row, nil
 }
@@ -65,9 +69,12 @@ func (f *imageFakeRepo) UpsertChannelImage(_ context.Context, a sqlcgen.UpsertCh
 }
 
 func (f *imageFakeRepo) GetChannelImage(_ context.Context, a sqlcgen.GetChannelImageParams) (sqlcgen.ChannelImage, error) {
+	if f.getErr != nil {
+		return sqlcgen.ChannelImage{}, f.getErr
+	}
 	row, ok := f.channels[imageKeyOf(a.ChannelID, a.Kind)]
 	if !ok {
-		return sqlcgen.ChannelImage{}, errors.New("no rows")
+		return sqlcgen.ChannelImage{}, pgx.ErrNoRows
 	}
 	return row, nil
 }

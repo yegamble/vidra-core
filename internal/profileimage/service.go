@@ -13,6 +13,7 @@ package profileimage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/storage"
@@ -203,11 +205,22 @@ func (s *Service) SetUserImage(ctx context.Context, userID uuid.UUID, kind strin
 	return fromUserImage(row), nil
 }
 
+// lookupError keeps "no row" apart from "the lookup failed". Only the first is
+// ErrNotFound: callers answer it with a 404 a browser is allowed to remember,
+// and a dropped connection or a cancelled request must not be remembered as a
+// channel that has no avatar.
+func lookupError(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return fmt.Errorf("profileimage: lookup: %w", err)
+}
+
 // UserImage returns a user's stored avatar/banner metadata, or ErrNotFound.
 func (s *Service) UserImage(ctx context.Context, userID uuid.UUID, kind string) (Image, error) {
 	row, err := s.repo.GetUserImage(ctx, sqlcgen.GetUserImageParams{UserID: userID, Kind: kind})
 	if err != nil {
-		return Image{}, ErrNotFound
+		return Image{}, lookupError(err)
 	}
 	return fromUserImage(row), nil
 }
@@ -261,7 +274,7 @@ func (s *Service) SetChannelImage(ctx context.Context, channelID uuid.UUID, kind
 func (s *Service) ChannelImage(ctx context.Context, channelID uuid.UUID, kind string) (Image, error) {
 	row, err := s.repo.GetChannelImage(ctx, sqlcgen.GetChannelImageParams{ChannelID: channelID, Kind: kind})
 	if err != nil {
-		return Image{}, ErrNotFound
+		return Image{}, lookupError(err)
 	}
 	return fromChannelImage(row), nil
 }
