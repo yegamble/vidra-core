@@ -94,7 +94,7 @@ func (s *Server) handleGetUserImage(kind string) echo.HandlerFunc {
 		}
 		img, err := s.imagesvc.UserImage(c.Request().Context(), id, kind)
 		if err != nil {
-			return profileImageError(err, kind)
+			return unsetIdentityImage(c, err, kind)
 		}
 		// Identity images have no privacy dimension: the route is public by
 		// construction (an unknown user or an unset image is 404 before we get
@@ -166,7 +166,7 @@ func (s *Server) handleGetChannelImage(kind string) echo.HandlerFunc {
 		}
 		img, err := s.imagesvc.ChannelImage(c.Request().Context(), ch.ID, kind)
 		if err != nil {
-			return profileImageError(err, kind)
+			return unsetIdentityImage(c, err, kind)
 		}
 		return s.serveMediaAsset(c, mediaAsset{
 			key:         img.StorageKey,
@@ -177,6 +177,28 @@ func (s *Server) handleGetChannelImage(kind string) echo.HandlerFunc {
 			notFound:    kind + " not found",
 		})
 	}
+}
+
+// unsetIdentityImage is profileImageError for the two public image routes, with
+// one addition: "no image is set" is given the cache window the image itself
+// would have had.
+//
+// A page asks for these without knowing the answer — a video card has its
+// channel's handle, not its has_avatar flag — so on an instance where most
+// channels never set an avatar, 404 is what most of those requests get, and
+// with no policy on it every card on every page view asked again.
+//
+// This is NOT mediaObjectNotFound's case, which must stay uncached: there a row
+// says the bytes exist and the store disagrees, a gap that should heal the
+// moment it is repaired. Here the row's absence IS the state. It changes when
+// the owner uploads, and an image that is replaced is already allowed to be
+// stale for exactly this long.
+func unsetIdentityImage(c *echo.Context, err error, kind string) error {
+	if errors.Is(err, profileimage.ErrNotFound) {
+		c.Response().Header().Set("Cache-Control",
+			delivery.CacheControl(identityImageClass(kind), false, credentialedMediaRequest(c), false))
+	}
+	return profileImageError(err, kind)
 }
 
 // identityImageClass maps the avatar/banner route kind onto its delivery class
