@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/vidra/vidra-core/internal/delivery"
 	"github.com/vidra/vidra-core/internal/instancesettings"
 	"github.com/vidra/vidra-core/internal/ipfsmirror"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/storage"
 )
 
@@ -209,13 +211,15 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 // answer could change the outcome: a limit is configured, the request is one
 // the edge could be offered at all, and the object is a whole media file. The
 // last test is the one that keeps this off the hot path — a transcoder segment
-// (.ts, .m4s) and every image are small by construction, and one metadata call
-// per segment request would cost more than the fence saves. What is left is the
+// (.ts, .m4s, and the CMAF init and I-frame .mp4 files) and every image are
+// small by construction, and one metadata call per segment request would cost
+// more than the fence saves. What is left is the
 // download and progressive files and the imported single-file renditions, which
 // are exactly the objects that run to gigabytes.
 //
 // A failed or impossible measurement is 0: the edge is offered, as it was
-// before this fence existed.
+// before this fence existed. It is also not remembered, so a store that is
+// failing is asked again by the next request rather than trusted for the TTL.
 func (s *Server) edgeObjectSize(ctx context.Context, a mediaAsset, req delivery.Request) int64 {
 	if a.size > 0 {
 		return a.size
@@ -223,16 +227,29 @@ func (s *Server) edgeObjectSize(ctx context.Context, a mediaAsset, req delivery.
 	if s.mediaCDNMaxObject <= 0 || s.mediaCDNEdge == nil || req.FromEdge || !req.Eligible || req.Credentialed {
 		return 0
 	}
-	switch path.Ext(a.key) {
+	// The packager's own init and I-frame files end in .mp4 and are a few
+	// kilobytes; every player start fetches one per rendition.
+	if mediaroute.HLSCMAFFileName.MatchString(path.Base(a.key)) {
+		return 0
+	}
+	switch strings.ToLower(path.Ext(a.key)) {
 	case ".mp4", ".webm", ".m4a", ".mkv", ".mov":
 	default:
+		return 0
+	}
+	// Last of the free tests, because it reads a setting: with CDN delivery
+	// switched off (the default) the resolver never reaches the fence.
+	if !s.cdnDeliveryEnabled() {
 		return 0
 	}
 	if size, ok := s.edgeSizes.get(a.key); ok {
 		return size
 	}
 	size, ok, err := s.downloadObjectSize(ctx, a.key)
-	if err != nil || !ok {
+	// A size of 0 is a store that can only say "exists" (a migration-time
+	// fallback pair), not a measurement: remembering it would switch the fence
+	// off for this object until the entry expired.
+	if err != nil || !ok || size <= 0 {
 		return 0
 	}
 	s.edgeSizes.put(a.key, size)
