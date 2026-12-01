@@ -1652,6 +1652,7 @@ func run() error {
 			os.Exit(1)
 		}
 		opts = append(opts, httpapi.WithDeliveryCDN(cdnProvider.EdgeURL, cdnProvider.Purge))
+		opts = append(opts, httpapi.WithDeliveryCDNMaxObjectBytes(cfg.DeliveryCDNMaxObjectBytes))
 		// The DURABLE half of the purge seam (migration 0137). It is built in
 		// every role, because the queue is drained by workers and enqueued by
 		// handlers, and the two halves must agree about the table even when

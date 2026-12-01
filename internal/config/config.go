@@ -886,6 +886,13 @@ type Config struct {
 	// a best-effort side effect; an edge that stopped answering must not hold
 	// the operation that triggered it open.
 	DeliveryCDNPurgeTimeout time.Duration
+	// DeliveryCDNMaxObjectBytes is the largest object a viewer is redirected to
+	// the edge for (DELIVERY_CDN_MAX_OBJECT_BYTES). An edge will not store an
+	// object past its own limit, and one that tries drops the viewer's Range
+	// header to do it — so a larger object is served from the next source
+	// instead. The default is 512 MiB, the limit of the common shared CDN plans;
+	// raise it to match an edge that stores more, or set 0 for no limit.
+	DeliveryCDNMaxObjectBytes int64
 	// The DURABLE purge queue's retry ladder (internal/cdnpurge). A purge the
 	// edge refuses is rescheduled at CDNPurgeRetryBase, doubled per attempt
 	// spent and capped at CDNPurgeRetryMax, until CDNPurgeMaxAttempts is
@@ -1393,6 +1400,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		DeliveryCDNPurgeHeader:                 strings.TrimSpace(getEnv("DELIVERY_CDN_PURGE_HEADER", "")),
 		DeliveryCDNPurgeToken:                  getEnv("DELIVERY_CDN_PURGE_TOKEN", ""),
 		DeliveryCDNPurgeTimeout:                p.Duration("DELIVERY_CDN_PURGE_TIMEOUT", defaultCDNPurgeTimeout),
+		DeliveryCDNMaxObjectBytes:              p.Int64("DELIVERY_CDN_MAX_OBJECT_BYTES", defaultCDNMaxObjectBytes),
 		CDNPurgeRetryBase:                      p.Duration("CDN_PURGE_RETRY_BASE", defaultCDNPurgeRetryBase),
 		CDNPurgeRetryMax:                       p.Duration("CDN_PURGE_RETRY_MAX", defaultCDNPurgeRetryMax),
 		CDNPurgeMaxAttempts:                    p.Int("CDN_PURGE_MAX_ATTEMPTS", defaultCDNPurgeMaxAttempts),
@@ -2119,6 +2127,10 @@ func (c *Config) validate() error {
 // trade than a constant with a test on it.
 const defaultCDNPurgeTimeout = 10 * time.Second
 
+// defaultCDNMaxObjectBytes is DELIVERY_CDN_MAX_OBJECT_BYTES's default: 512 MiB,
+// the largest object the common shared CDN plans will store.
+const defaultCDNMaxObjectBytes int64 = 512 << 20
+
 // The purge queue's retry-ladder defaults. They must stay equal to
 // cdnpurge.DefaultRetryBase, DefaultRetryMax and DefaultMaxAttempts, which
 // TestCDNPurgeRetryDefaultsAgree in internal/cdnpurge asserts — spelled here
@@ -2225,6 +2237,9 @@ func (c *Config) validateDeliveryCDN() error {
 	}
 	if c.DeliveryCDNPurgeTimeout <= 0 {
 		errs = append(errs, varErrorf("DELIVERY_CDN_PURGE_TIMEOUT", "config: DELIVERY_CDN_PURGE_TIMEOUT must be positive"))
+	}
+	if c.DeliveryCDNMaxObjectBytes < 0 {
+		errs = append(errs, varErrorf("DELIVERY_CDN_MAX_OBJECT_BYTES", "config: DELIVERY_CDN_MAX_OBJECT_BYTES must be 0 (no limit) or a positive byte count"))
 	}
 	return errors.Join(errs...)
 }
