@@ -474,7 +474,15 @@ type s3Object struct {
 	bucket, key, etag string
 	pos               int64
 	resumes           int
+
+	// modTime is the store's Last-Modified for this version.
+	modTime time.Time
 }
+
+// ETag and ModTime make the reader a storage.ObjectValidators: the validators
+// of the version Open pinned, already paid for by its Stat.
+func (o *s3Object) ETag() string       { return o.etag }
+func (o *s3Object) ModTime() time.Time { return o.modTime }
 
 // maxReadResumes bounds consecutive resumes that deliver no byte. Any delivered
 // byte resets it, so a long copy may resume as often as its consumer stalls.
@@ -592,7 +600,7 @@ func (s *S3) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 		}
 		return nil, classifyS3("open", fmt.Errorf("storage: s3: open %q: %w", key, err))
 	}
-	return &s3Object{Object: obj, total: info.Size, ctx: ctx, client: client, bucket: s.bucket, key: key, etag: info.ETag}, nil
+	return &s3Object{Object: obj, total: info.Size, ctx: ctx, client: client, bucket: s.bucket, key: key, etag: info.ETag, modTime: info.LastModified}, nil
 }
 
 // Delete removes the object at key; missing objects are not an error.

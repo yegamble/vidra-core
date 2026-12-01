@@ -498,6 +498,14 @@ func TestInstanceAssetsAdminFlow(t *testing.T) {
 		rec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Errorf("GET logo = %d type=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
+	// A replaced logo keeps its key, so the response must not be left to a
+	// browser's heuristic freshness (a tenth of the object's age, once the
+	// store supplies a Last-Modified): it is revalidated on every use.
+	for _, path := range []string{"/api/v1/instance/avatar", "/api/v1/instance/logo/opengraph"} {
+		if got := get(path).Header().Get("Cache-Control"); got != cacheRevalidateAlways {
+			t.Errorf("%s: Cache-Control = %q, want %q", path, got, cacheRevalidateAlways)
+		}
+	}
 	if rec := get("/api/v1/instance/banner"); rec.Code != http.StatusNotFound {
 		t.Errorf("GET unset banner = %d, want 404", rec.Code)
 	}
