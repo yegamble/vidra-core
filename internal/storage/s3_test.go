@@ -551,3 +551,28 @@ func TestS3StatReportsTheSizeInOneHEAD(t *testing.T) {
 		t.Errorf("Stat must validate keys")
 	}
 }
+
+// TestS3OpenReaderCarriesTheValidators proves S3.Open keeps the ETag and
+// Last-Modified its own Stat already paid for. Without them the api-proxy has
+// nothing to answer a conditional request with, so every revalidation — a
+// browser's, or a CDN edge's every time its window lapses — re-downloads the
+// whole object from the store to send bytes the asker already holds.
+func TestS3OpenReaderCarriesTheValidators(t *testing.T) {
+	b := fakeS3Object(t, []byte("0123456789"))
+	rc, err := b.Open(context.Background(), "thumbnails/x.jpg")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+
+	v, ok := rc.(ObjectValidators)
+	if !ok {
+		t.Fatalf("S3 Open returned %T, which carries no validators", rc)
+	}
+	if got := v.ETag(); got != "5d41402abc4b2a76b9719d911017c592" {
+		t.Errorf("ETag = %q, want the store's", got)
+	}
+	if got := v.ModTime(); got.IsZero() || time.Since(got) > time.Minute {
+		t.Errorf("ModTime = %v, want the store's Last-Modified", got)
+	}
+}

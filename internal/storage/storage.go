@@ -91,6 +91,18 @@ type ObjectStatter interface {
 	Stat(ctx context.Context, key string) (size int64, exists bool, err error)
 }
 
+// ObjectValidators is an optional capability of the READER Open returns, for a
+// backend whose open already learned the object's HTTP validators (S3's does,
+// from the same metadata call that established its length). It is what lets
+// the api answer a conditional request for a remote object with a 304 instead
+// of fetching and resending bytes the asker already holds.
+type ObjectValidators interface {
+	// ETag is the store's entity tag, unquoted, or "" when it gave none.
+	ETag() string
+	// ModTime is the object's last-modified time, or the zero time.
+	ModTime() time.Time
+}
+
 // PathProvider is an optional capability implemented by backends that can expose
 // a local filesystem path for an object (the local backend does). Tools that
 // need a seekable file on disk — e.g. ffprobe — use it; backends without it
