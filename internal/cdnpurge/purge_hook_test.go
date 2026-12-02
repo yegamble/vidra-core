@@ -1,8 +1,13 @@
 package cdnpurge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -128,5 +133,134 @@ func TestPurgeHookIsNilWhenTheEdgeCannotPurge(t *testing.T) {
 	}
 	if newTestService(t, repo, edge, time.Now, WithEdgeAvailable(func() bool { return true })).PurgeHook() == nil {
 		t.Error("a service whose edge can purge returned no hook")
+	}
+}
+
+// An edge that refuses everything costs one purge timeout per URL, and a
+// re-sync can replace thousands of posters: without a bound the run stalls for
+// hours making calls that all fail. After enough consecutive total refusals the
+// hook stops calling the edge and hands the work to the durable queue.
+func TestPurgeHookStopsCallingAnEdgeThatRefusesEverything(t *testing.T) {
+	clock := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	repo := newFakeRepo(now)
+	edge := &recordingEdge{reject: map[string]bool{"/bad": true}}
+	hook := newTestService(t, repo, edge, now).PurgeHook()
+	ctx := context.Background()
+
+	// A success in between resets the count: only CONSECUTIVE refusals trip it.
+	for i := 0; i < hookBreakerThreshold-1; i++ {
+		hook(ctx, []string{"/bad"}, true)
+	}
+	hook(ctx, []string{"/good"}, true)
+	for i := 0; i < hookBreakerThreshold; i++ {
+		hook(ctx, []string{"/bad"}, true)
+	}
+	wantCalls := 2*hookBreakerThreshold - 1
+	if edge.count("/bad") != wantCalls {
+		t.Fatalf("edge saw %d refused calls before the breaker tripped, want %d", edge.count("/bad"), wantCalls)
+	}
+
+	// Tripped: no edge call, and the set goes to the queue due NOW at attempt 0,
+	// so the worker's first try is not delayed by a backoff nobody earned.
+	before := len(repo.rows)
+	hook(ctx, []string{"/after"}, false)
+	if edge.count("/after") != 0 {
+		t.Error("the tripped breaker still called the edge")
+	}
+	if len(repo.rows) != before+1 {
+		t.Fatalf("%d jobs queued after the trip, want one more than %d", len(repo.rows), before)
+	}
+	var found bool
+	for _, r := range repo.rows {
+		if len(r.urls) == 1 && r.urls[0] == "/after" {
+			found = true
+			if r.attempts != 0 || r.nextAttemptAt.After(clock) || r.urlSetComplete {
+				t.Errorf("queued job = %+v, want attempt 0, due now, incomplete flag carried", r)
+			}
+		}
+	}
+	if !found {
+		t.Error("the skipped set was not queued")
+	}
+}
+
+// lockedWriter makes a log buffer safe to share between goroutines.
+type lockedWriter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (w *lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+// lockedRepo serialises the fake repo, which the image passes reach from
+// several goroutines through one hook.
+type lockedRepo struct {
+	*fakeRepo
+	mu sync.Mutex
+}
+
+func (r *lockedRepo) EnqueueCDNPurgeURLs(ctx context.Context, arg sqlcgen.EnqueueCDNPurgeURLsParams) (uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.fakeRepo.EnqueueCDNPurgeURLs(ctx, arg)
+}
+
+// The importer's image passes share one hook across workers. Under that
+// concurrency the breaker must trip once — one warning, not one per worker —
+// and lose no URL: everything is queued whichever side of the trip it fell on.
+func TestPurgeHookBreakerTripsOnceUnderConcurrency(t *testing.T) {
+	const workers, perWorker = 4, 25
+	var (
+		logs      lockedWriter
+		mu        sync.Mutex
+		edgeCalls int
+		recFailed int
+	)
+	repo := &lockedRepo{fakeRepo: newFakeRepo(time.Now)}
+	svc := NewService(repo, func(context.Context, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		edgeCalls++
+		return errors.New("cdn: purge rejected with status 503")
+	}, WithLogger(slog.New(slog.NewTextHandler(&logs, nil))),
+		WithRecorder(func(_, failed int, _ bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			recFailed += failed
+		}))
+	hook := svc.PurgeHook()
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				hook(context.Background(), []string{fmt.Sprintf("/w%d/%d", w, i)}, true)
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	const total = workers * perWorker
+	if got := strings.Count(logs.buf.String(), "consecutive_refusals"); got != 1 {
+		t.Errorf("the breaker announced its trip %d times, want exactly once", got)
+	}
+	// Calls already in flight when it trips may still reach the edge, so the
+	// bound is the threshold plus at most one straggler per other worker.
+	if edgeCalls < hookBreakerThreshold || edgeCalls > hookBreakerThreshold+workers-1 {
+		t.Errorf("edge saw %d calls, want between %d and %d", edgeCalls, hookBreakerThreshold, hookBreakerThreshold+workers-1)
+	}
+	if len(repo.rows) != total {
+		t.Errorf("%d jobs queued, want all %d URLs persisted", len(repo.rows), total)
+	}
+	// The admin counters see every URL as not-yet-purged, tripped or not.
+	if recFailed != total {
+		t.Errorf("recorder counted %d unpurged URLs, want %d: the tripped path must still feed it", recFailed, total)
 	}
 }
