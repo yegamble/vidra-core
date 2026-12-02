@@ -749,6 +749,45 @@ func downloadPaths(videoID uuid.UUID, f sqlcgen.ListVideoDownloadFactsRow) []str
 	return out
 }
 
+// VideoFacts is the two reads VideoPaths derives one video's URL set from.
+// *sqlcgen.Queries satisfies it.
+type VideoFacts interface {
+	GetVideoFileByKind(ctx context.Context, arg sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error)
+	ListVideoDownloadFacts(ctx context.Context, videoID uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error)
+}
+
+// VideoPaths names every media URL of one video that ROWS can name: the file
+// kinds a shared cache can hold and the official downloads.
+//
+// It is for a caller that withdraws a video from the public with no
+// httpapi.Server to ask — the PeerTube importer's re-sync, which also runs as a
+// CLI. The request path's own snapshot (httpapi's videoEdgePurgeSnapshot) names
+// the same URLs through the same builders and then adds the ladder's children
+// from a storage listing; that expansion is NOT made here, so complete is false
+// whenever the video has a ladder. A short set that says so is the honest
+// outcome: the queue carries the flag to the operator instead of a takedown
+// that reads as finished while the segments stay cached.
+//
+// The caller applies the public+published fence; this function does not know
+// what the video used to be.
+func VideoPaths(ctx context.Context, q VideoFacts, videoID uuid.UUID) (paths []string, complete bool, err error) {
+	for _, kind := range mediaroute.EdgeCacheableVideoFileKinds {
+		f, ferr := q.GetVideoFileByKind(ctx, sqlcgen.GetVideoFileByKindParams{VideoID: videoID, Kind: kind})
+		if errors.Is(ferr, pgx.ErrNoRows) || (ferr == nil && f.StorageKey == "") {
+			continue
+		}
+		if ferr != nil {
+			return nil, false, ferr
+		}
+		paths = append(paths, mediaroute.VideoFileKindPaths(videoID, kind, f.Sha256)...)
+	}
+	facts, err := q.ListVideoDownloadFacts(ctx, videoID)
+	if err != nil {
+		return nil, false, err
+	}
+	return dedupe(append(paths, downloadPaths(videoID, facts)...)), !facts.HasPlaylist, nil
+}
+
 // decodePaths reads the jsonb URL list. A row this package cannot parse is
 // treated as empty, which completes the job rather than retrying it forever:
 // there is nothing left it could invalidate.
