@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1273,6 +1274,9 @@ func run() error {
 		transcodesvc *transcode.Service
 		videosvc     *video.Service
 		cdnPurgeSvc  *cdnpurge.Service
+		// apiServer is set once the HTTP server exists, and never in a
+		// worker-only role; the edge-departure hook reads it.
+		apiServer atomic.Pointer[httpapi.Server]
 		// fedsvc is declared here rather than at its assignment below because
 		// the transcode COMPLETION hook needs it: the federation Update that
 		// carries the now-playable HLS url fires from there. Same
@@ -1553,6 +1557,26 @@ func run() error {
 		func(ctx context.Context, videoID uuid.UUID, kind, replacedVersion string) {
 			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
 		}))
+	// A file sent to an already-published video takes it out of `published` and
+	// rewrites the original, the poster and the storyboard in place, so what an
+	// edge could hold is invalidated at that transition (edgeDepartureHook).
+	// Everything it reads is late-bound, and the server through an atomic
+	// because workers are already running when it is built.
+	vopts = append(vopts, video.WithEdgeDepartureHook(edgeDepartureHook(
+		func() edgeDepartureServer {
+			// A nil *Server must become a nil INTERFACE, or the hook would
+			// call through it in a worker-only process.
+			if srv := apiServer.Load(); srv != nil {
+				return srv
+			}
+			return nil
+		},
+		func(ctx context.Context, videoID uuid.UUID) string {
+			return videosvc.ThumbnailVersion(ctx, videoID)
+		},
+		replacedAssetPurgeFunc(func(ctx context.Context, videoID uuid.UUID, kind, replacedVersion string) {
+			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
+		}))))
 	// Anonymous callers share public lists, search totals and the home rail
 	// for 15 s; a publish, edit, delete or moderator block ends that at once.
 	vopts = append(vopts, video.WithAnonymousCache(15*time.Second))
@@ -3350,6 +3374,7 @@ func run() error {
 	}
 
 	srv := httpapi.New(cfg, db, rdb, opts...)
+	apiServer.Store(srv)
 
 	// Run the server in the background so we can wait for a shutdown signal.
 	serverErr := make(chan error, 1)

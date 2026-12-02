@@ -1649,6 +1649,10 @@ func videoServerFullWith(t *testing.T, cfg *config.Config, httpOpts []Option, op
 	opts = append(opts, video.WithPublishHook(func(ctx context.Context, videoID uuid.UUID) {
 		_, _ = notifsvc.NotifyNewVideo(ctx, videoID)
 	}))
+	// Late-bound to the Server built at the bottom, as cmd/api binds it.
+	opts = append(opts, video.WithEdgeDepartureHook(func(ctx context.Context, videoID uuid.UUID) func() {
+		return srvRef.VideoEdgeDeparture(ctx, videoID)
+	}))
 	videosvc := video.NewService(repo, blobs, opts...)
 	// DB-backed instance-settings overlay: an in-memory fake repo, seeded with the
 	// config defaults. With no overrides the effective values equal the config, so
