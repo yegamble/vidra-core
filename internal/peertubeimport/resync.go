@@ -260,7 +260,11 @@ type resyncVideo struct {
 	origPub         *time.Time
 	commentsPolicy  string
 	downloadEnabled bool
-	dgst            string
+	// edgeServable is whether the video was public AND published when the run
+	// began: the only state a shared cache can hold copies from, and so the
+	// only one a move away from has to purge (edge_purge.go).
+	edgeServable bool
+	dgst         string
 }
 
 type resyncPlaylist struct {
@@ -341,6 +345,7 @@ func (im *Importer) loadResyncState(ctx context.Context) (*resyncState, error) {
 		st.videos[v.SourceID] = resyncVideo{
 			id: v.ID, channel: v.ChannelID, duration: v.DurationSeconds, origPub: origPub,
 			commentsPolicy: v.CommentsPolicy, downloadEnabled: v.DownloadEnabled,
+			edgeServable: edgeServable(v.Privacy, v.State),
 			dgst: supportDigest(videoPolicyDigest(videoDigest(v.ChannelID, v.Title, v.Description, v.Privacy, v.State,
 				v.Category, v.Language, v.License, v.DurationSeconds, origPub), v.CommentsPolicy, v.DownloadEnabled), supportToText(v.Support)),
 		}
@@ -584,6 +589,10 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 		c.Skipped++
 		return true, nil
 	}
+	// Read BEFORE the write, purged after it commits. A failed read does not
+	// stop the flip — see withdrawnVideoPaths.
+	stale := im.withdrawnVideoPaths(ctx, im.q, cur.id, cur.edgeServable,
+		edgeServable(mapPrivacy(v.Privacy), mapVideoState(v.State)))
 	if err := im.withTx(ctx, func(q *sqlcgen.Queries) error {
 		if desired != cur.dgst {
 			if err := q.ImportUpdateVideo(ctx, sqlcgen.ImportUpdateVideoParams{
@@ -634,6 +643,7 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 	}); err != nil {
 		return true, err
 	}
+	im.purgeWithdrawn(ctx, r, cur.id, stale)
 	if desired != cur.dgst {
 		c.Updated++
 	} else {

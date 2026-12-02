@@ -46,6 +46,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/vidra/vidra-core/internal/cdn"
+	"github.com/vidra/vidra-core/internal/cdnpurge"
 	"github.com/vidra/vidra-core/internal/config"
 	"github.com/vidra/vidra-core/internal/federation"
 	"github.com/vidra/vidra-core/internal/peertubeimport"
@@ -163,6 +165,27 @@ func main() {
 		sealKey = func(pem string) (string, error) { return cipher.Seal([]byte(pem)) }
 	}
 
+	// The same CDN the server purges, from the same environment: this process
+	// replaces posters and withdraws videos with no api in the loop, so it makes
+	// the immediate pass itself. Whatever the edge refuses is left in the durable
+	// queue, which the api's worker drains. Nil with no CDN configured.
+	cdnProvider, err := cdn.New(cfg.DeliveryCDN(), nil)
+	if err != nil {
+		fatal("cdn delivery configuration rejected: " + err.Error())
+	}
+	var purgeEdge func(context.Context, []string, bool)
+	if cdnProvider != nil {
+		// Nil when the CDN has no invalidation path (WithEdgeAvailable): hooking
+		// that up would turn each replaced poster into a queue row whose only
+		// possible end is the dead-letter list, so say it once instead.
+		purgeEdge = cdnpurge.NewService(db.Queries(), cdnProvider.Purge,
+			cdnpurge.WithRetry(cfg.CDNPurgeRetryBase, cfg.CDNPurgeRetryMax, cfg.CDNPurgeMaxAttempts),
+			cdnpurge.WithEdgeAvailable(cdnProvider.CanPurge)).PurgeHook()
+		if purgeEdge == nil {
+			log.Printf("warning: a CDN is configured without a purge endpoint; posters this run replaces and videos it withdraws stay cached at the edge until its cache lifetime ends")
+		}
+	}
+
 	importer := peertubeimport.NewImporter(db.Pool, src, peertubeimport.Options{
 		Policy:              policy,
 		Force:               *force,
@@ -174,6 +197,7 @@ func main() {
 		SealKey:             sealKey,
 		SourceAuthoritative: *sourceAuth,
 		PublicBaseURL:       cfg.PublicBaseURL,
+		PurgeEdge:           purgeEdge,
 		// Remote followers' inboxes and keys come from their own actor
 		// documents, fetched through federation's SSRF-guarded resolver.
 		ResolveRemoteActor: federation.NewService(db.Queries(),
