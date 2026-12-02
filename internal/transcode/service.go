@@ -207,6 +207,9 @@ type Service struct {
 	transcoder Transcoder
 	onComplete func(ctx context.Context, videoID uuid.UUID)
 	onFail     func(ctx context.Context, videoID uuid.UUID)
+	// onDerivedChange brackets every write that changes what the unversioned
+	// derived routes serve (see WithDerivedChangeHook). nil = no bracket.
+	onDerivedChange func(ctx context.Context, videoID uuid.UUID) func(context.Context)
 	// enabledFn is the runtime transcoding_enabled gate (config-parity W10),
 	// consulted at BOTH job enqueue and worker pickup — never at construction
 	// (the boot-baked-worker gotcha: the worker is always wired so a runtime
@@ -275,6 +278,38 @@ type Option func(*Service)
 // failures must not fail the job (the transcode already succeeded).
 func WithCompletionHook(fn func(ctx context.Context, videoID uuid.UUID)) Option {
 	return func(s *Service) { s.onComplete = fn }
+}
+
+// WithDerivedChangeHook registers a two-phase bracket around every write that
+// changes a video's derived assets: fn is called BEFORE the write and the
+// function it returns is called AFTER it, whether or not the write succeeded
+// (a write that failed halfway has still deleted rows).
+//
+// It exists for CDN invalidation. The per-rendition and audio downloads and the
+// WebM alternate are served from URLs that do not change when a transcode
+// regenerates them, so a shared cache keeps answering with the previous encode.
+// It is two-phase because the caller needs the rendition heights as they stood
+// before the write — a shorter ladder deletes the rows that named the rest —
+// and it is NOT the completion hook because that fires once per finished job:
+// Invalidate finishes no job, and a job that dies between its two stores has
+// changed the ladder without completing.
+//
+// Runs inline; fn and its result must not block.
+func WithDerivedChangeHook(fn func(ctx context.Context, videoID uuid.UUID) func(context.Context)) Option {
+	return func(s *Service) { s.onDerivedChange = fn }
+}
+
+// derivedChange runs write inside the derived-change bracket.
+func (s *Service) derivedChange(ctx context.Context, videoID uuid.UUID, write func() error) error {
+	if s.onDerivedChange == nil {
+		return write()
+	}
+	after := s.onDerivedChange(ctx, videoID)
+	err := write()
+	if after != nil {
+		after(ctx)
+	}
+	return err
 }
 
 // WithFailureHook registers a best-effort callback fired after a transcode job is
@@ -473,7 +508,14 @@ func (s *Service) LiveJob(ctx context.Context, videoID uuid.UUID) (bool, error) 
 // unavailable, old HLS and progressive Web Videos must stop serving the
 // superseded content. Playback falls back to the new original; the orphaned
 // generation's blobs are mediagc's to collect.
+//
+// The derived download routes and the WebM alternate stop existing here, under
+// URLs an edge may hold, so the deletes run inside the derived-change bracket.
 func (s *Service) Invalidate(ctx context.Context, videoID uuid.UUID) error {
+	return s.derivedChange(ctx, videoID, func() error { return s.invalidate(ctx, videoID) })
+}
+
+func (s *Service) invalidate(ctx context.Context, videoID uuid.UUID) error {
 	if err := s.repo.DeleteVideoRenditions(ctx, videoID); err != nil {
 		return err
 	}
@@ -724,7 +766,7 @@ func (s *Service) runTarget(ctx context.Context, row sqlcgen.ClaimDueTranscodeJo
 		if err != nil {
 			return err
 		}
-		return s.storeResult(ctx, row.VideoID, res)
+		return s.derivedChange(ctx, row.VideoID, func() error { return s.storeResult(ctx, row.VideoID, res) })
 	}
 	// THIS RUN'S OUTPUT ADDRESS (0136). Read here rather than carried on the job
 	// row so a RETRY recomputes the same answer — nothing has enqueued in
@@ -781,20 +823,25 @@ func (s *Service) runTarget(ctx context.Context, row sqlcgen.ClaimDueTranscodeJo
 		if err != nil {
 			return &targetRunError{target: TargetHLS, err: err}
 		}
-		if err := s.storeResult(ctx, row.VideoID, res); err != nil {
-			return &targetRunError{target: TargetHLS, err: err}
-		}
-		if err := s.storeWebVideos(ctx, row.VideoID, files); err != nil {
-			return &targetRunError{target: TargetWebVideo, err: err}
-		}
-		return nil
+		// ONE bracket over both stores: they rewrite the same derived routes,
+		// and the bracket closes even when the second store fails, because the
+		// first has already promoted a new ladder by then.
+		return s.derivedChange(ctx, row.VideoID, func() error {
+			if err := s.storeResult(ctx, row.VideoID, res); err != nil {
+				return &targetRunError{target: TargetHLS, err: err}
+			}
+			if err := s.storeWebVideos(ctx, row.VideoID, files); err != nil {
+				return &targetRunError{target: TargetWebVideo, err: err}
+			}
+			return nil
+		})
 	}
 	if target == TargetHLS {
 		res, err := advanced.TranscodeHLS(ctx, row.VideoID, row.SourceKey, int(generation), md, progress)
 		if err != nil {
 			return &targetRunError{target: TargetHLS, err: err}
 		}
-		if err := s.storeResult(ctx, row.VideoID, res); err != nil {
+		if err := s.derivedChange(ctx, row.VideoID, func() error { return s.storeResult(ctx, row.VideoID, res) }); err != nil {
 			return &targetRunError{target: TargetHLS, err: err}
 		}
 	}
@@ -805,7 +852,7 @@ func (s *Service) runTarget(ctx context.Context, row sqlcgen.ClaimDueTranscodeJo
 		if err != nil {
 			return &targetRunError{target: TargetWebVideo, err: err}
 		}
-		if err := s.storeWebVideos(ctx, row.VideoID, files); err != nil {
+		if err := s.derivedChange(ctx, row.VideoID, func() error { return s.storeWebVideos(ctx, row.VideoID, files) }); err != nil {
 			return &targetRunError{target: TargetWebVideo, err: err}
 		}
 	}

@@ -895,6 +895,80 @@ func VideoPaths(ctx context.Context, q VideoFacts, videoID uuid.UUID) (paths []s
 	return dedupe(append(paths, downloadPaths(videoID, facts)...)), !facts.HasPlaylist, nil
 }
 
+// DerivedFacts is the two reads a derived-asset purge needs. *sqlcgen.Queries
+// satisfies it.
+type DerivedFacts interface {
+	ListVideoDownloadFacts(ctx context.Context, videoID uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error)
+	GetVideoByID(ctx context.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, error)
+}
+
+// derivedReadTimeout bounds the reads the after-half makes on a context that
+// has been detached from its caller.
+const derivedReadTimeout = 10 * time.Second
+
+// DerivedChange brackets a write that changes a video's DERIVED assets — the
+// per-rendition and audio downloads and the WebM alternate — and purges the
+// routes that serve them. Call it BEFORE the write; call what it returns AFTER.
+//
+// Those routes are unversioned (/download/hls/<height>, /download/audio, /webm,
+// /download/webm) over objects every transcode regenerates, so a re-encode or
+// an invalidation changes their bytes — or removes them — under a URL the edge
+// still holds. The ladder's own children are not in this set and do not need
+// to be: they carry the generation's ?v= tag.
+//
+// IT IS TWO HALVES because neither moment can name the whole set. Before the
+// write is the only time the superseded heights are still in the rows (a
+// re-encode with a shorter ladder deletes them); after it is the only time the
+// new ones exist. The UNION is purged: a height that disappeared answers 404
+// at the origin while the edge keeps serving the old file.
+//
+// The fence — public and published — is read in the AFTER half, from the row as
+// it stands then: a transcode runs for minutes and the video can change hands
+// or visibility meanwhile. A video that is not public at that point either
+// never was at the edge or left it through its own departure purge.
+//
+// Nil-receiver safe and free without a CDN: no read is made.
+func (s *Service) DerivedChange(ctx context.Context, q DerivedFacts, videoID uuid.UUID) func(context.Context) {
+	if s == nil || q == nil {
+		return func(context.Context) {}
+	}
+	// A failed read leaves before empty: the after-half still names what
+	// exists then, which is the larger part of the set in every case but a
+	// shrinking ladder.
+	before, _ := q.ListVideoDownloadFacts(ctx, videoID)
+	return func(ctx context.Context) {
+		// Detached: the write this follows has already happened, and the
+		// worker's context is cancelled at exactly the moment a shutdown
+		// interrupts a drain.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), derivedReadTimeout)
+		defer cancel()
+		v, err := q.GetVideoByID(rctx, videoID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (v.Privacy != "public" || v.State != "published")) {
+			return
+		}
+		// Any other read error purges anyway: a few calls for a video no edge
+		// holds are cheaper than an hour of a superseded encode.
+		after, _ := q.ListVideoDownloadFacts(rctx, videoID)
+		s.PurgeDetached(ctx, DerivedPaths(videoID, before, after), true)
+	}
+}
+
+// DerivedPaths names the derived-asset routes of a video across one change:
+// everything either set of facts could have put at the edge.
+func DerivedPaths(videoID uuid.UUID, facts ...sqlcgen.ListVideoDownloadFactsRow) []string {
+	var out []string
+	for _, f := range facts {
+		if f.HasWebm {
+			out = append(out, mediaroute.VideoFileKindPaths(videoID, "webm", "")...)
+		}
+		// The original is not a derived asset: a transcode does not touch it,
+		// and a source replacement purges it at the swap.
+		f.HasOriginal, f.HasWebm = false, false
+		out = append(out, downloadPaths(videoID, f)...)
+	}
+	return dedupe(out)
+}
+
 // decodePaths reads the jsonb URL list. A row this package cannot parse is
 // treated as empty, which completes the job rather than retrying it forever:
 // there is nothing left it could invalidate.

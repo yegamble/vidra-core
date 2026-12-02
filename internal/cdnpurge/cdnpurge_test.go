@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -909,4 +910,89 @@ func TestPurgeJobOutcomeIsAudited(t *testing.T) {
 			t.Fatalf("DrainOnce with no auditor = (%d, %v), want (1, nil)", n, err)
 		}
 	})
+}
+
+// derivedFacts is a DerivedFacts whose download facts change between the two
+// halves of a bracket, the way a transcode's writes change the rows.
+type derivedFacts struct {
+	video sqlcgen.GetVideoByIDRow
+	err   error
+	facts []sqlcgen.ListVideoDownloadFactsRow
+}
+
+func (d *derivedFacts) GetVideoByID(context.Context, uuid.UUID) (sqlcgen.GetVideoByIDRow, error) {
+	return d.video, d.err
+}
+
+func (d *derivedFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
+	f := d.facts[0]
+	if len(d.facts) > 1 {
+		d.facts = d.facts[1:]
+	}
+	return f, nil
+}
+
+// TestDerivedPathsNameTheUnionAcrossAChange: a re-encode that drops a rung and
+// the WebM must still name them — their rows are gone, the edge's copies are
+// not — and must never name the original, which a transcode does not touch.
+func TestDerivedPathsNameTheUnionAcrossAChange(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000de")
+	base := "/api/v1/videos/" + id.String()
+	before := sqlcgen.ListVideoDownloadFactsRow{HasOriginal: true, HasWebm: true, HasPlaylist: true, RenditionHeights: []int32{240, 480}}
+	after := sqlcgen.ListVideoDownloadFactsRow{HasOriginal: true, HasPlaylist: true, RenditionHeights: []int32{480}}
+	want := []string{
+		base + "/webm", base + "/download/webm", base + "/download/audio",
+		base + "/download/hls/240", base + "/download/hls/240?audio=false",
+		base + "/download/hls/480", base + "/download/hls/480?audio=false",
+	}
+	if got := DerivedPaths(id, before, after); !slices.Equal(got, want) {
+		t.Fatalf("DerivedPaths =\n %v\nwant\n %v", got, want)
+	}
+	// An invalidated ladder: nothing after, everything before.
+	if got := DerivedPaths(id, before, sqlcgen.ListVideoDownloadFactsRow{HasOriginal: true}); !slices.Equal(got, want) {
+		t.Fatalf("DerivedPaths across an invalidation =\n %v\nwant\n %v", got, want)
+	}
+}
+
+// TestDerivedChangeIsFencedOnTheRowAfterTheWrite: the fence is read in the
+// after-half, so a video that is not public and published THEN is left alone,
+// and one whose row cannot be read is purged rather than skipped.
+func TestDerivedChangeIsFencedOnTheRowAfterTheWrite(t *testing.T) {
+	clock := time.Now()
+	now := func() time.Time { return clock }
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000df")
+	ladder := sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true, RenditionHeights: []int32{240}}
+	for _, tc := range []struct {
+		name  string
+		video sqlcgen.GetVideoByIDRow
+		err   error
+		want  int
+	}{
+		{"public and published", sqlcgen.GetVideoByIDRow{Privacy: "public", State: "published"}, nil, 3},
+		{"private", sqlcgen.GetVideoByIDRow{Privacy: "private", State: "published"}, nil, 0},
+		{"unlisted", sqlcgen.GetVideoByIDRow{Privacy: "unlisted", State: "published"}, nil, 0},
+		{"held for its transcode", sqlcgen.GetVideoByIDRow{Privacy: "public", State: "processing"}, nil, 0},
+		{"deleted meanwhile", sqlcgen.GetVideoByIDRow{}, pgx.ErrNoRows, 0},
+		{"row unreadable", sqlcgen.GetVideoByIDRow{}, errors.New("connection reset"), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The purge is detached, so the recorder is the one thing here
+			// two goroutines touch.
+			var edge atomic.Int64
+			svc := NewService(newFakeRepo(now), func(context.Context, string) error { edge.Add(1); return nil })
+			q := &derivedFacts{video: tc.video, err: tc.err, facts: []sqlcgen.ListVideoDownloadFactsRow{ladder}}
+			svc.DerivedChange(context.Background(), q, id)(context.Background())
+			deadline := time.Now().Add(2 * time.Second)
+			for int(edge.Load()) < tc.want && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if got := int(edge.Load()); got != tc.want {
+				t.Fatalf("purged %d URLs, want %d", got, tc.want)
+			}
+		})
+	}
+	// No CDN: no service, and not a single read.
+	var none *Service
+	none.DerivedChange(context.Background(), nil, id)(context.Background())
 }
