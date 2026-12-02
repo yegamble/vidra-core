@@ -1662,14 +1662,7 @@ func run() error {
 	// Wiring this does NOT enable CDN delivery: the delivery_cdn_enabled admin
 	// setting does, and it defaults off.
 	if cfg.DeliveryCDNBaseURL != "" {
-		cdnProvider, cdnErr := cdn.New(cdn.Config{
-			BaseURL:      cfg.DeliveryCDNBaseURL,
-			PurgeURL:     cfg.DeliveryCDNPurgeURL,
-			PurgeMethod:  cfg.DeliveryCDNPurgeMethod,
-			PurgeHeader:  cfg.DeliveryCDNPurgeHeader,
-			PurgeToken:   cfg.DeliveryCDNPurgeToken,
-			PurgeTimeout: cfg.DeliveryCDNPurgeTimeout,
-		}, logger)
+		cdnProvider, cdnErr := cdn.New(cfg.DeliveryCDN(), logger)
 		// config.validate() already refused everything cdn.New can reject, so
 		// this can only fire if the two ever disagree. Fail the boot rather
 		// than start an instance whose delivery config was silently dropped.
@@ -3261,6 +3254,10 @@ func run() error {
 					// Remote followers' inboxes and keys come from their own
 					// actor documents, fetched the way federation fetches them.
 					ResolveRemoteActor: fedsvc.ResolveRemoteActor,
+					// A re-sync replaces posters and can take a video private
+					// with no request handler involved, so it purges for itself.
+					// Read per run, and nil with no CDN configured.
+					PurgeEdge: cdnPurgeSvc.PurgeHook(),
 				})
 				return imp, func() { src.Close() }, nil
 			}))

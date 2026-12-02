@@ -2,6 +2,8 @@ package peertubeimport
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -165,6 +167,9 @@ type Report struct {
 	// Conflicts holds safe, human-readable notes about collisions the policy
 	// resolved (renamed/skipped/merged). Never PII beyond the identifier involved.
 	Conflicts []string `json:"conflicts,omitempty"`
+	// edgeCopiesLeft counts videos noteEdgeCopiesLeft was called for; the
+	// operator reads it as a line in Deferred.
+	edgeCopiesLeft int
 }
 
 // NewReport builds an empty report with every entity kind initialised (so the
@@ -237,6 +242,26 @@ func (r *Report) addConflict(note string) {
 	if len(r.Conflicts) < maxConflicts {
 		r.Conflicts = append(r.Conflicts, note)
 	}
+}
+
+// edgeCopiesLeftNote follows the count in the one Deferred line about videos a
+// re-sync withdrew without being able to purge their stream segments.
+const edgeCopiesLeftNote = " withdrawn video(s) still have stream segments at the CDN edge until its cache lifetime ends; the import could not name them to purge them (see the warnings logged with video_id)"
+
+// noteEdgeCopiesLeft counts one more such video. One line whose count grows,
+// not a line per video: a source that takes a thousand videos private must not
+// bury the rest of the report. It is in Deferred because that is the list of
+// what the operator still has to reconcile by hand.
+func (r *Report) noteEdgeCopiesLeft() {
+	r.edgeCopiesLeft++
+	line := strconv.Itoa(r.edgeCopiesLeft) + edgeCopiesLeftNote
+	for i, d := range r.Deferred {
+		if strings.HasSuffix(d, edgeCopiesLeftNote) {
+			r.Deferred[i] = line
+			return
+		}
+	}
+	r.Deferred = append(r.Deferred, line)
 }
 
 func notePolicyFallback(r *Report, kind, note string) {

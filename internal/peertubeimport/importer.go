@@ -58,7 +58,9 @@ type Importer struct {
 	publicBaseURL string
 	// resolveActor resolves a remote follower's actor through federation (see
 	// Options.ResolveRemoteActor); actorFetchBudget bounds its fetches per run.
-	resolveActor     func(ctx context.Context, actorURL string) (sqlcgen.RemoteActor, error)
+	resolveActor func(ctx context.Context, actorURL string) (sqlcgen.RemoteActor, error)
+	// purgeEdge is Options.PurgeEdge; nil when no CDN is configured.
+	purgeEdge        func(ctx context.Context, paths []string, complete bool)
 	actorFetchBudget int
 
 	// videosByID caches the source videos by numeric id, built once so
@@ -164,6 +166,13 @@ type Options struct {
 	// the SSRF guard that caches the actor). A remote follower's inbox and key
 	// come only from it; nil → remote followers are deferred.
 	ResolveRemoteActor func(ctx context.Context, actorURL string) (sqlcgen.RemoteActor, error)
+	// PurgeEdge invalidates media route paths a shared cache may still hold
+	// after this run replaced or withdrew what they named (edge_purge.go). A
+	// re-sync is the one writer of public media that runs outside every HTTP
+	// handler, so nothing else purges for it. complete=false says the set is
+	// knowably short of what the edge could hold. Nil = no CDN: nothing is
+	// read, and nothing is purged.
+	PurgeEdge func(ctx context.Context, paths []string, complete bool)
 }
 
 // NewImporter builds an importer over an open Vidra pool and source.
@@ -198,6 +207,7 @@ func NewImporter(dest *pgxpool.Pool, src *Source, opts Options) *Importer {
 		logger:              logger,
 		publicBaseURL:       strings.TrimRight(opts.PublicBaseURL, "/"),
 		resolveActor:        opts.ResolveRemoteActor,
+		purgeEdge:           opts.PurgeEdge,
 		actorFetchBudget:    maxActorFetchesPerRun,
 	}
 }

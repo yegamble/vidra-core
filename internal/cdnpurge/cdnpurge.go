@@ -650,6 +650,36 @@ func (s *Service) PurgeNow(ctx context.Context, paths []string, complete bool) i
 	return purged
 }
 
+// hookTimeout bounds one hook call once it no longer follows the run's context.
+// A set is a handful of URLs — two for a poster, a few dozen for a withdrawn
+// video — so this is generous for a healthy edge and still ends.
+const hookTimeout = 2 * time.Minute
+
+// PurgeHook is PurgeNow in the shape a writer outside the request path takes as
+// an optional dependency (peertubeimport.Options.PurgeEdge). It is nil for a nil
+// service, so "no CDN" stays a nil hook and the writer skips the reads it would
+// only make to build a URL set nobody purges.
+//
+// Synchronous on purpose: the caller is a batch worker, not a request, and one
+// immediate pass per change is what keeps a re-sync of a whole catalogue from
+// becoming one queue row per poster behind a drain that takes a job every tick.
+//
+// DETACHED FROM THE RUN'S CANCELLATION, like PurgeDetached. The caller fires
+// this after its row change and its ledger entry are committed, so no later run
+// re-derives the purge: a pass abandoned because the run was cancelled, with the
+// retry insert abandoned on the same dead context, is a stale copy nothing will
+// ever name again.
+func (s *Service) PurgeHook() func(ctx context.Context, paths []string, complete bool) {
+	if s == nil {
+		return nil
+	}
+	return func(ctx context.Context, paths []string, complete bool) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookTimeout)
+		defer cancel()
+		s.PurgeNow(ctx, paths, complete)
+	}
+}
+
 // purgeAll issues one purge per path and reports what did NOT land.
 //
 // Sequential and never short-circuiting, exactly like the immediate fan-out:
