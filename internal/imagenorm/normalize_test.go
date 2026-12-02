@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math/rand"
 	"os"
 	"strings"
 	"testing"
@@ -627,6 +628,58 @@ func TestJPEGRGBJudgementMatchesDecoder(t *testing.T) {
 		_, isRGBA := img.(*image.RGBA)
 		if info := inspectJPEG(b); !info.ok || info.rgb != isRGBA {
 			t.Errorf("file %d: walk says rgb=%v, decoder produced %T", i, info.rgb, img)
+		}
+	}
+}
+
+// The decoder skips chunks it does not recognise, so the lossless data (main
+// image or alpha) can sit behind any of them. The term may be dropped only when
+// a complete walk of every chunk proves neither VP8L nor ALPH is present.
+func TestWebPGroupTermTable(t *testing.T) {
+	lossless := b64(t, losslessWebPB64)[12:]
+	lossy := b64(t, lossyWebPB64)[12:]
+	vp8x := func(flags byte) []byte { v := make([]byte, 10); v[0] = flags; return riffChunk("VP8X", v) }
+	for name, tc := range map[string]struct {
+		src  []byte
+		want bool
+	}{
+		"simple lossy":                 {b64(t, lossyWebPB64), false},
+		"simple lossless":              {b64(t, losslessWebPB64), true},
+		"unknown chunk first":          {riffWrap(riffChunk("JUNK", []byte("x")), lossless), true},
+		"ancillary chunk first":        {riffWrap(riffChunk("ICCP", []byte{1, 2}), lossless), true},
+		"VP8X not first":               {riffWrap(riffChunk("JUNK", nil), vp8x(0), lossless), true},
+		"lying alpha flag, none there": {riffWrap(vp8x(0x10), lossy), false},
+		"alpha chunk, flag clear":      {riffWrap(vp8x(0), riffChunk("ALPH", []byte{1, 0}), lossy), true},
+		"alpha chunk behind unknown":   {riffWrap(vp8x(0x10), riffChunk("JUNK", nil), riffChunk("ALPH", []byte{1}), lossy), true},
+		"odd padding then lossless":    {riffWrap(riffChunk("JUNK", []byte("abc")), lossless), true},
+		"lossy with metadata only":     {riffWrap(vp8x(0x08), riffChunk("EXIF", []byte("abc")), lossy), false},
+		"truncated chunk header":       {append(append([]byte{}, b64(t, lossyWebPB64)...), 'J', 'U'), true},
+		"chunk overruns the file":      {append([]byte("RIFF\x00\x00\x00\x00WEBPJUNK\xff\xff\xff\x7f"), 1, 2), true},
+	} {
+		if got := webpNeedsGroupTerm(tc.src); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// Whatever unknown chunks precede it, a lossless file that still decodes must
+// carry the term.
+func TestWebPGroupTermSurvivesInsertedChunks(t *testing.T) {
+	raw := manyGroupsStream(16, 8, 8, false)
+	rng := rand.New(rand.NewSource(1))
+	for i := 0; i < 300; i++ {
+		var chunks [][]byte
+		for k := rng.Intn(4); k > 0; k-- {
+			cc := []byte{'J', 'U', 'N', 'K'}
+			cc[rng.Intn(4)] = byte('A' + rng.Intn(26))
+			if s := string(cc); s == "VP8L" || s == "VP8X" || s == "ALPH" || s == "VP8 " {
+				continue
+			}
+			chunks = append(chunks, riffChunk(string(cc), make([]byte, rng.Intn(9))))
+		}
+		src := riffWrap(append(chunks, riffChunk("VP8L", raw))...)
+		if _, err := decode(fmtWebP, src); err == nil && !webpNeedsGroupTerm(src) {
+			t.Fatalf("iteration %d: decodable lossless file without the term", i)
 		}
 	}
 }

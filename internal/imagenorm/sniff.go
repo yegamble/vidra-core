@@ -217,31 +217,27 @@ func inspectJPEG(b []byte) (info jpegInfo) {
 }
 
 // webpNeedsGroupTerm reports whether the decoder may build Huffman groups from
-// the file: a VP8L (lossless) chunk, or VP8L-compressed alpha, which exists only
-// behind the VP8X alpha flag (the decoder ignores ALPH otherwise). A chunk walk
-// that cannot be completed answers true: the term can only raise a weight.
+// the file. The decoder skips chunks it does not recognise, so lossless data
+// (a VP8L main image, or VP8L-compressed ALPH alpha) can sit behind any of them:
+// the answer comes from walking EVERY chunk, and is false only when that walk
+// completes cleanly and finds neither a VP8L nor an ALPH chunk anywhere. Anything
+// unparseable keeps the term on (a walk may lower a weight only by proving the
+// cheap case).
 func webpNeedsGroupTerm(b []byte) bool {
-	if len(b) < 16 {
-		return true
-	}
-	if string(b[12:16]) == "VP8L" {
-		return true
-	}
-	if string(b[12:16]) != "VP8X" {
-		return false
-	}
-	if len(b) >= 21 && b[20]&0x10 != 0 {
-		return true
-	}
 	for p := 12; p < len(b); {
 		if p+8 > len(b) {
 			return true
 		}
-		n := int64(binary.LittleEndian.Uint32(b[p+4:]))
-		if string(b[p:p+4]) == "VP8L" {
+		switch string(b[p : p+4]) {
+		case "VP8L", "ALPH":
 			return true
 		}
-		p = int(min(int64(p)+8+n+n&1, int64(len(b))))
+		end := int64(p) + 8 + int64(binary.LittleEndian.Uint32(b[p+4:]))
+		end += end & 1 // chunks are padded to even size
+		if end > int64(len(b)) {
+			return true
+		}
+		p = int(end)
 	}
 	return false
 }

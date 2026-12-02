@@ -64,6 +64,12 @@ func (z *lw) maxSym(ms int) { // useLength=1, n field k=4 -> 10 bits
 func (z *lw) simple0() { z.put(1, 1); z.put(0, 1); z.put(0, 1); z.put(0, 1) }
 
 func manyGroupsWebP(w, h, groups int) []byte {
+	return riffWrap(riffChunk("VP8L", manyGroupsStream(w, h, groups, false)))
+}
+
+// manyGroupsStream is the raw bitstream. With lastOnly every tile references the
+// highest group, so the other groups are decoded and discarded.
+func manyGroupsStream(w, h, groups int, lastOnly bool) []byte {
 	var z lw
 	z.put(0x2f, 8)
 	z.put(uint32(w-1), 14)
@@ -108,6 +114,9 @@ func manyGroupsWebP(w, h, groups int) []byte {
 	z.simple0()
 	for p := 0; p < tw*th; p++ {
 		g := p % groups
+		if lastOnly {
+			g = groups - 1
+		}
 		z.code(uint32(g&0xFF), 8)
 		z.code(uint32(g>>8), 4)
 	}
@@ -140,8 +149,7 @@ func manyGroupsWebP(w, h, groups int) []byte {
 	for p := 0; p < w*h; p++ {
 		z.code(0, 11)
 	}
-	data := z.bytes()
-	return riffWrap(riffChunk("VP8L", data))
+	return z.bytes()
 }
 
 // lateAdobe drops any leading APP0 and puts an Adobe APP14 (transform 0) right

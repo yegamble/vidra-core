@@ -9,11 +9,14 @@
 // pixel count, never by the input size.
 //
 // Preconditions for callers (these gate the WIRING changes, not this package):
-//   - Rate-limit uploads per user at the handler; this package bounds one call's
+//   - Cap input size per class far below the package ceiling (10-20 MiB is
+//     plenty for avatars and thumbnails); the ceiling only guards this package.
+//   - Rate-limit uploads per user at the handler, and per IP and per instance as
+//     well: many accounts defeat a per-user limit; this package bounds one call's
 //     cost, not how many calls an attacker makes.
-//   - Never echo err.Error() to clients; map the sentinels (ErrUnsupported,
-//     ErrTooLarge, ErrBusy) to responses. Errors here carry no input-derived text
-//     but are still internal.
+//   - Never echo err.Error() to clients; map the sentinels: ErrBusy to a
+//     retryable response, ErrTooLarge to 413, ErrUnsupported to 415. Errors here carry no
+//     input-derived text but are still internal.
 //   - Serve the result with the Result's content type and
 //     "X-Content-Type-Options: nosniff" (pixels themselves can carry data).
 //   - The budget bounds allocation, not resident memory (freed memory is
@@ -24,13 +27,20 @@
 //   - Decode is uninterruptible. Call from a worker, or with a bounded wait, and
 //     map ErrBusy to a retryable response.
 //   - Run it exactly once per stored image and record that you did.
+//   - Federation fetches must reach this seam asynchronously (a worker), never
+//     inline in inbox handling.
+//   - Count refusals by reason (a metric per sentinel) so abuse is visible.
+//   - Any x/image or toolchain bump must re-run `make test-alloc`: the weight
+//     figures are measured against those decoders.
 //   - Adding a decoder or output format requires extending TestAllocWithinWeight
 //     with its worst shapes first.
 //   - Admission is FIFO, so one large job delays the small ones queued behind it.
-//     Worst admitted wall time, measured on a loaded development machine, one
-//     image each: about 7 s for a 25 MP baseline JPEG or 8-bit PNG, about 3 s for
-//     the most scan-heavy progressive JPEG admitted (32 scans at 25 MP), and
-//     about 9 s for a hostile lossless WebP near the budget. Plan for ~10 s.
+//     Worst admitted wall time, one image each, measured on an Apple M2 at a
+//     quiet load average of ~3: about 1.4 s for a 25 MP noise baseline JPEG or 8-bit
+//     PNG (Banner), about 1.1 s for the most scan-heavy progressive JPEG admitted
+//     (32 scans at 25 MP), and about 0.7 s for a hostile lossless WebP at 16 MP.
+//     Earlier figures of 7-9 s were taken at a load average of 25-70 and were
+//     CPU contention, not decode time. Slower or busier hosts scale accordingly.
 //   - Input is assumed to be capped by the caller; this package additionally
 //     refuses anything over maxInputBytes, progressive JPEGs with more than
 //     maxScans scans, and sequential JPEGs that scan any component more than

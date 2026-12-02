@@ -66,11 +66,19 @@ func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 
 // huffGroupCost is what a lossless WebP's Huffman groups can cost, however few
 // pixels it has: the decoder allocates per group from the bitstream's own coding
-// metadata. The decoder refuses 2600 or more groups and a group can only be
-// referenced by a 4x4-pixel tile, so groups <= min(2600, tiles); a group at the
-// largest alphabet (colour cache 11 bits) measured ~63 KiB, rounded up to 64.
-func huffGroupCost(w, h int64) int64 {
-	return min(2600, (w+3)/4*((h+3)/4)) * (64 << 10)
+// metadata. KEPT groups (those a 4x4-pixel tile references) number at most
+// min(2600, tiles), and one at the largest alphabet (colour cache 11 bits)
+// measured ~63 KiB, rounded up to 64. The decoder also DECODES every group up to
+// the highest index any tile references and discards the unreferenced ones, and
+// each discarded tree still allocates (~10-13 KiB at the largest alphabet), so
+// even a one-pixel image can cost 2600 of them. That transient part is bounded by
+// the bitstream: a maximum-size tree needs at least ~90 input bytes per ~13 KiB
+// (measured generators: ~156 B and ~9.6 KiB per group, 62 B allocated per input
+// byte), so 128 allocated bytes per input byte, capped at 2600 x 13 KiB, is
+// above any real encoding while keeping small legitimate files cheap.
+func huffGroupCost(w, h, inputLen int64) int64 {
+	kept := min(2600, (w+3)/4*((h+3)/4)) * (64 << 10)
+	return kept + min(2600*(13<<10), 128*inputLen)
 }
 
 // callFloor is a fixed per-call cost: decoder state, Huffman and scaler tables,
@@ -104,7 +112,7 @@ func weight(f format, b []byte, cfg image.Config, bw, bh int) int64 {
 	}
 	total := dw*dh*decodeBPP(f, b, cfg) + worst + callFloor
 	if f == fmtWebP && webpNeedsGroupTerm(b) {
-		total += huffGroupCost(w, h)
+		total += huffGroupCost(w, h, int64(len(b)))
 	}
 	return total + total/8 // headroom for allocations no formula tracks (e.g. the encoder's per-pixel boxing)
 }

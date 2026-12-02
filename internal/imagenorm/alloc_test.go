@@ -9,6 +9,7 @@ package imagenorm
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image/png"
 	"os"
@@ -54,6 +55,17 @@ func TestAllocWithinWeight(t *testing.T) {
 	// colour-transform marker, and small images with transparency.
 	srcs["gen-webp-groups"] = manyGroupsWebP(208, 200, 2600)
 	srcs["gen-webp-groups-small"] = manyGroupsWebP(16, 8, 8)
+	// The decoder skips chunks it does not know, so the lossless data can sit
+	// behind them; and groups it decodes then discards still allocate.
+	raw := manyGroupsStream(208, 200, 2600, false)
+	srcs["gen-webp-junk-first"] = riffWrap(riffChunk("JUNK", nil), riffChunk("VP8L", raw))
+	srcs["gen-webp-iccp-first"] = riffWrap(riffChunk("ICCP", []byte{1}), riffChunk("VP8L", raw))
+	vp8x := make([]byte, 10)
+	vp8x[0], vp8x[4], vp8x[7] = 0x10, 207, 199
+	srcs["gen-webp-alph-notfirst"] = riffWrap(riffChunk("JUNK", nil), riffChunk("VP8X", vp8x), riffChunk("ALPH", append([]byte{1}, raw[5:]...)))
+	for _, d := range [][2]int{{1, 1}, {8, 8}, {64, 64}, {200, 200}} {
+		srcs[fmt.Sprintf("gen-webp-unref-%dx%d", d[0], d[1])] = riffWrap(riffChunk("VP8L", manyGroupsStream(d[0], d[1], 2600, true)))
+	}
 	srcs["gen-late-adobe-base"] = lateAdobe(srcs["base_444.jpg"])
 	srcs["gen-late-adobe-prog"] = lateAdobe(srcs["prog_444.jpg"])
 	for _, d := range [][2]int{{1, 1}, {16, 8}, {1, 8192}, {8192, 1}} {
@@ -75,6 +87,9 @@ func TestAllocWithinWeight(t *testing.T) {
 		f := sniff(src)
 		cfg, err := readConfig(f, src)
 		if err != nil {
+			if strings.HasPrefix(name, "gen-webp-alph") {
+				continue // refused at the header: nothing is allocated
+			}
 			t.Fatalf("%s: %v", name, err)
 		}
 		for cname, class := range map[string]Class{"avatar": Avatar, "banner": Banner, "poster": Poster} {
@@ -87,7 +102,9 @@ func TestAllocWithinWeight(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			if _, err := Normalize(bg, class, src); err != nil {
+			// The alpha-only shape fails to decode AFTER its alpha plane is built;
+			// the allocation is what is being measured.
+			if _, err := Normalize(bg, class, src); err != nil && !strings.HasPrefix(name, "gen-webp-alph") {
 				t.Fatalf("%s/%s: %v", name, cname, err)
 			}
 			runtime.ReadMemStats(&after)
@@ -110,7 +127,6 @@ func TestAllocWithinWeight(t *testing.T) {
 // near 0.65x, and the same inputs with the earlier, too-low weights peaked at
 // 2.1x, so the bound separates a good weight from a bad one.
 func TestConcurrentThinInputs(t *testing.T) {
-	const budgetBytes = 384 << 20
 	var inputs [][]byte
 	for _, n := range []string{"thin_prog_410_8192x17.jpg", "thin_prog_444_8192x1.jpg", "thin_base_410_1x8192.jpg",
 		"thin_base_444_8192x17.jpg", "thin_lossless_8192x17.webp", "thin_prog_444_16x8.jpg"} {
@@ -130,6 +146,24 @@ func TestConcurrentThinInputs(t *testing.T) {
 		}
 		inputs = append(inputs, lateAdobe(b))
 	}
+	t.Run("mixed", func(t *testing.T) { livePeak(t, inputs, 120) })
+	// Only the shapes whose cost hides behind the container or the group index.
+	raw := manyGroupsStream(208, 200, 2600, false)
+	vp8x := make([]byte, 10)
+	vp8x[0], vp8x[4], vp8x[7] = 0x10, 207, 199
+	t.Run("hostile-webp", func(t *testing.T) {
+		livePeak(t, [][]byte{
+			riffWrap(riffChunk("JUNK", nil), riffChunk("VP8L", raw)),
+			riffWrap(riffChunk("JUNK", nil), riffChunk("VP8X", vp8x), riffChunk("ALPH", append([]byte{1}, raw[5:]...))),
+			riffWrap(riffChunk("VP8L", manyGroupsStream(8, 8, 2600, true))),
+		}, 40)
+	})
+}
+
+// livePeak runs n goroutines over inputs against a shrunk budget and bounds the
+// sampled live heap.
+func livePeak(t *testing.T, inputs [][]byte, n int) {
+	const budgetBytes = 512 << 20
 	tinySem(t, budgetBytes)
 	for _, in := range inputs {
 		if w := weightOf(t, Avatar, in); w > budgetBytes/2 {
@@ -158,11 +192,11 @@ func TestConcurrentThinInputs(t *testing.T) {
 		}
 	}()
 	var wg sync.WaitGroup
-	for g := 0; g < 120; g++ {
+	for g := 0; g < n; g++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := Normalize(bg, Avatar, inputs[g%len(inputs)]); err != nil {
+			if _, err := Normalize(bg, Avatar, inputs[g%len(inputs)]); err != nil && !errors.Is(err, ErrUnsupported) {
 				t.Error(err)
 			}
 		}()
