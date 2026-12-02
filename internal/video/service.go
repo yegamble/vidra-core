@@ -1212,9 +1212,20 @@ func (s *Service) ReplaceSource(ctx context.Context, actorID, videoID uuid.UUID,
 	// those same two URLs (the storage key is versioned, the ROUTE is not).
 	// Fired here rather than at the end because every step below can return an
 	// error without undoing the swap, and a replacement that half-failed has
-	// still changed what the route serves. v is the row read before the swap,
-	// which is what says whether an edge could be holding the old bytes.
-	s.fireMediaReplaced(ctx, videoID, "original", "", v.Privacy, v.State)
+	// still changed what the route serves.
+	//
+	// The fence is the row as it stands NOW, not v: storing, scanning and
+	// probing a large replacement takes minutes, and a video made public in
+	// that window has been handing the OLD original to the edge ever since.
+	// (The opposite flip needs nothing here — leaving public purges the whole
+	// video on its own.) A failed re-read falls back to v rather than to
+	// silence: a purge for a video no edge holds costs two calls, a skipped
+	// one costs an hour of stale bytes.
+	fence := v
+	if now, rerr := s.GetByID(ctx, videoID); rerr == nil {
+		fence = now
+	}
+	s.fireMediaReplaced(ctx, videoID, "original", "", fence.Privacy, fence.State)
 	if probed {
 		if _, err := s.repo.UpsertVideoMetadata(ctx, metadataParams(videoID, md)); err != nil {
 			return sqlcgen.Video{}, sqlcgen.VideoFile{}, err

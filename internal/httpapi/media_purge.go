@@ -79,10 +79,12 @@ import (
 //     regenerates. Nothing purges them when transcode.Service.Invalidate drops
 //     the ladder (a source replacement with no capable transcoder), nor when
 //     storeResult promotes a new one (a replacement's transcode, an admin
-//     re-transcode). A public, downloadable video therefore keeps serving the
-//     previous encode from the edge for one CacheSharedLongLived lifetime. The
-//     HLS ladder itself is not affected: its children carry the generation's
-//     ?v= tag and the playlists are never handed to the edge.
+//     re-transcode). A public video therefore keeps serving the previous
+//     encode from the edge for one CacheSharedLongLived lifetime: the download
+//     routes when it is also downloadable, and /webm regardless — that one is
+//     a playback route, fenced on visibility alone. The HLS ladder itself is
+//     not affected: its children carry the generation's ?v= tag and the
+//     playlists are never handed to the edge.
 //
 // Closed, and recorded rather than deleted because a reader arriving from an
 // older revision of this file needs to know where they went:
@@ -102,14 +104,16 @@ import (
 //     names (see purgeEdgePath); the poster ALSO has a ?v= URL per set of
 //     bytes, and every purge that names the poster names both
 //     (mediaroute.VideoThumbnailPurgePaths).
-//   - (CLOSED) the same-generation admin re-transcode. It needed no purge in
-//     the end: every transcode run now mints its own generation prefix
-//     (media.HLSPrefixForGeneration) and the promotion moves the ?v= tag with
-//     it, so the new generation's URLs are new URLs and the edge cannot answer
-//     one of them from an old entry. The superseded generation's objects are
-//     mediagc's, exactly as a source replacement's already were.
+//   - (CLOSED, FOR THE LADDER ONLY) the same-generation admin re-transcode.
+//     The HLS ladder needed no purge in the end: every transcode run now mints
+//     its own generation prefix (media.HLSPrefixForGeneration) and the
+//     promotion moves the ?v= tag with it, so the new generation's URLs are new
+//     URLs and the edge cannot answer one of them from an old entry. The
+//     superseded generation's objects are mediagc's, exactly as a source
+//     replacement's already were. This says nothing for the unversioned
+//     derived routes the same run rewrites — those are the open entry above.
 //
-// What survives is not a family but two URLs that cannot be NAMED, both
+// Beside the open entry there are two kinds of URL that cannot be NAMED, both
 // reported through url_set_complete rather than silently: a superseded
 // generation's children (their ?v= tag is the promoted playlist's own
 // updated_at, which nothing records once the row moves on — see
