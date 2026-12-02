@@ -48,6 +48,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -674,6 +675,17 @@ func (s *Service) PurgeNow(ctx context.Context, paths []string, complete bool) i
 // could not purge. Seconds, not the pass's budget: it is a single local write.
 const enqueueTimeout = 15 * time.Second
 
+// hookBreakerThreshold is how many CONSECUTIVE immediate passes the edge may
+// refuse outright before a PurgeHook stops making them.
+//
+// WHY A BREAKER. Each refused URL costs up to one purge timeout, and a re-sync
+// can replace thousands of posters in one run: against an edge that is down the
+// run would spend hours on calls that all fail and all end in the queue anyway.
+// WHY FIVE. One or two refusals are an ordinary blip the next call recovers
+// from, and tripping on them would move a healthy run's purges behind the
+// queue's slower drain; five in a row with not one URL accepted is an outage.
+const hookBreakerThreshold = 5
+
 // hookTimeout bounds one hook call once it no longer follows the run's context.
 // A set is a handful of URLs — two for a poster, a few dozen for a withdrawn
 // video — so this is generous for a healthy edge and still ends. A variable
@@ -695,14 +707,47 @@ var hookTimeout = 2 * time.Minute
 // re-derives the purge: a pass abandoned because the run was cancelled, with the
 // retry insert abandoned on the same dead context, is a stale copy nothing will
 // ever name again.
+//
+// ONE HOOK PER RUN. The breaker (hookBreakerThreshold) is state in the returned
+// closure, so a new run starts by asking the edge again.
 func (s *Service) PurgeHook() func(ctx context.Context, paths []string, complete bool) {
 	if s == nil || (s.edgeAvailable != nil && !s.edgeAvailable()) {
 		return nil
 	}
+	var (
+		mu      sync.Mutex // image passes call the hook from several goroutines
+		refused int
+	)
 	return func(ctx context.Context, paths []string, complete bool) {
+		if paths = dedupe(paths); len(paths) == 0 {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookTimeout)
 		defer cancel()
-		s.PurgeNow(ctx, paths, complete)
+		mu.Lock()
+		tripped := refused >= hookBreakerThreshold
+		mu.Unlock()
+		if tripped {
+			// Due now, at attempt 0: the queue's first try is the first try.
+			// Counted as not-yet-purged, like a refused pass, so the admin
+			// counters do not go quiet exactly when the edge is down.
+			if s.record != nil {
+				s.record(0, len(paths), complete)
+			}
+			s.enqueueURLs(ctx, ReasonRetry, paths, complete, 0)
+			return
+		}
+		purged := s.PurgeNow(ctx, paths, complete)
+		mu.Lock()
+		defer mu.Unlock()
+		if purged > 0 {
+			refused = 0
+			return
+		}
+		if refused++; refused == hookBreakerThreshold {
+			s.logger.WarnContext(ctx, "cdn purge: the edge refused every invalidation in a row; the rest of this run queues its purges instead of calling the edge",
+				"consecutive_refusals", refused)
+		}
 	}
 }
 
