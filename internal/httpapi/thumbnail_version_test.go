@@ -2,15 +2,21 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/delivery"
 	"github.com/vidra/vidra-core/internal/mediaroute"
+	"github.com/vidra/vidra-core/internal/storage"
 )
 
 // The policy under test: a poster URL is long-lived ONLY when it is, byte for
@@ -20,9 +26,13 @@ import (
 // The two long-lived values are spelled as literals on purpose: these tests are
 // the contract a CDN operator reads, and a constant renamed in lock-step with
 // its test proves nothing about the header on the wire.
+// staleVersion is well-formed and no poster's.
+const staleVersion = "00000000000000000000000000000000"
+
 const (
 	posterLongLived       = "private, max-age=86400"
-	posterLongLivedShared = "public, max-age=86400, s-maxage=31536000"
+	posterLongLivedShared = "public, max-age=86400"
+	posterEdgeLifetime    = "max-age=31536000"
 )
 
 func posterPath(id, query string) string {
@@ -53,6 +63,14 @@ func request(srv *Server, method, path string, headers map[string]string) *httpt
 	return rec
 }
 
+// assertEdgeLifetime checks the header that only the operator's edge acts on.
+func assertEdgeLifetime(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if got := rec.Header().Get("CDN-Cache-Control"); got != want {
+		t.Errorf("CDN-Cache-Control = %q, want %q", got, want)
+	}
+}
+
 func assertCacheControl(t *testing.T, rec *httptest.ResponseRecorder, want string) {
 	t.Helper()
 	if cc := rec.Header().Get("Cache-Control"); cc != want {
@@ -71,6 +89,7 @@ func assertPosterRedirect(t *testing.T, rec *httptest.ResponseRecorder, want str
 		t.Fatalf("Location = %q, want %q", got, want)
 	}
 	assertCacheControl(t, rec, delivery.CacheNoStore)
+	assertEdgeLifetime(t, rec, "")
 }
 
 // A request for the current version is served its bytes with the long lifetime,
@@ -89,6 +108,12 @@ func TestVersionedPosterIsLongLived(t *testing.T) {
 	edge := getWith(srv, posterPath(id, current+"&"+delivery.EdgeOriginParam+"="+delivery.EdgeOriginValue), "", "")
 	assertBytes(t, edge, "poster-bytes")
 	assertCacheControl(t, edge, posterLongLivedShared)
+	// The year is addressed to the edge alone; a viewer is never told it.
+	assertEdgeLifetime(t, edge, posterEdgeLifetime)
+	assertEdgeLifetime(t, rec, "")
+	if len(current) != len("v=")+32 {
+		t.Errorf("version %q is not 128 bits of the digest", current)
+	}
 
 	// The bare URL is untouched.
 	bare := getWith(srv, posterPath(id, ""), "", "")
@@ -244,7 +269,7 @@ func TestPosterVersionOnNonPublicVideoChangesNothing(t *testing.T) {
 	poster(draft)
 
 	// Unlisted is readable without an account, and stays on the short window.
-	for _, v := range []string{currentPosterVersion(t, srv, unlisted), "0000000000000000"} {
+	for _, v := range []string{currentPosterVersion(t, srv, unlisted), staleVersion} {
 		rec := getWith(srv, posterPath(unlisted, "v="+v), "", "")
 		assertBytes(t, rec, "poster-bytes")
 		assertCacheControl(t, rec, delivery.CacheShortLived)
@@ -252,7 +277,7 @@ func TestPosterVersionOnNonPublicVideoChangesNothing(t *testing.T) {
 	// Private and unpublished are the owner's alone: hidden from everyone else,
 	// and never stored for the owner.
 	for _, id := range []string{private, draft} {
-		for _, v := range []string{currentPosterVersion(t, srv, id), "0000000000000000"} {
+		for _, v := range []string{currentPosterVersion(t, srv, id), staleVersion} {
 			if rec := getWith(srv, posterPath(id, "v="+v), "", ""); rec.Code != http.StatusNotFound {
 				t.Errorf("anonymous GET v=%s = %d, want 404", v, rec.Code)
 			}
@@ -270,7 +295,7 @@ func TestCredentialedPosterRequestIsNeverLongLived(t *testing.T) {
 	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
 	id := publishedPublicVideo(t, srv, blobs, tcRepo, tok)
 
-	for _, v := range []string{currentPosterVersion(t, srv, id), "0000000000000000"} {
+	for _, v := range []string{currentPosterVersion(t, srv, id), staleVersion} {
 		rec := getWith(srv, posterPath(id, "v="+v), tok, "")
 		assertBytes(t, rec, "poster-bytes")
 		assertCacheControl(t, rec, delivery.CacheNoStore)
@@ -360,6 +385,7 @@ func TestPosterWhoseBytesDisagreeWithItsRowIsNotLongLived(t *testing.T) {
 	edge := getWith(srv, posterPath(id, "v="+version+"&"+delivery.EdgeOriginParam+"="+delivery.EdgeOriginValue), "", "")
 	assertBytes(t, edge, "someone-elses-poster")
 	assertCacheControl(t, edge, delivery.CacheSharedShortLived)
+	assertEdgeLifetime(t, edge, "")
 }
 
 // "Current" is the row the route serves from — the newest — when concurrent
@@ -452,4 +478,174 @@ func TestVersionedPosterPresignRedirectStaysShortLived(t *testing.T) {
 		t.Fatalf("status = %d, want 307; body=%s", rec.Code, rec.Body.String())
 	}
 	assertCacheControl(t, rec, delivery.CachePresignedRedirect)
+}
+
+// countingStore is an object store in the shape of the remote one: no local
+// path, a seekable reader, and a validator that names the version it opened.
+// It counts what verification costs — opens, and reads that drain an object
+// without ever seeking, which is the hash and never http.ServeContent (that
+// seeks for the length before it reads a byte).
+type countingStore struct {
+	storage.Backend
+	mu          sync.Mutex
+	opens       int
+	verifyReads int
+}
+
+func (s *countingStore) Open(ctx context.Context, key string) (io.ReadCloser, error) {
+	rc, err := s.Backend.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	body, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(append([]byte("etag:"), body...))
+	s.mu.Lock()
+	s.opens++
+	s.mu.Unlock()
+	return &countingObject{store: s, r: strings.NewReader(string(body)), etag: hex.EncodeToString(sum[:8])}, nil
+}
+
+func (s *countingStore) counts() (opens, verifyReads int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opens, s.verifyReads
+}
+
+type countingObject struct {
+	store   *countingStore
+	r       *strings.Reader
+	etag    string
+	sought  bool
+	counted bool
+}
+
+func (o *countingObject) Read(p []byte) (int, error) {
+	n, err := o.r.Read(p)
+	if err == io.EOF && !o.sought && !o.counted {
+		o.counted = true
+		o.store.mu.Lock()
+		o.store.verifyReads++
+		o.store.mu.Unlock()
+	}
+	return n, err
+}
+
+func (o *countingObject) Seek(offset int64, whence int) (int64, error) {
+	o.sought = true
+	return o.r.Seek(offset, whence)
+}
+func (o *countingObject) Close() error       { return nil }
+func (o *countingObject) ETag() string       { return o.etag }
+func (o *countingObject) ModTime() time.Time { return time.Time{} }
+
+// remotePosterServer is cdnServer with its media behind a countingStore.
+func remotePosterServer(t *testing.T) (*Server, *countingStore, string, string) {
+	t.Helper()
+	srv, blobs, tcRepo := cdnServer(t, false, nil, false)
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := publishedPublicVideo(t, srv, blobs, tcRepo, tok)
+	store := &countingStore{Backend: srv.media}
+	srv.media = store
+	return srv, store, id, tok
+}
+
+// Verifying a poster is a whole read and a hash. It is paid once per object
+// version, not once per request: an anonymous caller repeating one cheap
+// request must not be able to make the origin re-read megabytes each time.
+func TestVersionedPosterIsVerifiedOncePerObjectVersion(t *testing.T) {
+	srv, store, id, _ := remotePosterServer(t)
+	path := posterPath(id, "v="+currentPosterVersion(t, srv, id))
+	edgePath := path + "&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue
+
+	first := getWith(srv, path, "", "")
+	assertBytes(t, first, "poster-bytes")
+	assertCacheControl(t, first, posterLongLived)
+	etag := first.Header().Get("ETag")
+	if _, verified := store.counts(); verified != 1 {
+		t.Fatalf("first request verified %d times, want 1", verified)
+	}
+
+	for i := 0; i < 5; i++ {
+		rec := getWith(srv, path, "", "")
+		assertBytes(t, rec, "poster-bytes")
+		assertCacheControl(t, rec, posterLongLived)
+		if got := rec.Header().Get("ETag"); got != etag {
+			t.Errorf("ETag = %q on a repeat, want the digest %q", got, etag)
+		}
+	}
+	head := request(srv, http.MethodHead, path, nil)
+	assertCacheControl(t, head, posterLongLived)
+	partial := request(srv, http.MethodGet, path, map[string]string{"Range": "bytes=0-5"})
+	if partial.Code != http.StatusPartialContent || partial.Body.String() != "poster" {
+		t.Fatalf("Range = %d %q, want 206 %q", partial.Code, partial.Body.String(), "poster")
+	}
+	edge := getWith(srv, edgePath, "", "")
+	assertBytes(t, edge, "poster-bytes")
+	assertCacheControl(t, edge, posterLongLivedShared)
+	assertEdgeLifetime(t, edge, posterEdgeLifetime)
+	if _, verified := store.counts(); verified != 1 {
+		t.Errorf("%d verifying reads after repeats, HEAD, Range and an edge fetch; want the first one only", verified)
+	}
+
+	// A caller that already holds these bytes is told so without the store
+	// being touched at all.
+	opensBefore, _ := store.counts()
+	notModified := request(srv, http.MethodGet, edgePath, map[string]string{"If-None-Match": etag})
+	if notModified.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match = %d, want 304", notModified.Code)
+	}
+	assertCacheControl(t, notModified, posterLongLivedShared)
+	assertEdgeLifetime(t, notModified, posterEdgeLifetime)
+	if opens, _ := store.counts(); opens != opensBefore {
+		t.Errorf("a 304 for the row's own digest opened the object %d times", opens-opensBefore)
+	}
+
+	// A new object version at the key is a new verification, and one that
+	// fails: what was remembered about the old version grants nothing.
+	f, err := srv.videosvc.FileForView(context.Background(), uuid.MustParse(id), uuid.Nil, false, "thumbnail")
+	if err != nil {
+		t.Fatalf("FileForView: %v", err)
+	}
+	if _, err := store.Put(context.Background(), f.StorageKey, strings.NewReader("someone-elses-poster")); err != nil {
+		t.Fatalf("overwrite poster object: %v", err)
+	}
+	swapped := getWith(srv, edgePath, "", "")
+	assertBytes(t, swapped, "someone-elses-poster")
+	assertCacheControl(t, swapped, delivery.CacheSharedShortLived)
+	assertEdgeLifetime(t, swapped, "")
+	if _, verified := store.counts(); verified != 2 {
+		t.Errorf("%d verifying reads after the object changed, want 2", verified)
+	}
+}
+
+// Verification is bounded: when every slot is taken the poster is still
+// served, on the short policy, rather than queueing reads behind one another.
+func TestSaturatedPosterVerificationFailsSafe(t *testing.T) {
+	srv, store, id, _ := remotePosterServer(t)
+	path := posterPath(id, "v="+currentPosterVersion(t, srv, id)) + "&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue
+
+	srv.pinnedPosters.mu.Lock()
+	srv.pinnedPosters.reading = maxPinnedPosterReads
+	srv.pinnedPosters.mu.Unlock()
+
+	rec := getWith(srv, path, "", "")
+	assertBytes(t, rec, "poster-bytes")
+	assertCacheControl(t, rec, delivery.CacheSharedShortLived)
+	assertEdgeLifetime(t, rec, "")
+	if _, verified := store.counts(); verified != 0 {
+		t.Errorf("a saturated verifier still read the object %d times", verified)
+	}
+
+	srv.pinnedPosters.mu.Lock()
+	srv.pinnedPosters.reading = 0
+	srv.pinnedPosters.mu.Unlock()
+	after := getWith(srv, path, "", "")
+	assertCacheControl(t, after, posterLongLivedShared)
+	if srv.pinnedPosters.reading != 0 {
+		t.Errorf("verification left %d slots held", srv.pinnedPosters.reading)
+	}
 }

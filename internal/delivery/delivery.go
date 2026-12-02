@@ -170,14 +170,26 @@ const (
 	CacheSharedVersionedImmutable = "public, max-age=31536000, immutable"
 
 	// CacheVersionedPoster and its shared twin are for a poster URL whose ?v=
-	// names the bytes being served. NOT immutable, although the URL names one
-	// set of bytes: the poster object is overwritten in place, so a moderation
-	// takedown has to be able to pull it, and a browser never rechecks an
-	// immutable entry. A day is what a browser — which no purge reaches — may
-	// keep it; the year is s-maxage, read only by the shared cache, and the
-	// only shared cache handed this header is the edge a purge can empty.
-	CacheVersionedPoster        = "private, max-age=86400"
-	CacheSharedVersionedPoster  = "public, max-age=86400, s-maxage=31536000"
+	// names the bytes being served: a day, in a browser and in anything else
+	// that reads Cache-Control. NOT immutable, although the URL names one set
+	// of bytes: the poster object is overwritten in place, so a takedown has to
+	// be able to pull it, and a browser never rechecks an immutable entry.
+	//
+	// The edge's longer lifetime is deliberately NOT here as s-maxage. An edge
+	// relays Cache-Control to its own clients, so a year written into it is a
+	// year granted to every shared cache downstream of the edge — caches no
+	// purge reaches. It travels in CacheEdgeVersionedPoster instead.
+	CacheVersionedPoster       = "private, max-age=86400"
+	CacheSharedVersionedPoster = "public, max-age=86400"
+	// CacheEdgeVersionedPoster is the EdgeCacheControlHeader value for the same
+	// response: how long the operator's edge — the one cache a purge can empty
+	// — may keep it. An edge that does not implement the header falls back to
+	// Cache-Control and keeps the poster for the day, which is the safe way to
+	// be wrong.
+	CacheEdgeVersionedPoster = "max-age=31536000"
+	// EdgeCacheControlHeader is the targeted cache header of RFC 9213, read by
+	// CDN caches and by nothing else.
+	EdgeCacheControlHeader      = "CDN-Cache-Control"
 	CacheSharedStableRevalidate = "public, max-age=0, must-revalidate"
 	CacheSharedShortLived       = "public, max-age=300, must-revalidate"
 	CacheSharedLongLived        = "public, max-age=3600, must-revalidate"
@@ -227,6 +239,9 @@ type Source struct {
 	Kind         SourceKind
 	URL          string
 	CacheControl string
+	// EdgeCacheControl, when set, is the CDN-Cache-Control value for this
+	// response: a lifetime addressed to the operator's edge alone.
+	EdgeCacheControl string
 }
 
 // Request describes one media byte-serving request.
@@ -326,7 +341,7 @@ type Resolver interface {
 //
 //	credentialed request   → no-store, whatever the class
 //	versioned HLS URL      → immutable for a year
-//	versioned poster URL   → a day in a browser, a year at the edge
+//	versioned poster URL   → a day (the edge is told a year, separately)
 //	stable HLS URL         → revalidate every time
 //	whole-file media       → an hour, revalidated
 //	everything else        → five minutes, revalidated

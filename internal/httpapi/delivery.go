@@ -60,7 +60,7 @@ type mediaAsset struct {
 	// (an HLS generation, or a poster's ?v=).
 	versioned bool
 	// pinnedSHA256, when set, is the digest the versioned URL promises. The
-	// long lifetime is then granted only to bytes that hash to it — see
+	// long lifetime is then granted only to bytes shown to hash to it — see
 	// servePinnedObject.
 	pinnedSHA256 string
 	// notFound is the 404 message for this route ("video not found",
@@ -220,11 +220,12 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 			header.Set(echo.HeaderContentDisposition, req.ContentDisposition)
 		}
 		if a.pinnedSHA256 != "" {
-			if body, ok := s.pinnedObject(c.Request().Context(), a.key, a.pinnedSHA256); ok {
-				return servePinnedObject(c, body, a.pinnedSHA256, a.contentType)
+			if s.servePinnedObject(c, a, src.EdgeCacheControl) {
+				return nil
 			}
-			// The key no longer holds what the URL names: serve what it holds,
-			// under the policy the unversioned URL would have had.
+			// The key does not hold what the URL names, or that could not be
+			// established right now: serve what it holds, under the policy the
+			// unversioned URL would have had.
 			req.Versioned = false
 			demoted := s.deliverysvc.Resolve(c.Request().Context(), req)
 			header.Set("Cache-Control", demoted[len(demoted)-1].CacheControl)

@@ -387,6 +387,7 @@ func TestSharedCacheControlIsThePrivatePolicyPromoted(t *testing.T) {
 		{ClassAudio, false, CacheSharedLongLived},
 		{ClassDownload, false, CacheSharedLongLived},
 		{ClassThumbnail, false, CacheSharedShortLived},
+		{ClassThumbnail, true, CacheSharedVersionedPoster},
 		{ClassStoryboard, false, CacheSharedShortLived},
 		{ClassAvatar, false, CacheSharedShortLived},
 		{ClassBanner, false, CacheSharedShortLived},
@@ -840,6 +841,39 @@ func TestUnpurgeableResponsesAreShortLived(t *testing.T) {
 		sources := c.Resolve(context.Background(), req)
 		if got := sources[len(sources)-1].CacheControl; got != tc.want {
 			t.Errorf("%s: Cache-Control = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The year a versioned poster may sit at the edge is addressed to the edge
+// alone (RFC 9213), never written into Cache-Control: the edge relays
+// Cache-Control to whatever sits downstream of it, and a cache there is one no
+// purge reaches.
+func TestEdgeLifetimeIsNeverInTheRelayedHeader(t *testing.T) {
+	if strings.Contains(CacheSharedVersionedPoster, "s-maxage") || CacheSharedVersionedPoster != "public, max-age=86400" {
+		t.Errorf("CacheSharedVersionedPoster = %q, want the browser day and nothing a downstream cache would read as longer", CacheSharedVersionedPoster)
+	}
+	r := New()
+	poster := Request{Class: ClassThumbnail, Versioned: true, Eligible: true, FromEdge: true}
+	cases := []struct {
+		name string
+		mut  func(*Request)
+		want string
+	}{
+		{"the edge's fetch of a versioned poster", func(*Request) {}, "max-age=31536000"},
+		{"a viewer's own request", func(r *Request) { r.FromEdge = false }, ""},
+		{"an unversioned poster", func(r *Request) { r.Versioned = false }, ""},
+		{"a video the public may not hold", func(r *Request) { r.Eligible = false }, ""},
+		{"a credentialed request", func(r *Request) { r.Credentialed = true }, ""},
+		{"a URL no purge can name", func(r *Request) { r.Unpurgeable = true }, ""},
+		{"another class", func(r *Request) { r.Class = ClassHLSSegment }, ""},
+	}
+	for _, tc := range cases {
+		req := poster
+		tc.mut(&req)
+		sources := r.Resolve(context.Background(), req)
+		if got := sources[len(sources)-1].EdgeCacheControl; got != tc.want {
+			t.Errorf("%s: EdgeCacheControl = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

@@ -2,13 +2,13 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +16,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/delivery"
 	"github.com/vidra/vidra-core/internal/mediaroute"
+	"github.com/vidra/vidra-core/internal/storage"
 )
 
 // The poster route's ?v= policy.
@@ -85,39 +86,138 @@ func (s *Server) posterVersionVerdict(c *echo.Context, id uuid.UUID, sha256Hex s
 // than this is simply not verified, and so not long-lived.
 const maxPinnedPosterBytes = 8 << 20
 
-// pinnedObject returns the object at key when its bytes hash to wantSHA256.
+// maxPinnedPosterReads is how many posters may be read for verification at
+// once. Verifying is a whole read and a hash for a request anyone may send, so
+// it is bounded rather than queued: a request that finds no slot is served on
+// the short policy, which is always a correct answer.
+const maxPinnedPosterReads = 4
+
+// maxPinnedPosterEntries bounds what verification remembers.
+const maxPinnedPosterEntries = 1024
+
+// pinnedPosterVerifier bounds poster verification and remembers its results.
+// The zero value is ready to use.
+type pinnedPosterVerifier struct {
+	mu      sync.Mutex
+	reading int
+	// verified maps a storage key to the object version last shown to hold a
+	// digest. One entry per key, so a replaced poster displaces its own.
+	verified map[string]pinnedPoster
+}
+
+// pinnedPoster is one verification: the store's validator for the object
+// version that was read, and the digest those bytes had.
+type pinnedPoster struct{ validator, sha256 string }
+
+func (p *pinnedPosterVerifier) acquire() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.reading >= maxPinnedPosterReads {
+		return false
+	}
+	p.reading++
+	return true
+}
+
+func (p *pinnedPosterVerifier) release() {
+	p.mu.Lock()
+	p.reading--
+	p.mu.Unlock()
+}
+
+func (p *pinnedPosterVerifier) known(key string, want pinnedPoster) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.verified[key] == want
+}
+
+func (p *pinnedPosterVerifier) remember(key string, got pinnedPoster) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.verified == nil {
+		p.verified = make(map[string]pinnedPoster)
+	}
+	if _, ok := p.verified[key]; !ok && len(p.verified) >= maxPinnedPosterEntries {
+		// Any one entry: forgetting a verification only costs repeating it.
+		for k := range p.verified {
+			delete(p.verified, k)
+			break
+		}
+	}
+	p.verified[key] = got
+}
+
+// servePinnedObject serves a.key with the long lifetime if, and only if, its
+// bytes are shown to hash to a.pinnedSHA256. It reports whether it wrote the
+// response; on false nothing has been written and the caller serves the object
+// on the unversioned policy.
 //
 // The row's word is not enough: a poster is overwritten at one stable key, by
 // a write that shares no transaction with its row, so a concurrent replacement
 // can leave the newest row describing bytes the key no longer holds. Serving
 // those for a year under another poster's version is the cache poisoning the
 // version exists to prevent.
-func (s *Server) pinnedObject(ctx context.Context, key, wantSHA256 string) ([]byte, bool) {
-	if s.media == nil {
-		return nil, false
+//
+// The digest is the response's strong validator, and the Cache-Control already
+// on the response rides on the 304 and the 206 too, so a revalidation cannot
+// shorten what the 200 granted. edgeCacheControl is set here and nowhere else:
+// the edge's year is attached only to a response this function vouches for.
+func (s *Server) servePinnedObject(c *echo.Context, a mediaAsset, edgeCacheControl string) bool {
+	header := c.Response().Header()
+	etag := `"` + a.pinnedSHA256 + `"`
+	grant := func() {
+		if a.contentType != "" {
+			header.Set("Content-Type", a.contentType)
+		}
+		if edgeCacheControl != "" {
+			header.Set(delivery.EdgeCacheControlHeader, edgeCacheControl)
+		}
+		header.Set("ETag", etag)
 	}
-	rc, err := s.media.Open(ctx, key)
+	// A caller presenting this exact validator already holds bytes this route
+	// verified, under a URL that is still current: there is nothing to read.
+	if c.Request().Header.Get("If-None-Match") == etag {
+		grant()
+		c.Response().WriteHeader(http.StatusNotModified)
+		return true
+	}
+	if s.media == nil {
+		return false
+	}
+	rc, err := s.media.Open(c.Request().Context(), a.key)
 	if err != nil {
-		return nil, false
+		return false
 	}
 	defer func() { _ = rc.Close() }()
+	// A store whose reader names the object version it opened (the remote one
+	// does) lets a verification be remembered: the same version is the same
+	// bytes, and THIS reader is pinned to it, so it is streamed as it is. A
+	// reader with no validator — the local backend's — proves nothing about
+	// what it opened, so it is verified every time.
+	version := pinnedPoster{sha256: a.pinnedSHA256}
+	if v, ok := rc.(storage.ObjectValidators); ok {
+		version.validator = v.ETag()
+	}
+	if rs, ok := rc.(io.ReadSeeker); ok && version.validator != "" && s.pinnedPosters.known(a.key, version) {
+		grant()
+		http.ServeContent(c.Response(), c.Request(), "", time.Time{}, rs)
+		return true
+	}
+	if !s.pinnedPosters.acquire() {
+		return false
+	}
 	body, err := io.ReadAll(io.LimitReader(rc, maxPinnedPosterBytes+1))
+	s.pinnedPosters.release()
 	if err != nil || len(body) > maxPinnedPosterBytes {
-		return nil, false
+		return false
 	}
-	sum := sha256.Sum256(body)
-	return body, hex.EncodeToString(sum[:]) == wantSHA256
-}
-
-// servePinnedObject writes verified bytes with their digest as a strong
-// validator. The Cache-Control already on the response rides on the 304 and
-// the 206 too, so a revalidation cannot shorten what the 200 granted.
-func servePinnedObject(c *echo.Context, body []byte, sha256Hex, contentType string) error {
-	header := c.Response().Header()
-	if contentType != "" {
-		header.Set("Content-Type", contentType)
+	if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != a.pinnedSHA256 {
+		return false
 	}
-	header.Set("ETag", `"`+sha256Hex+`"`)
+	if version.validator != "" {
+		s.pinnedPosters.remember(a.key, version)
+	}
+	grant()
 	http.ServeContent(c.Response(), c.Request(), "", time.Time{}, bytes.NewReader(body))
-	return nil
+	return true
 }
