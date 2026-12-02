@@ -118,7 +118,7 @@ func (s *Server) handleGetHLSMaster(c *echo.Context) error {
 	if isPeerTubeHLSMasterKey(sp.MasterKey) {
 		return s.servePeerTubeHLSMaster(c, sp, eligible)
 	}
-	return s.serveHLSPlaylist(c, sp.MasterKey, sp, eligible)
+	return s.serveHLSPlaylist(c, sp.MasterKey, sp, eligible, false)
 }
 
 // handleGetHLSFile serves one file under a video's streaming prefix: an MPEG-TS
@@ -170,7 +170,7 @@ func (s *Server) handleGetHLSFile(c *echo.Context) error {
 	// opaque binary and goes through the delivery resolver.
 	eligible := s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive)
 	if strings.HasSuffix(file, ".m3u8") {
-		return s.serveHLSPlaylist(c, key, sp, eligible)
+		return s.serveHLSPlaylist(c, key, sp, eligible, peertube && s.hlsVirtualSegments)
 	}
 	if cmaf && file == hlsCMAFManifestFile {
 		return s.serveCMAFManifest(c, key, sp, eligible)
@@ -217,7 +217,7 @@ func (s *Server) handleGetHLSFile(c *echo.Context) error {
 // Every response also rewrites relative references with the playlist generation
 // version. That makes variant and segment URLs immutable within a generation;
 // the unversioned compatibility route remains revalidated on every use.
-func (s *Server) serveHLSPlaylist(c *echo.Context, key string, sp sqlcgen.StreamingPlaylist, eligible bool) error {
+func (s *Server) serveHLSPlaylist(c *echo.Context, key string, sp sqlcgen.StreamingPlaylist, eligible, virtualSegments bool) error {
 	token := c.QueryParam(playbackTokenParam)
 	version := hlsCacheVersion(sp)
 	setHLSCacheControl(c, sp, eligible)
@@ -235,6 +235,11 @@ func (s *Server) serveHLSPlaylist(c *echo.Context, key string, sp sqlcgen.Stream
 	data, err := io.ReadAll(io.LimitReader(rc, maxPlaylistBytes))
 	if err != nil {
 		return err
+	}
+	if virtualSegments {
+		// Before the reference rewrite, so each slice URL then gains the same
+		// ?pt=/?v= as any other reference.
+		data = virtualizeByteRanges(data)
 	}
 	return c.Blob(http.StatusOK, contentTypeM3U8, rewritePlaylistReferences(data, "", token, version, false))
 }
