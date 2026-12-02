@@ -70,11 +70,28 @@ import (
 //     stopped after a restart, with per-video URL sets built from the same
 //     route grammar this file uses (internal/mediaroute).
 //
-// STILL UNPURGED — the ledger that gated header promotion. IT IS EMPTY. Every
-// family that could leave wrong bytes at the edge is now wired; the two entries
-// that used to sit here are recorded above and below rather than deleted,
-// because a reader arriving from an older revision of this file needs to know
-// where they went:
+// STILL UNPURGED — the ledger that gated header promotion. It was declared
+// empty once and was not: the claim counted storage KEYS, and the edge caches
+// by ROUTE. What is open today:
+//   - THE DERIVED DOWNLOADS AND THE WEBM ACROSS A RE-TRANSCODE.
+//     /download/hls/<height> (and its ?audio=false form), /download/audio,
+//     /webm and /download/webm are unversioned routes over objects a transcode
+//     regenerates. Nothing purges them when transcode.Service.Invalidate drops
+//     the ladder (a source replacement with no capable transcoder), nor when
+//     storeResult promotes a new one (a replacement's transcode, an admin
+//     re-transcode). A public, downloadable video therefore keeps serving the
+//     previous encode from the edge for one CacheSharedLongLived lifetime. The
+//     HLS ladder itself is not affected: its children carry the generation's
+//     ?v= tag and the playlists are never handed to the edge.
+//
+// Closed, and recorded rather than deleted because a reader arriving from an
+// older revision of this file needs to know where they went:
+//   - (CLOSED) a source replacement's ORIGINAL. The new file is stored at a new
+//     versioned key, and /original and /download/original are the same two
+//     URLs as before, so the edge kept answering with the superseded source.
+//     video.Service.ReplaceSource now fires WithMediaReplacedHook with kind
+//     "original" once the swap is committed, which covers the multipart
+//     handler and the chunked finalize worker alike.
 //   - (CLOSED) video thumbnail and storyboard replacement. Both still overwrite
 //     a stable key in place — that is what makes them the interesting case —
 //     and both now purge the URL they are served at, through
