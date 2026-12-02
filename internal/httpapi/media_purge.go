@@ -9,6 +9,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/cdnpurge"
 	"github.com/vidra/vidra-core/internal/media"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/profileimage"
 	"github.com/vidra/vidra-core/internal/storage"
 )
@@ -76,8 +77,10 @@ import (
 //     video.Service's WithMediaReplacedHook. The hook is on the SERVICE and not
 //     on the handler because the storyboard's write sites include the publish
 //     path, a source replacement and the backfill worker, and that last one runs
-//     in a process with no HTTP server. The URL is NOT versioned and
-//     deliberately so: see purgeEdgePath.
+//     in a process with no HTTP server. The bare URL stays the one everything
+//     names (see purgeEdgePath); the poster ALSO has a ?v= URL per set of
+//     bytes, and every purge that names the poster names both
+//     (mediaroute.VideoThumbnailPurgePaths).
 //   - (CLOSED) the same-generation admin re-transcode. It needed no purge in
 //     the end: every transcode run now mints its own generation prefix
 //     (media.HLSPrefixForGeneration) and the promotion moves the ?v= tag with
@@ -159,7 +162,12 @@ var edgeCacheableVideoFileKinds = []string{"original", "thumbnail", "webm", "sto
 // kind's object is REACHABLE at. More than one for two of them, which is the
 // whole reason this seam moved from keys to URLs: an original answers both the
 // playback route and the official download, and each is its own edge entry.
-func videoFileKindPaths(videoID uuid.UUID, kind string) []string {
+//
+// sha256 is the row's content hash, and only the poster uses it: a poster is
+// reachable at its bare URL AND at the ?v= URL of the bytes it holds now, and
+// the snapshot is the last moment that version can be read — a deletion removes
+// the row that records it.
+func videoFileKindPaths(videoID uuid.UUID, kind, sha256 string) []string {
 	switch kind {
 	case "original":
 		return []string{
@@ -172,7 +180,7 @@ func videoFileKindPaths(videoID uuid.UUID, kind string) []string {
 			videoMediaPath(videoID, "/download/webm"),
 		}
 	case "thumbnail":
-		return []string{videoMediaPath(videoID, "/thumbnail")}
+		return mediaroute.VideoThumbnailPurgePaths(videoID, mediaroute.ThumbnailVersion(sha256))
 	case "storyboard":
 		return []string{videoMediaPath(videoID, "/storyboard.jpg")}
 	default:
@@ -249,7 +257,7 @@ func (s *Server) videoEdgePurgeSnapshot(ctx context.Context, videoID uuid.UUID) 
 		if ferr != nil || f.StorageKey == "" {
 			continue
 		}
-		snap.paths = append(snap.paths, videoFileKindPaths(videoID, kind)...)
+		snap.paths = append(snap.paths, videoFileKindPaths(videoID, kind, f.Sha256)...)
 	}
 	snap.paths = append(snap.paths, s.videoDerivedDownloadPaths(ctx, videoID)...)
 	if tree, ok := s.videoEdgePurgeTree(ctx, videoID); ok {
@@ -462,6 +470,12 @@ func (s *Server) runVideoEdgePurge(ctx context.Context, videoID uuid.UUID, snap 
 // being requested and would still need purging — the tag buys nothing and costs
 // compatibility. And three families here already work this way; a fourth with a
 // different mechanism would be two answers to one question.
+//
+// The video poster has since gained a ?v= URL IN ADDITION to the bare one (its
+// token is mediaroute.ThumbnailVersion). That does not retire the argument
+// above — the bare URL is still requested and still purged — it adds a second
+// URL to name, which is why the poster's purges go through
+// mediaroute.VideoThumbnailPurgePaths rather than this single-URL helper.
 func (s *Server) purgeEdgePath(ctx context.Context, asset string, resourceID uuid.UUID, mediaPath string) {
 	if !s.cdnConfigured() || mediaPath == "" {
 		return

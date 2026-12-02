@@ -1511,7 +1511,7 @@ func run() error {
 					logger.Warn("ipfs mirror caption change failed", "video_id", videoID, "deleted", deleted, "error", err)
 				}
 			}),
-			video.WithMediaReplacedHook(func(ctx context.Context, videoID uuid.UUID, kind string) {
+			video.WithMediaReplacedHook(func(ctx context.Context, videoID uuid.UUID, kind, _ string) {
 				if err := ipfsMirror.OnMediaReplaced(ctx, videoID, kind); err != nil {
 					logger.Warn("ipfs mirror media replacement failed", "video_id", videoID, "kind", kind, "error", err)
 				}
@@ -1550,8 +1550,8 @@ func run() error {
 	// as well as the creator's own upload; the backfill worker runs in a
 	// process where httpapi.Server is never constructed.
 	vopts = append(vopts, video.WithMediaReplacedHook(
-		func(ctx context.Context, videoID uuid.UUID, kind string) {
-			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind)
+		func(ctx context.Context, videoID uuid.UUID, kind, replacedVersion string) {
+			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
 		}))
 	// Anonymous callers share public lists, search totals and the home rail
 	// for 15 s; a publish, edit, delete or moderator block ends that at once.

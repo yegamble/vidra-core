@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -670,15 +671,26 @@ func TestPurgeReplacedAssetNamesTheServedURL(t *testing.T) {
 	svc := newTestService(t, repo, edge, now)
 	id := uuid.MustParse("00000000-0000-0000-0000-0000000000cd")
 
-	if got := ReplacedAssetPath(id, "thumbnail"); got != "/api/v1/videos/"+id.String()+"/thumbnail" {
-		t.Fatalf("thumbnail path = %q", got)
-	}
-	if got := ReplacedAssetPath(id, "storyboard"); got != "/api/v1/videos/"+id.String()+"/storyboard.jpg" {
-		t.Fatalf("storyboard path = %q", got)
+	base := "/api/v1/videos/" + id.String()
+	for _, tc := range []struct {
+		kind, replaced string
+		want           []string
+	}{
+		{"thumbnail", "", []string{base + "/thumbnail"}},
+		// The DISPLACED poster's versioned URL is named too: it is where a
+		// long-lived entry for the old bytes would sit, and once the row is
+		// rewritten this call is the only thing that still knows the version.
+		{"thumbnail", "0123456789abcdef", []string{base + "/thumbnail", base + "/thumbnail?v=0123456789abcdef"}},
+		// The sprite has no versioned URL; a version handed in for it is ignored.
+		{"storyboard", "0123456789abcdef", []string{base + "/storyboard.jpg"}},
+	} {
+		if got := ReplacedAssetPaths(id, tc.kind, tc.replaced); !slices.Equal(got, tc.want) {
+			t.Fatalf("ReplacedAssetPaths(%s, %q) = %v, want %v", tc.kind, tc.replaced, got, tc.want)
+		}
 	}
 
 	// The synchronous body, so the assertion does not race the goroutine.
-	if n := svc.PurgeNow(context.Background(), []string{ReplacedAssetPath(id, "storyboard")}, true); n != 1 {
+	if n := svc.PurgeNow(context.Background(), ReplacedAssetPaths(id, "storyboard", ""), true); n != 1 {
 		t.Fatalf("PurgeNow purged %d, want 1", n)
 	}
 	if len(edge.calls) != 1 || edge.calls[0] != "/api/v1/videos/"+id.String()+"/storyboard.jpg" {
@@ -694,7 +706,7 @@ func TestReplacedAssetRefusalIsQueuedForRetry(t *testing.T) {
 	now := func() time.Time { return clock }
 	repo := newFakeRepo(now)
 	id := uuid.MustParse("00000000-0000-0000-0000-0000000000ce")
-	path := ReplacedAssetPath(id, "thumbnail")
+	path := ReplacedAssetPaths(id, "thumbnail", "")[0]
 	edge := &recordingEdge{reject: map[string]bool{path: true}}
 
 	var recorded [3]int

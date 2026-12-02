@@ -2,6 +2,8 @@ package video
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/storage"
 )
 
@@ -29,13 +32,16 @@ type replacementLog struct {
 	mu    sync.Mutex
 	kinds []string
 	ids   []uuid.UUID
+	// replaced is the version token of the bytes each replacement displaced.
+	replaced []string
 }
 
-func (r *replacementLog) hook(_ context.Context, videoID uuid.UUID, kind string) {
+func (r *replacementLog) hook(_ context.Context, videoID uuid.UUID, kind, replacedVersion string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ids = append(r.ids, videoID)
 	r.kinds = append(r.kinds, kind)
+	r.replaced = append(r.replaced, replacedVersion)
 }
 
 func (r *replacementLog) snapshot() []string {
@@ -71,6 +77,41 @@ func TestThumbnailUploadFiresTheReplacementHook(t *testing.T) {
 	}
 	if log.ids[0] != v.ID {
 		t.Fatalf("hook got video %s, want %s", log.ids[0], v.ID)
+	}
+}
+
+// A replacement must name the bytes it DISPLACED, not the ones it wrote: the
+// old poster is the one a shared cache is holding under its versioned URL, and
+// once the row is rewritten nothing in the database remembers that version.
+func TestThumbnailReplacementReportsTheDisplacedVersion(t *testing.T) {
+	owner := uuid.New()
+	blobs, _ := storage.NewLocal(t.TempDir())
+	log := &replacementLog{}
+	svc := NewService(newFakeRepo(owner), blobs,
+		WithThumbnailer(fakeThumbnailer{jpg: []byte("frame")}),
+		WithProber(fakeProber{md: media.Metadata{DurationSeconds: 10}}),
+		WithMediaReplacedHook(log.hook))
+	ctx := context.Background()
+	version := func(body string) string {
+		sum := sha256.Sum256([]byte(body))
+		return hex.EncodeToString(sum[:])[:16]
+	}
+
+	id, _ := processedVideo(t, svc, owner, 10)
+	// Process generated the first poster ("frame"); an upload displaces it...
+	if _, err := svc.SetThumbnail(ctx, owner, id, UploadInput{Filename: "poster.jpg", Reader: strings.NewReader("first")}); err != nil {
+		t.Fatalf("SetThumbnail: %v", err)
+	}
+	// ...and a frame-pick displaces the upload.
+	if _, err := svc.SetThumbnailFromFrame(ctx, owner, id, 1); err != nil {
+		t.Fatalf("SetThumbnailFromFrame: %v", err)
+	}
+	if svc.ThumbnailVersion(ctx, id) != version("frame") {
+		t.Fatalf("current version = %q, want that of the frame just stored", svc.ThumbnailVersion(ctx, id))
+	}
+	want := []string{version("frame"), version("first")}
+	if len(log.replaced) != 2 || log.replaced[0] != want[0] || log.replaced[1] != want[1] {
+		t.Fatalf("hook reported displaced versions %v, want %v", log.replaced, want)
 	}
 }
 
