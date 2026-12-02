@@ -1227,6 +1227,11 @@ slice can outlive the change at the edge by up to five minutes, for a viewer
 who already holds its URL. That bound is the origin's `max-age`: an edge
 configured to override origin cache headers (a minimum TTL, "cache
 everything" with its own lifetime) makes it whatever that setting says.
+Slice URLs are signed (`&bs=`), so the only ranges served are the ones a
+playlist of the current generation declared, and only while
+`HLS_VIRTUAL_SEGMENTS` is on. Rotating the server secret (`JWT_SECRET`)
+invalidates the slice URLs in playlists a player already holds: those segments
+answer 404 until the player refetches the playlist.
 
 The last two are **queued jobs** rather than detached fan-outs, because both are
 too big to lose to a restart: an account deletion carries a snapshot of every

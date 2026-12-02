@@ -297,7 +297,10 @@ type Server struct {
 	// hlsVirtualSegments rewrites an imported variant playlist's byte ranges
 	// into slice URLs. See WithHLSVirtualSegments.
 	hlsVirtualSegments bool
-	mediaCDNPurge      delivery.CDNPurge
+	// hlsSlices signs the slice URLs those playlists emit and verifies them on
+	// the way back in (hls_slice_sig.go); nil without a server secret.
+	hlsSlices     *hlsSliceSigner
+	mediaCDNPurge delivery.CDNPurge
 	// cdnPurgeAvailable reports whether that CDN has an invalidation path
 	// (WithCDNPurgeAvailable); nil = no.
 	cdnPurgeAvailable func() bool
@@ -1286,6 +1289,7 @@ func New(cfg *config.Config, db, rdb Pinger, opts ...Option) *Server {
 	// its own label (internal/unsubscribe); nil without a secret.
 	s.unsubscribeSigner = unsubscribe.New([]byte(cfg.JWTSecret))
 	s.searchSubjects = pseudonym.New([]byte(cfg.JWTSecret), searchSubjectDomainSeparation)
+	s.hlsSlices = newHLSSliceSigner([]byte(cfg.JWTSecret))
 	for _, opt := range opts {
 		opt(s)
 	}

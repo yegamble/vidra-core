@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -10,10 +11,11 @@ import (
 	"testing"
 
 	"github.com/vidra/vidra-core/internal/delivery"
+	"github.com/vidra/vidra-core/internal/storage"
 )
 
 // An imported rendition is ONE fragmented MP4 that its playlist addresses by
-// byte range. Asked for with ?br=, a range of it must answer as a complete
+// byte range. Asked for by the slice URL its playlist names, a range of it must answer as a complete
 // object of exactly those bytes — that is what lets a cache hold a 5 MB
 // segment instead of being handed a multi-gigabyte file to range into.
 func TestHLSServesAByteSliceOfAnImportedRenditionAsAWholeObject(t *testing.T) {
@@ -23,7 +25,8 @@ func TestHLSServesAByteSliceOfAnImportedRenditionAsAWholeObject(t *testing.T) {
 	seedReadyPeerTubeHLS(t, tcRepo, blobs, id)
 	base := "/api/v1/videos/" + id + "/hls/peertube/v1-720-fragmented.mp4" // stored bytes: "fake-fmp4"
 
-	rec := getHLS(srv, base+"?br=5_4", "")
+	slice := playlistSliceURL(t, srv, blobs, id)
+	rec := getHLS(srv, slice, "")
 	if rec.Code != http.StatusOK || rec.Body.String() != "fmp4" {
 		t.Fatalf("slice = %d body=%q, want 200/fmp4", rec.Code, rec.Body.String())
 	}
@@ -39,7 +42,7 @@ func TestHLSServesAByteSliceOfAnImportedRenditionAsAWholeObject(t *testing.T) {
 
 	// A Range request addresses the slice, not the file behind it.
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, base+"?br=5_4", nil)
+	req := httptest.NewRequest(http.MethodGet, slice, nil)
 	req.Header.Set("Range", "bytes=1-2")
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusPartialContent || rr.Body.String() != "mp" {
@@ -51,7 +54,7 @@ func TestHLSServesAByteSliceOfAnImportedRenditionAsAWholeObject(t *testing.T) {
 
 	// Anything that is not a slice of the stored object is a miss, never a
 	// truncated 200 a cache would keep.
-	for _, bad := range []string{"5_5", "9_1", "0_0", "-1_2", "x", "1_2_3", "0_134217729"} {
+	for _, bad := range []string{"5_5", "9_1", "0_0", "-1_2", "x", "1_2_3", "0_67108865"} {
 		rec := getHLS(srv, base+"?br="+bad, "")
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("br=%s = %d, want 404", bad, rec.Code)
@@ -79,7 +82,7 @@ func TestHLSByteSliceIsNeverPresigned(t *testing.T) {
 	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Imported","privacy":"public"}`)
 	seedReadyPeerTubeHLS(t, tcRepo, blobs, id)
 
-	rec := getWith(srv, "/api/v1/videos/"+id+"/hls/peertube/v1-720-fragmented.mp4?br=5_4", "", "")
+	rec := getWith(srv, playlistSliceURL(t, srv, blobs, id), "", "")
 	assertBytes(t, rec, "fmp4")
 	if len(p.calls) != 0 {
 		t.Errorf("presign calls = %+v, want none", p.calls)
@@ -97,13 +100,11 @@ func TestAByteSliceIsHeldByTheEdgeForMinutesOnly(t *testing.T) {
 	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
 	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Imported","privacy":"public"}`)
 	seedReadyPeerTubeHLS(t, tcRepo, blobs, id)
-	// The URL a converted playlist would name, generation tag and all.
-	master := getWith(srv, "/api/v1/videos/"+id+"/hls/master.m3u8", "", "").Body.String()
-	version := regexp.MustCompile(`[?&]v=([^&\s"]+)`).FindStringSubmatch(master)
-	if version == nil {
-		t.Fatalf("no generation tag in the master playlist:\n%s", master)
+	// The URL the converted playlist names, signature and generation tag and all.
+	slice := playlistSliceURL(t, srv, blobs, id)
+	if !strings.Contains(slice, "&v=") {
+		t.Fatalf("no generation tag in the slice URL: %s", slice)
 	}
-	slice := "/api/v1/videos/" + id + "/hls/peertube/v1-720-fragmented.mp4?br=5_4&v=" + version[1]
 	assertCDNRedirect(t, getWith(srv, slice, "", ""), slice)
 
 	edge := "&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue
@@ -134,6 +135,42 @@ func TestAByteSliceIsHeldByTheEdgeForMinutesOnly(t *testing.T) {
 	}
 }
 
+func TestHLSSliceSignatureBindsVideoGenerationFileAndRange(t *testing.T) {
+	g, s := newHLSSliceSigner([]byte(hlsSliceTestSecret)), objectSlice{offset: 5, length: 4}
+	sig := g.sign("vid", "v1", "f.mp4", s)
+	if len(sig) != 22 || !g.verify(sig, "vid", "v1", "f.mp4", s) {
+		t.Fatalf("sig %q does not verify", sig)
+	}
+	other := newHLSSliceSigner([]byte("another-secret-another-secret-123"))
+	// 16 bytes are 22 characters with 4 spare bits: a lenient decoder would
+	// accept 16 spellings of the last one.
+	last := strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", sig[21])
+	nonCanonical := sig[:21] + string("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[last|1])
+	if last&1 == 1 {
+		t.Fatalf("a canonical signature ends on a character with clear spare bits, got %q", sig)
+	}
+	for name, ok := range map[string]bool{
+		"tampered":        g.verify("A"+sig[1:], "vid", "v1", "f.mp4", s) && sig[0] != 'A',
+		"truncated":       g.verify(sig[:20], "vid", "v1", "f.mp4", s),
+		"padded":          g.verify(sig+"==", "vid", "v1", "f.mp4", s),
+		"non-canonical":   g.verify(nonCanonical, "vid", "v1", "f.mp4", s),
+		"empty":           g.verify("", "vid", "v1", "f.mp4", s),
+		"wrong version":   g.verify(sig, "vid", "v2", "f.mp4", s),
+		"wrong video":     g.verify(sig, "vie", "v1", "f.mp4", s),
+		"wrong file":      g.verify(sig, "vid", "v1", "g.mp4", s),
+		"wrong offset":    g.verify(sig, "vid", "v1", "f.mp4", objectSlice{offset: 4, length: 4}),
+		"wrong length":    g.verify(sig, "vid", "v1", "f.mp4", objectSlice{offset: 5, length: 5}),
+		"shifted fields":  g.verify(g.sign("vi", "dv1", "f.mp4", s), "vid", "v1", "f.mp4", s),
+		"wrong key":       other.verify(sig, "vid", "v1", "f.mp4", s),
+		"no secret signs": newHLSSliceSigner(nil) != nil || (*hlsSliceSigner)(nil).sign("vid", "v1", "f.mp4", s) != "",
+		"no secret":       (*hlsSliceSigner)(nil).verify(sig, "vid", "v1", "f.mp4", s),
+	} {
+		if ok {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 // seekOnly hides ReadAt, which is all a remote store's reader promises.
 type seekOnly struct{ io.ReadSeeker }
 
@@ -154,5 +191,76 @@ func TestSliceReadSeekerPresentsTheRangeAsAWholeStream(t *testing.T) {
 	}
 	if _, err := newSliceReadSeeker(seekOnly{strings.NewReader("0123")}, objectSlice{offset: 2, length: 3}); !errors.Is(err, errSliceOutOfRange) {
 		t.Errorf("slice past the end: err = %v, want errSliceOutOfRange", err)
+	}
+}
+
+const hlsSliceTestSecret = "hls-slice-test-secret-0123456789abcdef"
+
+// playlistSliceURL returns the URL the served variant playlist names for the
+// fixture's first segment (bytes 5..8, "fmp4"): a slice is only reachable by
+// the URL a playlist declared, so that is where a test gets one too.
+func playlistSliceURL(t *testing.T, srv *Server, blobs storage.Backend, id string) string {
+	t.Helper()
+	// Fixture servers built by shared helpers have neither the switch nor a
+	// secret; a deployment that serves slices has both.
+	WithHLSVirtualSegments(true)(srv)
+	if srv.hlsSlices == nil {
+		srv.hlsSlices = newHLSSliceSigner([]byte(hlsSliceTestSecret))
+	}
+	key := "streaming-playlists/hls/11111111-1111-1111-1111-111111111111/v1-720.m3u8"
+	if _, err := blobs.Put(context.Background(), key, strings.NewReader(byteRangePlaylist)); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/videos/" + id + "/hls/peertube/"
+	body := getWith(srv, base+"v1-720.m3u8", "", "").Body.String()
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "v1-720-fragmented.mp4?br=5_4&") {
+			return base + line
+		}
+	}
+	t.Fatalf("no slice URL for the first segment in the served playlist:\n%s", body)
+	return ""
+}
+
+// Any other range, spelling or parameter would be one more edge cache entry
+// and one more origin read, for as many as a caller cares to invent — so the
+// only slices served are the ones a playlist of this generation declared.
+func TestHLSSliceServesOnlyRangesThePlaylistDeclares(t *testing.T) {
+	cfg := testConfig()
+	cfg.JWTSecret = hlsSliceTestSecret
+	srv, blobs, tcRepo, _, _ := videoServerFullWith(t, cfg, []Option{WithHLSVirtualSegments(true)})
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Imported","privacy":"public"}`)
+	seedReadyPeerTubeHLS(t, tcRepo, blobs, id)
+
+	good := playlistSliceURL(t, srv, blobs, id)
+	assertBytes(t, getWith(srv, good, "", ""), "fmp4")
+	sig := regexp.MustCompile(`&bs=([^&]+)`).FindStringSubmatch(good)
+	if sig == nil {
+		t.Fatalf("slice URL carries no signature: %s", good)
+	}
+	file, query, _ := strings.Cut(good, "?")
+	for name, bad := range map[string]string{
+		"another range, copied signature": strings.Replace(good, "br=5_4", "br=5_3", 1),
+		"no signature":                    strings.Replace(good, sig[0], "", 1),
+		"tampered signature":              strings.Replace(good, sig[0], "&bs="+strings.Repeat("A", len(sig[1])), 1),
+		"extra parameter":                 good + "&x=1",
+		"duplicated range":                good + "&br=5_4",
+		"duplicated signature":            good + sig[0],
+		"escaped spelling":                strings.Replace(good, "br=5_4", "br=5%5F4", 1),
+		"empty pair":                      good + "&",
+		"another generation":              file + "?" + strings.Split(query, "&v=")[0] + "&v=other",
+		"another file":                    strings.Replace(good, "v1-720-fragmented.mp4", "v1-init.mp4", 1),
+	} {
+		if rec := getWith(srv, bad, "", ""); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: %s = %d, want 404", name, bad, rec.Code)
+		}
+	}
+	// With no br the file is the ordinary Range-served object it always was.
+	assertBytes(t, getWith(srv, file, "", ""), "fake-fmp4")
+
+	WithHLSVirtualSegments(false)(srv)
+	if rec := getWith(srv, good, "", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("switch off: %d, want 404", rec.Code)
 	}
 }
