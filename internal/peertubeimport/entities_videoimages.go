@@ -501,7 +501,12 @@ func (im *Importer) importOneThumbnail(ctx context.Context, fetcher *lazyStaticF
 	if err != nil {
 		return err
 	}
+	var stale []string
 	if err := im.withTx(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		if stale, err = im.replacedImagePaths(ctx, q, t.videoID, "thumbnail"); err != nil {
+			return err
+		}
 		// Delete-then-insert, not an upsert: ImportInsertVideoFile has no ON
 		// CONFLICT, so without the delete a re-run accumulates duplicate rows.
 		// It mirrors the native replace-in-place in video.Service.SetThumbnail.
@@ -525,6 +530,7 @@ func (im *Importer) importOneThumbnail(ctx context.Context, fetcher *lazyStaticF
 	}); err != nil {
 		return err
 	}
+	im.purgeEdgePaths(ctx, stale, true)
 	im.videoImageCount(r, t.kind, func(c *Counts) { c.Imported++ })
 	return nil
 }
@@ -563,7 +569,12 @@ func (im *Importer) importOneStoryboard(ctx context.Context, fetcher *lazyStatic
 	// Both rows land in ONE transaction. A sprite with no VTT is a
 	// has_storyboard:true that renders nothing, which is the same class of lie
 	// this whole change is undoing.
+	var stale []string
 	if err := im.withTx(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		if stale, err = im.replacedImagePaths(ctx, q, t.videoID, "storyboard"); err != nil {
+			return err
+		}
 		for _, kind := range []string{"storyboard", "storyboard_vtt"} {
 			if err := q.DeleteVideoFilesByVideoAndKind(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindParams{
 				VideoID: t.videoID, Kind: kind,
@@ -597,6 +608,7 @@ func (im *Importer) importOneStoryboard(ctx context.Context, fetcher *lazyStatic
 	}); err != nil {
 		return err
 	}
+	im.purgeEdgePaths(ctx, stale, true)
 	im.videoImageCount(r, t.kind, func(c *Counts) { c.Imported++ })
 	return nil
 }
