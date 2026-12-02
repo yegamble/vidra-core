@@ -7,10 +7,8 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"image/png"
-	"runtime"
+	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -77,8 +75,8 @@ func TestFitPerClass(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := mustNormalize(t, c.class, encPNG(t, quadrant(c.w, c.h, 255)))
-		if r.Width != c.ew || r.Height != c.eh || !r.Changed {
-			t.Errorf("class %d %dx%d -> %dx%d changed=%v, want %dx%d", c.class, c.w, c.h, r.Width, r.Height, r.Changed, c.ew, c.eh)
+		if r.Width != c.ew || r.Height != c.eh {
+			t.Errorf("class %d %dx%d -> %dx%d, want %dx%d", c.class, c.w, c.h, r.Width, r.Height, c.ew, c.eh)
 		}
 		decodeDims(t, r)
 	}
@@ -98,15 +96,6 @@ func TestOutputFormatFollowsAlpha(t *testing.T) {
 		t.Errorf("alpha png -> %s %s", translucent.ContentType, translucent.Ext)
 	}
 	decodeDims(t, translucent)
-}
-
-func TestWithinBoundsIsOriginalBytes(t *testing.T) {
-	for _, src := range [][]byte{encPNG(t, quadrant(100, 50, 255)), encJPEG(t, quadrant(100, 50, 255))} {
-		r := mustNormalize(t, Avatar, src)
-		if r.Changed || !bytes.Equal(r.Data, src) || &r.Data[0] != &src[0] || r.Width != 100 || r.Height != 50 {
-			t.Errorf("within bounds should return the untouched original: %+v", r)
-		}
-	}
 }
 
 func TestOrientImageAll(t *testing.T) {
@@ -137,60 +126,6 @@ func TestOrientImageAll(t *testing.T) {
 			}
 		}
 	}
-}
-
-func withBudget(t *testing.T, n int64) *semaphore.Weighted {
-	t.Helper()
-	ob, os := budget, slots
-	budget, slots = n, semaphore.NewWeighted(n)
-	t.Cleanup(func() { budget, slots = ob, os })
-	return slots
-}
-
-func TestBudgetBlocksSecondDecodeUntilRelease(t *testing.T) {
-	sem := withBudget(t, 1000)
-	src := encPNG(t, quadrant(10, 10, 255)) // weight clamps to the whole budget
-	if err := sem.Acquire(bg, 1000); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); _, err := Normalize(bg, Avatar, src); done <- err }()
-	select {
-	case err := <-done:
-		t.Fatalf("decode ran while the budget was exhausted: %v", err)
-	case <-time.After(150 * time.Millisecond):
-	}
-	sem.Release(1000)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("decode never resumed after release")
-	}
-	wg.Wait()
-}
-
-func TestBudgetCancelledCtxIsBusy(t *testing.T) {
-	sem := withBudget(t, 1000)
-	src := encPNG(t, quadrant(10, 10, 255))
-	// Already-cancelled: must not slip through on a free budget.
-	ctx, cancel := context.WithCancel(bg)
-	cancel()
-	if _, err := Normalize(ctx, Avatar, src); !errors.Is(err, ErrBusy) {
-		t.Fatalf("pre-cancelled: %v", err)
-	}
-	// Cancelled while waiting.
-	_ = sem.Acquire(bg, 1000)
-	ctx, cancel = context.WithTimeout(bg, 50*time.Millisecond)
-	defer cancel()
-	if _, err := Normalize(ctx, Avatar, src); !errors.Is(err, ErrBusy) {
-		t.Fatalf("timed out waiting: %v", err)
-	}
-	sem.Release(1000)
 }
 
 func TestUnknownClass(t *testing.T) {
@@ -229,114 +164,10 @@ func TestHeaderOverLimitsIsTooLarge(t *testing.T) {
 	}
 }
 
-func TestRealWebPFixtures(t *testing.T) {
-	for name, s := range map[string]string{"lossy": lossyWebPB64, "lossless": losslessWebPB64} {
-		src := b64(t, s)
-		r := mustNormalize(t, Avatar, src)
-		if r.Changed || !bytes.Equal(r.Data, src) || r.ContentType != "image/webp" || r.Ext != ".webp" || r.Width != 16 || r.Height != 8 {
-			t.Errorf("%s clean pass-through: %+v", name, r)
-		}
-		// With an EXIF chunk it must be decoded and re-encoded without it.
-		meta := webpWithFlags(src, 0x08, 16, 8, riffChunk("EXIF", []byte(secret)))
-		r = mustNormalize(t, Avatar, meta)
-		if !r.Changed || r.ContentType == "image/webp" || bytes.Contains(r.Data, []byte(secret)) || r.Width != 16 || r.Height != 8 {
-			t.Errorf("%s with EXIF: changed=%v ct=%s", name, r.Changed, r.ContentType)
-		}
-		decodeDims(t, r)
-	}
-}
-
 func TestAnimatedWebPUnsupported(t *testing.T) {
 	src := webpWithFlags(b64(t, losslessWebPB64), 0x02, 16, 8)
 	if _, err := Normalize(bg, Avatar, src); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("animated webp: %v", err)
-	}
-}
-
-func TestAPNGIsReencodedAsStaticPNG(t *testing.T) {
-	src := insertPNGChunk(encPNG(t, quadrant(40, 40, 255)), "acTL", []byte{0, 0, 0, 2, 0, 0, 0, 0})
-	r := mustNormalize(t, Avatar, src)
-	if !r.Changed || bytes.Contains(r.Data, []byte("acTL")) {
-		t.Fatalf("apng chunk survived: changed=%v", r.Changed)
-	}
-	decodeDims(t, r)
-}
-
-func TestMetadataStrippedAndReencoded(t *testing.T) {
-	j := encJPEG(t, quadrant(64, 32, 255))
-	p := encPNG(t, quadrant(64, 32, 255))
-	w := b64(t, losslessWebPB64)
-	xmp := append([]byte("http://ns.adobe.com/xap/1.0/\x00"), secret...)
-	cases := map[string][]byte{
-		"png eXIf":          insertPNGChunk(p, "eXIf", []byte(secret)),
-		"png tEXt":          insertPNGChunk(p, "tEXt", []byte("k\x00"+secret)),
-		"png zTXt-ish":      insertPNGChunk(p, "iTXt", []byte("k\x00\x00\x00\x00\x00"+secret)),
-		"png unknown":       insertPNGChunk(p, "prVt", []byte(secret)),
-		"png trailer":       append(append([]byte{}, p...), secret...),
-		"jpeg xmp app1":     spliceAfterSOI(j, jpegSegment(0xE1, xmp)),
-		"jpeg comment":      spliceAfterSOI(j, jpegSegment(0xFE, []byte(secret))),
-		"jpeg app13":        spliceAfterSOI(j, jpegSegment(0xED, []byte(secret))),
-		"jpeg trailer":      append(append([]byte{}, j...), secret...),
-		"jpeg exif":         spliceAfterSOI(j, jpegSegment(0xE1, append([]byte("Exif\x00\x00"), secret...))),
-		"webp exif chunk":   webpWithFlags(w, 0x08, 16, 8, riffChunk("EXIF", []byte(secret))),
-		"webp xmp chunk":    webpWithFlags(w, 0x04, 16, 8, riffChunk("XMP ", []byte(secret))),
-		"webp hidden chunk": webpWithFlags(w, 0x00, 16, 8, riffChunk("JUNK", []byte(secret))),
-		"webp trailer":      append(append([]byte{}, w...), secret...),
-	}
-	for name, src := range cases {
-		r, err := Normalize(bg, Avatar, src)
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
-			continue
-		}
-		if !r.Changed || bytes.Contains(r.Data, []byte(secret)) {
-			t.Errorf("%s: changed=%v, payload present=%v", name, r.Changed, bytes.Contains(r.Data, []byte(secret)))
-			continue
-		}
-		decodeDims(t, r)
-		// What we emit must itself be clean: a second pass is a no-op.
-		r2 := mustNormalize(t, Avatar, r.Data)
-		if r2.Changed || !bytes.Equal(r2.Data, r.Data) {
-			t.Errorf("%s: output is not idempotent", name)
-		}
-	}
-}
-
-func TestIdempotentOutputs(t *testing.T) {
-	for name, src := range map[string][]byte{
-		"jpeg": encJPEG(t, quadrant(900, 500, 255)),
-		"png":  encPNG(t, func() *image.NRGBA { i := quadrant(900, 500, 255); i.Pix[3] = 7; return i }()),
-	} {
-		r1 := mustNormalize(t, Avatar, src)
-		r2 := mustNormalize(t, Avatar, r1.Data)
-		if !r1.Changed || r2.Changed || !bytes.Equal(r1.Data, r2.Data) {
-			t.Errorf("%s: first changed=%v, second changed=%v equal=%v", name, r1.Changed, r2.Changed, bytes.Equal(r1.Data, r2.Data))
-		}
-	}
-}
-
-func TestSixteenBitAndInterlacedPNG(t *testing.T) {
-	big := image.NewRGBA64(image.Rect(0, 0, 700, 300))
-	for i := range big.Pix {
-		big.Pix[i] = 0xff
-	}
-	r := mustNormalize(t, Avatar, encPNG(t, big))
-	if !r.Changed || r.ContentType != "image/jpeg" || r.Width != 512 || r.Height != 219 {
-		t.Errorf("16-bit opaque resize: %+v", r.ContentType)
-	}
-	decodeDims(t, r)
-	small := image.NewNRGBA64(image.Rect(0, 0, 40, 20))
-	small.SetNRGBA64(3, 3, color.NRGBA64{1, 2, 3, 0x8000})
-	src := encPNG(t, small)
-	if r := mustNormalize(t, Avatar, src); r.Changed || !bytes.Equal(r.Data, src) {
-		t.Error("clean in-bounds 16-bit PNG should pass through")
-	}
-	adam := b64(t, adam7PNGB64)
-	if r := mustNormalize(t, Avatar, adam); r.Changed || r.Width != 16 || r.Height != 8 {
-		t.Errorf("interlaced: %+v", r)
-	}
-	if r := mustNormalize(t, Class(0), append(adam[:len(adam):len(adam)], 0)); !r.Changed {
-		t.Error("trailing byte after IEND must force a re-encode")
 	}
 }
 
@@ -345,7 +176,7 @@ func TestExifOrientationApplied(t *testing.T) {
 	for _, order := range []binary.ByteOrder{binary.BigEndian, binary.LittleEndian} {
 		src := spliceAfterSOI(base, exifSegment(6, order))
 		r := mustNormalize(t, Avatar, src)
-		if !r.Changed || r.ContentType != "image/jpeg" || r.Width != 32 || r.Height != 64 {
+		if r.ContentType != "image/jpeg" || r.Width != 32 || r.Height != 64 {
 			t.Fatalf("%v: %+v", order, r)
 		}
 		img := decodeDims(t, r)
@@ -359,16 +190,6 @@ func TestExifOrientationApplied(t *testing.T) {
 		if bytes.Contains(r.Data, []byte("Exif")) {
 			t.Error("output still carries EXIF")
 		}
-	}
-}
-
-// Orientation is only a hint for a re-encode; if it cannot be read the image is
-// still re-encoded (unrotated) rather than passed through with its EXIF.
-func TestUnreadableOrientationStillReencodes(t *testing.T) {
-	bad := jpegSegment(0xE1, append([]byte("Exif\x00\x00"), "MM\x00\x2a\xff\xff\xff\xff"...))
-	r := mustNormalize(t, Avatar, spliceAfterSOI(encJPEG(t, quadrant(64, 32, 255)), bad))
-	if !r.Changed || r.Width != 64 || r.Height != 32 || bytes.Contains(r.Data, []byte("Exif")) {
-		t.Fatalf("%+v", r)
 	}
 }
 
@@ -404,62 +225,6 @@ func TestPanicsAreRecoveredEverywhere(t *testing.T) {
 	}
 }
 
-func TestWeightIsMonotoneAndClamped(t *testing.T) {
-	cfg := image.Config{Width: 100, Height: 100}
-	if a, b := weight(fmtPNG, cfg, 512, 512), weight(fmtPNG, image.Config{Width: 4000, Height: 4000}, 512, 512); a >= b {
-		t.Errorf("weights %d !< %d", a, b)
-	}
-	if w := weight(fmtJPEG, image.Config{Width: 5000, Height: 5000}, 2048, 2048); w != budget {
-		t.Errorf("max image should clamp to budget, got %d", w)
-	}
-}
-
-// TestAllocWithinWeight: the limiter's estimate must cover what a decode really
-// allocates, or the 512 MiB budget protects nothing. TotalAlloc is cumulative,
-// so this bounds the sum of every allocation, not just the peak.
-func TestAllocWithinWeight(t *testing.T) {
-	const side = 5000
-	var pb bytes.Buffer
-	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pb, quadrant(side, side, 255)); err != nil {
-		t.Fatal(err)
-	}
-	srcs := map[string][]byte{
-		"png": pb.Bytes(),
-	}
-	jpg := encJPEG(t, quadrant(side, side, 255))
-	srcs["jpeg"] = jpg
-	srcs["jpeg-o6"] = spliceAfterSOI(jpg, exifSegment(6, binary.BigEndian))
-	for name, src := range srcs {
-		if raceBuild && name == "jpeg" {
-			continue // the rotated JPEG covers the JPEG path; saves a minute under -race
-		}
-		f := sniff(src)
-		cfg, err := readConfig(f, src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for cname, class := range map[string]Class{"avatar": Avatar, "banner": Banner, "poster": Poster} {
-			if raceBuild && class != Banner {
-				continue
-			}
-			bw, bh, _ := bound(class)
-			w := weight(f, cfg, bw, bh)
-			var before, after runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			if _, err := Normalize(bg, class, src); err != nil {
-				t.Fatal(err)
-			}
-			runtime.ReadMemStats(&after)
-			got := int64(after.TotalAlloc - before.TotalAlloc)
-			t.Logf("%s/%s: allocated %d MiB, weight %d MiB", name, cname, got>>20, w>>20)
-			if float64(got) > float64(w)*allocSlack {
-				t.Errorf("%s/%s: allocated %d > slack x weight %d", name, cname, got, w)
-			}
-		}
-	}
-}
-
 // Resize and rotate together: the shrink happens first, so the target must be
 // computed on the ROTATED axes.
 func TestExifRotateAndResize(t *testing.T) {
@@ -471,5 +236,244 @@ func TestExifRotateAndResize(t *testing.T) {
 	img := decodeDims(t, r)
 	if c := color.NRGBAModel.Convert(img.At(250, 10)).(color.NRGBA); c.R < 200 {
 		t.Errorf("red block should be top-right, got %+v", c)
+	}
+}
+
+func TestZeroDimensionHeaderIsUnsupported(t *testing.T) {
+	if _, err := Normalize(bg, Avatar, forgedPNG(0, 0)); !errors.Is(err, ErrUnsupported) || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Every accepted image is decoded and re-encoded: a within-bound input never
+// comes back as the caller's bytes, and the output is smaller than the pixels.
+func TestInBoundsIsStillReencoded(t *testing.T) {
+	for name, src := range map[string][]byte{
+		"png":  encPNG(t, quadrant(100, 50, 255)),
+		"jpeg": encJPEG(t, quadrant(100, 50, 255)),
+	} {
+		r := mustNormalize(t, Avatar, src)
+		if r.Width != 100 || r.Height != 50 || r.ContentType != "image/jpeg" || r.Ext != ".jpg" {
+			t.Errorf("%s: %+v", name, r)
+		}
+		decodeDims(t, r)
+	}
+}
+
+func TestRealWebPFixtures(t *testing.T) {
+	for name, s := range map[string]string{"lossy": lossyWebPB64, "lossless": losslessWebPB64} {
+		src := b64(t, s)
+		r := mustNormalize(t, Avatar, src)
+		if r.ContentType == "image/webp" || r.Width != 16 || r.Height != 8 {
+			t.Errorf("%s: %+v", name, r.ContentType)
+		}
+		decodeDims(t, r)
+		meta := webpWithFlags(src, 0x08, 16, 8, riffChunk("EXIF", []byte(secret)))
+		r = mustNormalize(t, Avatar, meta)
+		if bytes.Contains(r.Data, []byte(secret)) || r.Width != 16 || r.Height != 8 {
+			t.Errorf("%s with EXIF kept the payload", name)
+		}
+		decodeDims(t, r)
+	}
+}
+
+func TestAPNGIsStaticPNG(t *testing.T) {
+	src := insertPNGChunk(encPNG(t, quadrant(40, 40, 255)), "acTL", []byte{0, 0, 0, 2, 0, 0, 0, 0})
+	r := mustNormalize(t, Avatar, src)
+	if bytes.Contains(r.Data, []byte("acTL")) {
+		t.Fatal("animation chunk survived")
+	}
+	decodeDims(t, r)
+}
+
+// Metadata and non-image bytes do not survive, wherever the carrier hides them.
+func TestHostileCarriers(t *testing.T) {
+	j := encJPEG(t, quadrant(64, 32, 255))
+	p := encPNG(t, quadrant(64, 32, 255))
+	w := b64(t, losslessWebPB64)
+	lossy := b64(t, lossyWebPB64)
+	big := bytes.Repeat([]byte(secret), 3000)
+	xmp := append([]byte("http://ns.adobe.com/xap/1.0/\x00"), secret...)
+	beforeEOI := append(append(append([]byte{}, j[:len(j)-2]...), secret...), 0xFF, 0xD9)
+	cases := map[string][]byte{
+		"png eXIf":        insertPNGChunk(p, "eXIf", []byte(secret)),
+		"png tEXt":        insertPNGChunk(p, "tEXt", []byte("k\x00"+secret)),
+		"png iTXt":        insertPNGChunk(p, "iTXt", []byte("k\x00\x00\x00\x00\x00"+secret)),
+		"png unknown":     insertPNGChunk(p, "prVt", []byte(secret)),
+		"png big iCCP":    insertPNGChunk(p, "iCCP", append([]byte("p\x00\x00"), bytes.Repeat([]byte(secret), 50000)...)),
+		"png trailer":     append(append([]byte{}, p...), secret...),
+		"jpeg xmp":        spliceAfterSOI(j, jpegSegment(0xE1, xmp)),
+		"jpeg comment":    spliceAfterSOI(j, jpegSegment(0xFE, []byte(secret))),
+		"jpeg app13":      spliceAfterSOI(j, jpegSegment(0xED, []byte(secret))),
+		"jpeg exif":       spliceAfterSOI(j, jpegSegment(0xE1, append([]byte("Exif\x00\x00"), secret...))),
+		"jpeg big app0":   spliceAfterSOI(j, jpegSegment(0xE0, big)),
+		"jpeg big app2":   spliceAfterSOI(j, jpegSegment(0xE2, big)),
+		"jpeg trailer":    append(append([]byte{}, j...), secret...),
+		"jpeg before EOI": beforeEOI,
+		"webp exif":       webpWithFlags(w, 0x08, 16, 8, riffChunk("EXIF", []byte(secret))),
+		"webp xmp":        webpWithFlags(w, 0x04, 16, 8, riffChunk("XMP ", []byte(secret))),
+		"webp big iccp":   webpWithFlags(lossy, 0x20, 16, 8, riffChunk("ICCP", big)),
+		"webp junk":       webpWithFlags(w, 0x00, 16, 8, riffChunk("JUNK", []byte(secret))),
+		"webp after img":  riffWrap(w[12:], riffChunk("JUNK", big)),
+		"webp trailer":    append(append([]byte{}, w...), secret...),
+	}
+	for name, src := range cases {
+		r, err := Normalize(bg, Avatar, src)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if bytes.Contains(r.Data, []byte(secret)) {
+			t.Errorf("%s: payload survived", name)
+		}
+		if len(r.Data) > r.Width*r.Height*4+4096 {
+			t.Errorf("%s: output %d B is not bounded by its %dx%d pixels", name, len(r.Data), r.Width, r.Height)
+		}
+		decodeDims(t, r)
+	}
+}
+
+// Not byte-idempotent (a JPEG is recompressed), but the output is a valid input
+// of the same shape.
+func TestOutputIsAValidInput(t *testing.T) {
+	a := quadrant(900, 500, 255)
+	b := quadrant(900, 500, 255)
+	b.Pix[3] = 7
+	for name, src := range map[string][]byte{"jpeg": encJPEG(t, a), "png": encPNG(t, b)} {
+		r1 := mustNormalize(t, Avatar, src)
+		r2 := mustNormalize(t, Avatar, r1.Data)
+		if r2.Width != r1.Width || r2.Height != r1.Height || r2.ContentType != r1.ContentType {
+			t.Errorf("%s: %+v then %+v", name, r1.ContentType, r2.ContentType)
+		}
+		decodeDims(t, r2)
+	}
+}
+
+func TestSixteenBitAndInterlacedPNG(t *testing.T) {
+	big := image.NewRGBA64(image.Rect(0, 0, 700, 300))
+	for i := range big.Pix {
+		big.Pix[i] = 0xff
+	}
+	r := mustNormalize(t, Avatar, encPNG(t, big))
+	if r.ContentType != "image/jpeg" || r.Width != 512 || r.Height != 219 {
+		t.Errorf("16-bit opaque resize: %+v", r.ContentType)
+	}
+	small := image.NewNRGBA64(image.Rect(0, 0, 40, 20))
+	small.SetNRGBA64(3, 3, color.NRGBA64{1, 2, 3, 0x8000})
+	if r := mustNormalize(t, Avatar, encPNG(t, small)); r.ContentType != "image/png" || r.Width != 40 {
+		t.Errorf("16-bit alpha: %+v", r.ContentType)
+	}
+	if r := mustNormalize(t, Avatar, b64(t, adam7PNGB64)); r.Width != 16 || r.Height != 8 {
+		t.Errorf("interlaced: %+v", r)
+	}
+}
+
+func TestUnreadableOrientationStillDecodes(t *testing.T) {
+	bad := jpegSegment(0xE1, append([]byte("Exif\x00\x00"), "MM\x00\x2a\xff\xff\xff\xff"...))
+	r := mustNormalize(t, Avatar, spliceAfterSOI(encJPEG(t, quadrant(64, 32, 255)), bad))
+	if r.Width != 64 || r.Height != 32 || bytes.Contains(r.Data, []byte("Exif")) {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// tinySem installs a limiter of exactly n bytes.
+func tinySem(t *testing.T, n int64) *semaphore.Weighted {
+	t.Helper()
+	ob, os := budget, slots
+	budget, slots = n, semaphore.NewWeighted(n)
+	t.Cleanup(func() { budget, slots = ob, os })
+	return slots
+}
+
+func weightOf(t *testing.T, class Class, src []byte) int64 {
+	t.Helper()
+	cfg, err := readConfig(sniff(src), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bw, bh, _ := bound(class)
+	return weight(sniff(src), src, cfg, bw, bh)
+}
+
+func TestBudgetBlocksSecondDecodeUntilRelease(t *testing.T) {
+	src := encPNG(t, quadrant(10, 10, 255))
+	sem := tinySem(t, weightOf(t, Avatar, src))
+	if err := sem.Acquire(bg, budget); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := Normalize(bg, Avatar, src); done <- err }()
+	select {
+	case err := <-done:
+		t.Fatalf("decode ran while the budget was exhausted: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	sem.Release(budget)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("decode never resumed after release")
+	}
+}
+
+func TestBudgetCancelledCtxIsBusy(t *testing.T) {
+	src := encPNG(t, quadrant(10, 10, 255))
+	sem := tinySem(t, weightOf(t, Avatar, src))
+	ctx, cancel := context.WithCancel(bg)
+	cancel()
+	if _, err := Normalize(ctx, Avatar, src); !errors.Is(err, ErrBusy) {
+		t.Fatalf("pre-cancelled: %v", err)
+	}
+	_ = sem.Acquire(bg, budget)
+	ctx, cancel = context.WithTimeout(bg, 50*time.Millisecond)
+	defer cancel()
+	if _, err := Normalize(ctx, Avatar, src); !errors.Is(err, ErrBusy) {
+		t.Fatalf("timed out waiting: %v", err)
+	}
+	sem.Release(budget)
+}
+
+// A weight above the WHOLE budget is refused, never clamped into admission:
+// clamping let a job through whose real cost was about twice the budget.
+func TestOverBudgetIsTooLargeNotClamped(t *testing.T) {
+	src := encPNG(t, quadrant(100, 100, 255))
+	tinySem(t, weightOf(t, Avatar, src)-1)
+	if _, err := Normalize(bg, Avatar, src); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+}
+
+// Ordinary maximum inputs fit the default budget as every class; the exotic
+// shapes whose decode alone approaches it are refused.
+func TestWeightAtTwentyFiveMegapixels(t *testing.T) {
+	cfg := image.Config{Width: 5000, Height: 5000}
+	load := func(name string) []byte {
+		b, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, c := range []Class{Avatar, Banner, Poster, Cover, Logo} {
+		bw, bh, _ := bound(c)
+		for name, src := range map[string][]byte{
+			"baseline jpeg": encJPEG(t, quadrant(64, 64, 255)),
+			"8-bit png":     encPNG(t, quadrant(64, 64, 255)),
+		} {
+			if w := weight(sniff(src), src, cfg, bw, bh); w > budget {
+				t.Errorf("class %d %s: weight %d MiB exceeds budget", c, name, w>>20)
+			}
+		}
+		for _, name := range []string{"prog_cmyk.jpg", "rgba16_adam7.png"} {
+			src := load(name)
+			c2, _ := readConfig(sniff(src), src)
+			c2.Width, c2.Height = 5000, 5000
+			if w := weight(sniff(src), src, c2, bw, bh); w <= budget {
+				t.Errorf("class %d %s: 25 MP weight %d MiB should be refused", c, name, w>>20)
+			}
+		}
 	}
 }

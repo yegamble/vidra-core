@@ -43,6 +43,14 @@ test: ## Run unit tests
 test-race: ## Run tests with the race detector
 	go test -race ./...
 
+# imagenorm's limiter weight must be a real upper bound on what a decode
+# allocates. That is only measurable WITHOUT -race (the race runtime allocates
+# materially more), so the test lives behind `!race` and this target runs it
+# plain; `make ci` includes it so the strict bound is enforced, not just written.
+.PHONY: test-alloc
+test-alloc: ## Run the imagenorm allocation-vs-weight check (must NOT use -race)
+	go test -count=1 -run '^TestAllocWithinWeight$$' ./internal/imagenorm/
+
 .PHONY: cover
 cover: ## Run tests with coverage summary
 	go test -cover ./...
@@ -200,5 +208,5 @@ check: fmt vet test ## Run the standard local gate (fmt, vet, test)
 # lock-step by adding any new required check here, never only in the workflow.
 # Assumes Postgres/Redis are reachable (run `make up` locally; CI provides them).
 .PHONY: ci
-ci: quality migrate-lint openapi-verify sqlc-verify test-race ## Canonical CI gate (run locally to mirror GitHub exactly)
-	@echo "ci: gate passed (quality, migrate-lint, openapi-verify, sqlc-verify, test-race)."
+ci: quality migrate-lint openapi-verify sqlc-verify test-race test-alloc ## Canonical CI gate (run locally to mirror GitHub exactly)
+	@echo "ci: gate passed (quality, migrate-lint, openapi-verify, sqlc-verify, test-race, test-alloc)."

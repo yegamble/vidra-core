@@ -1,23 +1,32 @@
 // Package imagenorm is the single seam that bounds and cleans user-supplied
-// images: it sniffs the real format, rejects oversized headers before any pixel
-// is allocated, caps concurrent decode memory, fits the image to its class,
-// applies EXIF orientation and strips metadata. Nothing else should decode an
-// upload.
+// images. Nothing else should decode an upload.
 //
-// The original bytes are returned (Changed=false) only when the image is within
-// its bound AND a strict allow-list walk of the file proves it carries nothing
-// but pixels and colour data; anything the walk does not fully recognise
-// (comments, EXIF/XMP, text chunks, trailing bytes, unknown chunks) is decoded
-// and re-encoded instead. Re-encoding is always the safe direction.
+// Every accepted image is decoded and re-encoded (JPEG q85 when fully opaque,
+// PNG when any pixel has alpha), shrunk only if it exceeds its class bound, with
+// EXIF orientation applied to the pixels. No header walk can prove a file
+// carries nothing beyond its pixels, so the original bytes are never returned:
+// metadata and non-image bytes do not survive, and output size is bounded by the
+// pixel count, never by the input size.
 //
-// Consequences worth knowing:
-//   - Animated images are not preserved. APNG is decoded as the static PNG the
-//     stdlib sees; a WebP the x/image decoder cannot decode (all animated ones)
-//     is ErrUnsupported.
-//   - An ICC profile is dropped on re-encode (clean files keep theirs); pixels
-//     are not converted to sRGB.
-//   - Resizing happens in gamma-encoded space, not linear light.
-//   - CMYK JPEGs are converted with the stdlib's conversion.
+// Preconditions and limits callers must respect:
+//   - Normalize is NOT byte-idempotent: re-running it recompresses a JPEG. Run it
+//     exactly once per stored image and record that you did.
+//   - Pixels themselves can carry data. Serve the result with the Result's
+//     content type and "X-Content-Type-Options: nosniff".
+//   - Input is sniffed by magic bytes (JPEG, PNG, WebP); size is checked from the
+//     format decoder's own header parse (side <= 8192 px, <= 25 MP) before any
+//     pixel is allocated.
+//   - Animation is not preserved. APNG becomes the static PNG the stdlib decodes;
+//     a WebP the x/image decoder cannot decode (all animated ones) is
+//     ErrUnsupported.
+//   - An ICC profile is dropped and pixels are not converted to sRGB. Resizing
+//     happens in gamma-encoded space. CMYK JPEGs use the stdlib's conversion.
+//   - A process-wide 512 MiB budget bounds concurrent decodes. A call's weight is
+//     an upper bound on its allocations derived from the header, and is never
+//     clamped: a 25 MP baseline JPEG or 8-bit PNG fits as every class, while an
+//     image whose weight exceeds the whole budget (for example a 25 MP
+//     progressive or CMYK JPEG, or a 25 MP 16-bit or interlaced PNG) is refused
+//     with ErrTooLarge.
 package imagenorm
 
 import (
@@ -47,14 +56,12 @@ const (
 	Logo
 )
 
-// Result is the normalised image. Changed=false means Data is the caller's
-// original slice, untouched.
+// Result is the re-encoded image.
 type Result struct {
 	Data          []byte
-	ContentType   string // "image/jpeg" | "image/png" | "image/webp" (pass-through only)
-	Ext           string // ".jpg" | ".png" | ".webp"
+	ContentType   string // "image/jpeg" | "image/png"
+	Ext           string // ".jpg" | ".png"
 	Width, Height int    // always the dimensions of Data
-	Changed       bool
 }
 
 var (
@@ -117,16 +124,20 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	if err != nil {
 		return Result{}, err
 	}
+	if cfg.Width < 1 || cfg.Height < 1 {
+		return Result{}, fmt.Errorf("%w: %dx%d", ErrUnsupported, cfg.Width, cfg.Height)
+	}
 	if tooLarge(cfg.Width, cfg.Height) {
 		return Result{}, fmt.Errorf("%w: %dx%d", ErrTooLarge, cfg.Width, cfg.Height)
 	}
-	if f == fmtWebP {
-		if flags, ext := webpFlags(src); ext && flags&webpAnim != 0 {
-			return Result{}, fmt.Errorf("%w: animated WebP", ErrUnsupported)
-		}
+	if f == fmtWebP && webpAnimated(src) {
+		return Result{}, fmt.Errorf("%w: animated WebP", ErrUnsupported)
 	}
 
-	sem, n := slots, weight(f, cfg, bw, bh)
+	sem, n := slots, weight(f, src, cfg, bw, bh)
+	if n > budget {
+		return Result{}, fmt.Errorf("%w: needs ~%d MiB of the %d MiB decode budget", ErrTooLarge, n>>20, budget>>20)
+	}
 	if err := acquire(ctx, sem, n); err != nil {
 		return Result{}, err
 	}
@@ -140,9 +151,8 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	if tooLarge(img.Bounds().Dx(), img.Bounds().Dy()) {
 		return Result{}, fmt.Errorf("%w: decoded %v", ErrTooLarge, img.Bounds())
 	}
-	clean := isClean(f, src)
 	orient := 1
-	if f == fmtJPEG && !clean {
+	if f == fmtJPEG {
 		orient = exifOrientation(src)
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
@@ -152,9 +162,6 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	}
 	tw, th := fit(ow, oh, bw, bh)
 	resized := tw != ow || th != oh
-	if !resized && clean {
-		return passthrough(f, src, w, h), nil
-	}
 	if resized {
 		// Shrink BEFORE rotating: rotation is a pure permutation, so it commutes
 		// with the resize and then only has to copy the small result.
@@ -171,20 +178,20 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Data: data, ContentType: ct, Ext: ext, Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Changed: true}, nil
+	return Result{Data: data, ContentType: ct, Ext: ext, Width: img.Bounds().Dx(), Height: img.Bounds().Dy()}, nil
 }
 
 func tooLarge(w, h int) bool {
-	return w < 1 || h < 1 || w > maxSide || h > maxSide || int64(w)*int64(h) > maxPixels
+	return w > maxSide || h > maxSide || int64(w)*int64(h) > maxPixels
 }
 
 // scale shrinks img to tw x th. A cheap ApproxBiLinear pass first brings a large
-// source to at most 1.5x the target (the scaler's temporary is ~64 B x outputWidth x sourceHeight, so every bit above 1x is memory), so the CatmullRom scaler's float temporary
+// source to at most 1.25x the target (the scaler's temporary is 32 B x outputWidth x sourceHeight, so every bit above 1x is memory), so the CatmullRom scaler's float temporary
 // (proportional to source height) stays small; CatmullRom then does the quality work.
 func scale(img image.Image, tw, th int) image.Image {
 	b := img.Bounds()
-	if b.Dx() > tw*3/2 || b.Dy() > th*3/2 {
-		pw, ph := min(b.Dx(), tw*3/2), min(b.Dy(), th*3/2)
+	if b.Dx() > tw*5/4 || b.Dy() > th*5/4 {
+		pw, ph := min(b.Dx(), tw*5/4), min(b.Dy(), th*5/4)
 		pre := image.NewNRGBA(image.Rect(0, 0, pw, ph))
 		xdraw.ApproxBiLinear.Scale(pre, pre.Bounds(), img, b, xdraw.Src, nil)
 		img, b = pre, pre.Bounds()
@@ -192,11 +199,6 @@ func scale(img image.Image, tw, th int) image.Image {
 	dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, b, xdraw.Src, nil)
 	return dst
-}
-
-func passthrough(f format, src []byte, w, h int) Result {
-	ct, ext := f.meta()
-	return Result{Data: src, ContentType: ct, Ext: ext, Width: w, Height: h}
 }
 
 // fit scales (w,h) down into (bw,bh), keeping aspect; it never upscales.

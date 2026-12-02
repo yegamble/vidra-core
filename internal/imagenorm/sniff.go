@@ -2,6 +2,7 @@ package imagenorm
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -32,16 +33,6 @@ func sniff(b []byte) format {
 		return fmtWebP
 	}
 	return fmtUnknown
-}
-
-func (f format) meta() (contentType, ext string) {
-	switch f {
-	case fmtJPEG:
-		return "image/jpeg", ".jpg"
-	case fmtPNG:
-		return "image/png", ".png"
-	}
-	return "image/webp", ".webp"
 }
 
 // readConfig and decode both go through the sniffed format's OWN package, never
@@ -78,4 +69,32 @@ func decode(f format, b []byte) (img image.Image, err error) {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
 	return img, nil
+}
+
+// webpAnimated reads the VP8X animation flag. It can only REFUSE a file.
+func webpAnimated(b []byte) bool {
+	return len(b) >= 30 && string(b[12:16]) == "VP8X" && b[20]&0x02 != 0
+}
+
+// jpegBaseline is true only when a strict marker walk positively finds a
+// sequential (SOF0/SOF1) frame header before any scan. Anything odd (fill bytes,
+// a progressive or lossless SOF, a truncated segment) is false, and false selects
+// the larger progressive memory figure: the walk can only lower a weight by
+// proving the cheap case, never by failing to see the expensive one.
+func jpegBaseline(b []byte) bool {
+	for p := 2; p+4 <= len(b) && b[p] == 0xFF; {
+		m := b[p+1]
+		if m == 0xC0 || m == 0xC1 {
+			return true
+		}
+		if m == 0xFF || m == 0x00 || m == 0x01 || (m >= 0xC2 && m <= 0xCF && m != 0xC4) || (m >= 0xD0 && m <= 0xDA) {
+			return false
+		}
+		n := int(binary.BigEndian.Uint16(b[p+2:]))
+		if n < 2 || p+2+n > len(b) {
+			return false
+		}
+		p += 2 + n
+	}
+	return false
 }
