@@ -63,6 +63,11 @@ func TestAllocWithinWeight(t *testing.T) {
 	vp8x := make([]byte, 10)
 	vp8x[0], vp8x[4], vp8x[7] = 0x10, 207, 199
 	srcs["gen-webp-alph-notfirst"] = riffWrap(riffChunk("JUNK", nil), riffChunk("VP8X", vp8x), riffChunk("ALPH", append([]byte{1}, raw[5:]...)))
+	for _, d := range [][2]int{{1, 1}, {16, 16}} {
+		srcs[fmt.Sprintf("gen-webp-discard-%dx%d", d[0], d[1])] = riffWrap(riffChunk("VP8L", discardedGroupsStream(d[0], d[1], 2600)))
+	}
+	srcs["gen-webp-fullkept"] = riffWrap(riffChunk("VP8L", fullGroupsStream(208, 200, 2600)))
+	srcs["gen-webp-fullkept-small"] = riffWrap(riffChunk("VP8L", fullGroupsStream(40, 40, 100)))
 	for _, d := range [][2]int{{1, 1}, {8, 8}, {64, 64}, {200, 200}} {
 		srcs[fmt.Sprintf("gen-webp-unref-%dx%d", d[0], d[1])] = riffWrap(riffChunk("VP8L", manyGroupsStream(d[0], d[1], 2600, true)))
 	}
@@ -87,9 +92,6 @@ func TestAllocWithinWeight(t *testing.T) {
 		f := sniff(src)
 		cfg, err := readConfig(f, src)
 		if err != nil {
-			if strings.HasPrefix(name, "gen-webp-alph") {
-				continue // refused at the header: nothing is allocated
-			}
 			t.Fatalf("%s: %v", name, err)
 		}
 		for cname, class := range map[string]Class{"avatar": Avatar, "banner": Banner, "poster": Poster} {
@@ -129,7 +131,7 @@ func TestAllocWithinWeight(t *testing.T) {
 func TestConcurrentThinInputs(t *testing.T) {
 	var inputs [][]byte
 	for _, n := range []string{"thin_prog_410_8192x17.jpg", "thin_prog_444_8192x1.jpg", "thin_base_410_1x8192.jpg",
-		"thin_base_444_8192x17.jpg", "thin_lossless_8192x17.webp", "thin_prog_444_16x8.jpg"} {
+		"thin_base_444_8192x17.jpg", "thin_prog_444_16x8.jpg"} {
 		b, err := os.ReadFile("testdata/" + n)
 		if err != nil {
 			t.Fatal(err)
@@ -138,7 +140,7 @@ func TestConcurrentThinInputs(t *testing.T) {
 	}
 	inputs = append(inputs, encPNG(t, quadrant(8192, 17, 255)), encPNG(t, quadrant(1, 8192, 255)),
 		encPNG(t, quadrant(1, 1, 100)), encPNG(t, quadrant(16, 8, 100)), encPNG(t, quadrant(8192, 1, 100)),
-		manyGroupsWebP(208, 200, 2600), manyGroupsWebP(16, 8, 8))
+		manyGroupsWebP(16, 8, 8))
 	for _, n := range []string{"base_444.jpg", "prog_444.jpg"} {
 		b, err := os.ReadFile("testdata/" + n)
 		if err != nil {
@@ -146,27 +148,44 @@ func TestConcurrentThinInputs(t *testing.T) {
 		}
 		inputs = append(inputs, lateAdobe(b))
 	}
-	t.Run("mixed", func(t *testing.T) { livePeak(t, inputs, 120) })
+	// A budget small enough that only a few of these run at once: at the default
+	// 512 MiB the mix is not constrained by admission at all and the bound would
+	// pass or fail by chance.
+	t.Run("mixed", func(t *testing.T) { livePeak(t, inputs, 400, 256<<20) })
 	// Only the shapes whose cost hides behind the container or the group index.
 	raw := manyGroupsStream(208, 200, 2600, false)
 	vp8x := make([]byte, 10)
 	vp8x[0], vp8x[4], vp8x[7] = 0x10, 207, 199
+	thinLossless, err := os.ReadFile("testdata/thin_lossless_8192x17.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Run("hostile-webp", func(t *testing.T) {
 		livePeak(t, [][]byte{
 			riffWrap(riffChunk("JUNK", nil), riffChunk("VP8L", raw)),
 			riffWrap(riffChunk("JUNK", nil), riffChunk("VP8X", vp8x), riffChunk("ALPH", append([]byte{1}, raw[5:]...))),
 			riffWrap(riffChunk("VP8L", manyGroupsStream(8, 8, 2600, true))),
-		}, 40)
+			riffWrap(riffChunk("VP8L", discardedGroupsStream(1, 1, 2600))),
+			riffWrap(riffChunk("VP8L", fullGroupsStream(208, 200, 2600))),
+			manyGroupsWebP(208, 200, 2600),
+			thinLossless,
+		}, 40, 512<<20)
 	})
 }
 
 // livePeak runs n goroutines over inputs against a shrunk budget and bounds the
 // sampled live heap.
-func livePeak(t *testing.T, inputs [][]byte, n int) {
-	const budgetBytes = 512 << 20
-	tinySem(t, budgetBytes)
+func livePeak(t *testing.T, inputs [][]byte, n int, budgetBytes int64) {
+	// IMAGENORM_TEST_ADMISSION_OFF is a mutation switch for checking that this
+	// test can fail: with admission disabled every subtest must exceed its limit.
+	// It is unset in every normal run.
+	admit := budgetBytes
+	if os.Getenv("IMAGENORM_TEST_ADMISSION_OFF") != "" {
+		admit = 1 << 40
+	}
+	tinySem(t, admit)
 	for _, in := range inputs {
-		if w := weightOf(t, Avatar, in); w > budgetBytes/2 {
+		if w := weightOf(t, Avatar, in); w > budgetBytes {
 			t.Fatalf("test budget too small for the inputs: weight %d", w)
 		}
 	}
@@ -208,5 +227,31 @@ func livePeak(t *testing.T, inputs [][]byte, n int) {
 	t.Logf("peak heap above baseline: %d MiB for a %d MiB budget (limit 1.5x)", over>>20, budgetBytes>>20)
 	if over*2 > 3*budgetBytes {
 		t.Errorf("live heap %d MiB exceeds 1.5x the %d MiB budget", over>>20, budgetBytes>>20)
+	}
+}
+
+// The per-group constants are measured, not guessed: decode a file whose every
+// group is kept at the largest alphabets, and one whose groups are all dropped,
+// and hold the real per-group allocation to the constant the weight uses.
+func TestHuffGroupConstantsCoverDecoder(t *testing.T) {
+	measure := func(src []byte) int64 {
+		var a, b runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&a)
+		if _, err := decode(fmtWebP, src); err != nil {
+			t.Fatal(err)
+		}
+		runtime.ReadMemStats(&b)
+		return int64(b.TotalAlloc - a.TotalAlloc)
+	}
+	kept := measure(riffWrap(riffChunk("VP8L", fullGroupsStream(208, 200, maxHuffGroups)))) / maxHuffGroups
+	t.Logf("kept group: %d B (constant %d)", kept, keptGroupBytes)
+	if kept > keptGroupBytes {
+		t.Errorf("a kept group allocates %d B, above keptGroupBytes %d", kept, keptGroupBytes)
+	}
+	dropped := measure(riffWrap(riffChunk("VP8L", discardedGroupsStream(1, 1, maxHuffGroups)))) / maxHuffGroups
+	t.Logf("discarded group: %d B (constant %d)", dropped, discardedGroupBytes)
+	if dropped > discardedGroupBytes {
+		t.Errorf("a discarded group allocates %d B, above discardedGroupBytes %d", dropped, discardedGroupBytes)
 	}
 }

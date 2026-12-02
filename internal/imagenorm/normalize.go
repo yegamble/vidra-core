@@ -62,6 +62,14 @@
 //     image whose weight exceeds the whole budget (for example a large
 //     progressive CMYK JPEG, a 16-bit or interlaced PNG near 25 MP, or the
 //     biggest Banner-class progressive JPEGs) is refused with ErrTooLarge.
+//   - Every WebP that may hold lossless or alpha-compressed data carries ~35.5
+//     MiB of weight for coding structures its bitstream can allocate however
+//     small it is, and a lossless image of 200x200 px or more carries up to
+//     ~250 MiB more for kept groups (96 KiB each, up to 2600). In the default
+//     budget that is about 14 tiny lossless files in flight, and one large one at
+//     a time. The largest lossless or alpha WebP admitted is about 13.9 MP as
+//     Avatar/Logo, 11 MP as Poster/Cover and 6.2 MP as Banner; lossy WebP without
+//     alpha is admitted up to 25 MP.
 package imagenorm
 
 import (
