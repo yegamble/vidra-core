@@ -179,6 +179,7 @@ type Repository interface {
 	CreateVideoFile(ctx context.Context, arg sqlcgen.CreateVideoFileParams) (sqlcgen.VideoFile, error)
 	GetVideoFileByKind(ctx context.Context, arg sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error)
 	DeleteVideoFilesByVideoAndKind(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindParams) error
+	DeleteVideoFilesByVideoAndKindReturningSHA256(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error)
 	SwapVideoOriginalIfOwner(ctx context.Context, arg sqlcgen.SwapVideoOriginalIfOwnerParams) (sqlcgen.VideoFile, error)
 	UpsertCaption(ctx context.Context, arg sqlcgen.UpsertCaptionParams) (sqlcgen.Caption, error)
 	ListCaptionsByVideo(ctx context.Context, videoID uuid.UUID) ([]sqlcgen.Caption, error)
@@ -613,10 +614,19 @@ func (s *Service) fireMediaReplaced(ctx context.Context, videoID uuid.UUID, kind
 //
 // It is the cache key a versioned poster URL carries, so the two things that
 // need it are the ones that must agree: whatever names that URL, and whatever
-// invalidates it. A replacement reads it BEFORE its write for the second.
+// invalidates it. (A replacement does NOT read it here: it takes the displaced
+// version from its own delete — see replacePoster.)
 func (s *Service) ThumbnailVersion(ctx context.Context, videoID uuid.UUID) string {
 	f, err := s.repo.GetVideoFileByKind(ctx, sqlcgen.GetVideoFileByKindParams{VideoID: videoID, Kind: "thumbnail"})
 	if err != nil {
+		// "No poster" and "could not find out" both answer "", and only the
+		// second is a fault: a caller that names the bare URL on "" is correct
+		// for a miss and merely degraded for a failed read, so it is logged
+		// rather than passed off as a video without a poster.
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.WarnContext(ctx, "could not read the poster's version; treating it as unversioned",
+				"video_id", videoID.String(), "error", err)
+		}
 		return ""
 	}
 	return mediaroute.ThumbnailVersion(f.Sha256)
@@ -1907,38 +1917,94 @@ func (s *Service) SetThumbnail(ctx context.Context, ownerID, videoID uuid.UUID, 
 		return sqlcgen.VideoFile{}, ErrUnsupportedMedia
 	}
 
-	key := thumbnailKey(videoID)
-	// Read before the row is rewritten: the displaced poster's versioned URL
-	// can only be named from the hash this delete is about to erase.
-	replaced := s.ThumbnailVersion(ctx, videoID)
-	if err := s.repo.DeleteVideoFilesByVideoAndKind(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindParams{
-		VideoID: videoID,
+	return s.replacePoster(ctx, v, in.Reader, storage.SizeUnknown, contentType, strings.TrimSpace(in.Filename))
+}
+
+// replacePoster swaps a video's poster for body: delete the row, write the
+// object at the deterministic thumbnail key, insert the new row — and tell the
+// replacement hooks which bytes that DISPLACED.
+//
+// The three writes share no transaction (the object store cannot join one), so
+// the invalidation has to be right at every place the sequence can stop:
+//
+//   - THE DISPLACED VERSION IS THE DELETE'S OWN ANSWER (RETURNING sha256), not
+//     a read made ahead of it. Two concurrent replacements that both read first
+//     both report the same old version, and the one written in between is
+//     erased with nobody having named it; a delete reports each row exactly
+//     once, to whichever call removed it. A lock would serialise the calls
+//     instead, but would have to be held across the object Put, and nothing
+//     else in this service holds a database lock across a storage write.
+//   - A WRITE THAT FAILS AFTER THE DELETE STILL INVALIDATES. The delete has
+//     committed: the origin now answers 404 while a shared cache keeps serving
+//     the old poster, so returning the error alone would strand it there.
+//   - A DELETE THAT ERRORS HAS AN UNKNOWN OUTCOME (it may have been applied
+//     before the connection dropped). That is logged rather than read as
+//     "nothing was displaced", and the bare URL — which needs no version to
+//     name — is invalidated regardless. Purging a poster that turns out to be
+//     unchanged costs one refetch; the reverse costs a stale image.
+//
+// On success the hook fires even when no row was displaced: a first poster
+// replaces whatever the bare URL answered before it.
+func (s *Service) replacePoster(ctx context.Context, v sqlcgen.GetVideoByIDRow, body io.Reader, size int64, contentType, name string) (sqlcgen.VideoFile, error) {
+	displaced, err := s.repo.DeleteVideoFilesByVideoAndKindReturningSHA256(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params{
+		VideoID: v.ID,
 		Kind:    "thumbnail",
-	}); err != nil {
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "could not delete the poster row being replaced; invalidating its unversioned URL only",
+			"video_id", v.ID.String(), "error", err)
+		s.fireMediaReplaced(ctx, v.ID, "thumbnail", "", v.Privacy, v.State)
 		return sqlcgen.VideoFile{}, err
 	}
-	size, sum, err := storage.PutSizedHashed(ctx, s.blobs, key, in.Reader, storage.SizeUnknown)
+	file, err := s.storePoster(ctx, v.ID, body, size, contentType, name)
+	if err != nil {
+		if len(displaced) > 0 {
+			s.firePosterDisplaced(ctx, v, displaced)
+		}
+		return sqlcgen.VideoFile{}, err
+	}
+	// AFTER the write commits, never before: a purge that raced the write would
+	// evict a copy and let the origin repopulate it from bytes that had not
+	// changed yet.
+	s.firePosterDisplaced(ctx, v, displaced)
+	return file, nil
+}
+
+// storePoster writes the poster object and records its row.
+func (s *Service) storePoster(ctx context.Context, videoID uuid.UUID, body io.Reader, size int64, contentType, name string) (sqlcgen.VideoFile, error) {
+	key := thumbnailKey(videoID)
+	size, sum, err := storage.PutSizedHashed(ctx, s.blobs, key, body, size)
 	if err != nil {
 		return sqlcgen.VideoFile{}, err
 	}
-	file, err := s.repo.CreateVideoFile(ctx, sqlcgen.CreateVideoFileParams{
+	return s.repo.CreateVideoFile(ctx, sqlcgen.CreateVideoFileParams{
 		VideoID:      videoID,
 		Kind:         "thumbnail",
 		StorageKey:   key,
 		ContentType:  contentType,
-		OriginalName: strings.TrimSpace(in.Filename),
+		OriginalName: name,
 		SizeBytes:    size,
 		Sha256:       sum,
 	})
-	if err != nil {
-		return sqlcgen.VideoFile{}, err
+}
+
+// firePosterDisplaced reports a poster replacement once per distinct version
+// among the rows it removed — more than one only when concurrent replacements
+// each left a row, since nothing makes (video_id, kind) unique — or once with
+// no version when none of them carried a usable hash.
+func (s *Service) firePosterDisplaced(ctx context.Context, v sqlcgen.GetVideoByIDRow, sha256s []string) {
+	seen := map[string]bool{}
+	for _, sum := range sha256s {
+		version := mediaroute.ThumbnailVersion(sum)
+		if version == "" || seen[version] {
+			continue
+		}
+		seen[version] = true
+		s.fireMediaReplaced(ctx, v.ID, "thumbnail", version, v.Privacy, v.State)
 	}
-	// The poster's URL does not change when its bytes do, so a shared cache
-	// keeps serving the old image until it is invalidated. AFTER the write
-	// commits, never before: a purge that raced the write would evict a copy and
-	// let the origin repopulate it from bytes that had not changed yet.
-	s.fireMediaReplaced(ctx, videoID, "thumbnail", replaced, v.Privacy, v.State)
-	return file, nil
+	if len(seen) == 0 {
+		s.fireMediaReplaced(ctx, v.ID, "thumbnail", "", v.Privacy, v.State)
+	}
 }
 
 // SetThumbnailFromFrame extracts the exact frame at atSeconds from the video's
@@ -1994,36 +2060,9 @@ func (s *Service) SetThumbnailFromFrame(ctx context.Context, ownerID, videoID uu
 		return sqlcgen.VideoFile{}, err
 	}
 	defer body.Close()
-	key := thumbnailKey(videoID)
-	// Read before the row is rewritten: the displaced poster's versioned URL
-	// can only be named from the hash this delete is about to erase.
-	replaced := s.ThumbnailVersion(ctx, videoID)
-	if err := s.repo.DeleteVideoFilesByVideoAndKind(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindParams{
-		VideoID: videoID,
-		Kind:    "thumbnail",
-	}); err != nil {
-		return sqlcgen.VideoFile{}, err
-	}
-	_, sum, err := storage.PutSizedHashed(ctx, s.blobs, key, body, int64(len(jpg)))
-	if err != nil {
-		return sqlcgen.VideoFile{}, err
-	}
-	file, err := s.repo.CreateVideoFile(ctx, sqlcgen.CreateVideoFileParams{
-		VideoID:      videoID,
-		Kind:         "thumbnail",
-		StorageKey:   key,
-		ContentType:  "image/jpeg",
-		OriginalName: "frame.jpg",
-		SizeBytes:    int64(len(jpg)),
-		Sha256:       sum,
-	})
-	if err != nil {
-		return sqlcgen.VideoFile{}, err
-	}
-	// Same stable key, same invalidation: a frame-pick replaces the poster's
-	// bytes at a URL nothing else changes (see SetThumbnail).
-	s.fireMediaReplaced(ctx, videoID, "thumbnail", replaced, v.Privacy, v.State)
-	return file, nil
+	// Same stable key, same invalidation as an upload: a frame-pick replaces the
+	// poster's bytes at a URL nothing else changes (see replacePoster).
+	return s.replacePoster(ctx, v, body, int64(len(jpg)), "image/jpeg", "frame.jpg")
 }
 
 // thumbnailKey is the deterministic storage key for a video's poster image.
