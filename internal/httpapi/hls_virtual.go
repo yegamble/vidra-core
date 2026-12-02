@@ -19,19 +19,20 @@ var (
 // virtualizeByteRanges turns a playlist that addresses segments as byte ranges
 // of one file into one that addresses each as a URL of its own:
 //
-//	#EXT-X-BYTERANGE:4@5          →   file.mp4?br=5_4
+//	#EXT-X-BYTERANGE:4@5          →   file.mp4?br=5_4&bs=<sign(file, range)>
 //	file.mp4
 //
 // which is what lets a cache hold a segment instead of facing the whole
 // rendition (see hlsByteSliceParam). Nothing in the store changes; the same
-// bytes are reached through handleGetHLSFile's slice path.
+// bytes are reached through handleGetHLSFile's slice path, which serves a
+// range only under the signature minted for it here (hls_slice_sig.go).
 //
 // ALL OR NOTHING. A playlist that cannot be converted whole — a range over
 // maxHLSByteSlice, one this cannot parse, a URI that is absolute or already
-// carries a query, a mix of ranged and whole segments — is returned exactly as
+// carries a query or a path, a mix of ranged and whole segments — is returned exactly as
 // stored. Its byte ranges still play, and a half-converted playlist would be a
 // new failure in exchange for a slower success.
-func virtualizeByteRanges(playlist []byte) []byte {
+func virtualizeByteRanges(playlist []byte, sign func(file string, s objectSlice) string) []byte {
 	lines := strings.Split(string(playlist), "\n")
 	out := make([]string, 0, len(lines))
 	var (
@@ -54,7 +55,7 @@ func virtualizeByteRanges(playlist []byte) []byte {
 			}
 			continue // the tag is replaced by the URL of the line it governs
 		case hlsMapTagRE.MatchString(text):
-			rewritten, ok := virtualizeMapTag(text)
+			rewritten, ok := virtualizeMapTag(text, sign)
 			if !ok {
 				return playlist
 			}
@@ -91,7 +92,7 @@ func virtualizeByteRanges(playlist []byte) []byte {
 		if !ok || !sliceableURI(text) {
 			return playlist
 		}
-		out = append(out, text+"?"+hlsByteSliceParam+"="+offset+"_"+length+eol)
+		out = append(out, text+sliceQuery(offset+"_"+length, sign(text, slice))+eol)
 		prevURI, prevEnd, pending, converted = text, slice.offset+slice.length, "", true
 	}
 	if pending != "" || !converted || whole {
@@ -103,7 +104,7 @@ func virtualizeByteRanges(playlist []byte) []byte {
 // virtualizeMapTag moves an EXT-X-MAP's BYTERANGE into its URI. A map with no
 // BYTERANGE is a file of its own and is left alone. Unlike a segment's, a
 // map's range has nothing to continue from, so its offset is required.
-func virtualizeMapTag(line string) (string, bool) {
+func virtualizeMapTag(line string, sign func(file string, s objectSlice) string) (string, bool) {
 	all := hlsMapByteRangeRE.FindAllStringSubmatch(line, -1)
 	if len(all) == 0 {
 		return line, true
@@ -117,15 +118,22 @@ func virtualizeMapTag(line string) (string, bool) {
 	if !hasOffset || uri == nil || !sliceableURI(uri[1]) {
 		return line, false
 	}
-	if _, ok := parseHLSByteSlice(offset + "_" + length); !ok {
+	slice, ok := parseHLSByteSlice(offset + "_" + length)
+	if !ok {
 		return line, false
 	}
 	line = hlsMapByteRangeAttrRE.ReplaceAllString(line, "")
-	return strings.Replace(line, uri[0], `URI="`+uri[1]+"?"+hlsByteSliceParam+"="+offset+"_"+length+`"`, 1), true
+	return strings.Replace(line, uri[0], `URI="`+uri[1]+sliceQuery(offset+"_"+length, sign(uri[1], slice))+`"`, 1), true
+}
+
+func sliceQuery(br, sig string) string {
+	return "?" + hlsByteSliceParam + "=" + br + "&" + hlsSliceSigParam + "=" + sig
 }
 
 // sliceableURI reports a reference this api serves itself and can append a
-// query to: relative, with no query or fragment of its own.
+// query to: relative, with no query or fragment of its own — and a bare,
+// unescaped file name, because the signature covers the name as written and
+// is checked against the name the route receives.
 func sliceableURI(raw string) bool {
-	return isRelativePlaylistURI(raw) && !strings.ContainsAny(raw, "?#")
+	return isRelativePlaylistURI(raw) && !strings.ContainsAny(raw, "?#/%")
 }

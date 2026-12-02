@@ -186,14 +186,16 @@ func (s *Server) handleGetHLSFile(c *echo.Context) error {
 	}
 	// A byte range of an imported single-file rendition, named in the URL so
 	// it is an object in its own right. Only that tree has single files worth
-	// slicing; on every other shape the parameter means nothing.
+	// slicing; on every other shape the parameter means nothing. Served only
+	// as a playlist of this generation declared it (declaredHLSSlice); any
+	// other br is a miss, and never a cached one — the switch can come back.
 	var slice *objectSlice
-	if raw := c.QueryParam(hlsByteSliceParam); peertube && raw != "" {
-		parsed, ok := parseHLSByteSlice(raw)
+	if peertube && c.QueryParams().Has(hlsByteSliceParam) {
+		declared, ok := s.declaredHLSSlice(c, sp, file)
 		if !ok {
-			return echo.NewHTTPError(http.StatusNotFound, "video not found")
+			return mediaObjectNotFound(c, "video not found")
 		}
-		slice = &parsed
+		slice = &declared
 	}
 	// No mirror class: the pin ledger mirrors an HLS ladder as one directory
 	// CID, not per-segment objects, so there is no per-segment gateway URL to
@@ -236,10 +238,13 @@ func (s *Server) serveHLSPlaylist(c *echo.Context, key string, sp sqlcgen.Stream
 	if err != nil {
 		return err
 	}
-	if virtualSegments {
+	if virtualSegments && s.hlsSlices != nil {
 		// Before the reference rewrite, so each slice URL then gains the same
-		// ?pt=/?v= as any other reference.
-		data = virtualizeByteRanges(data)
+		// ?pt=/?v= as any other reference. Signed for this video and this
+		// generation: the slice route serves nothing else.
+		data = virtualizeByteRanges(data, func(file string, slice objectSlice) string {
+			return s.hlsSlices.sign(sp.VideoID.String(), version, file, slice)
+		})
 	}
 	return c.Blob(http.StatusOK, contentTypeM3U8, rewritePlaylistReferences(data, "", token, version, false))
 }
