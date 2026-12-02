@@ -1902,6 +1902,25 @@ func TestLoadEmptyTypedEnvMeansUnset(t *testing.T) {
 	}
 }
 
+// TestLoadHLSVirtualSegments: off unless asked for, so an upgrade changes no
+// playlist a player already has cached.
+func TestLoadHLSVirtualSegments(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if cfg.HLSVirtualSegments {
+		t.Error("HLS_VIRTUAL_SEGMENTS is on by default")
+	}
+	t.Setenv("HLS_VIRTUAL_SEGMENTS", "true")
+	if cfg, err = Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.HLSVirtualSegments {
+		t.Error("HLS_VIRTUAL_SEGMENTS=true was not read")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // CDN delivery (phase-4 delivery item 2)
 // ---------------------------------------------------------------------------

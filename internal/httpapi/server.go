@@ -860,10 +860,10 @@ func WithDeliveryCDNMaxObjectBytes(n int64) Option {
 
 // WithHLSVirtualSegments makes an imported rendition's playlist address each
 // segment as a URL of its own (?br=) instead of a byte range of one file
-// (HLS_VIRTUAL_SEGMENTS). Off by default: a slice is served by this api and is
-// not yet held by any shared cache, so turning this on today moves an imported
-// library's segment traffic OFF the edge and onto the origin. It becomes the
-// better choice once slices are edge-cacheable.
+// (HLS_VIRTUAL_SEGMENTS). A rendition file is routinely larger than an edge
+// will store, so as byte ranges every segment crosses this instance; a slice
+// is small enough for the edge to hold, for a short revalidated window. Off
+// by default so an upgrade changes no playlist on its own.
 func WithHLSVirtualSegments(on bool) Option {
 	return func(s *Server) { s.hlsVirtualSegments = on }
 }

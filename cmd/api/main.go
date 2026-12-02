@@ -1610,6 +1610,8 @@ func run() error {
 		logger.Info("direct object delivery disabled while a storage migration target is configured")
 	}
 
+	opts = append(opts, httpapi.WithHLSVirtualSegments(cfg.HLSVirtualSegments))
+
 	// CDN DELIVERY (phase-4 delivery item 2). This is the ONE place a CDN is
 	// constructed, and internal/cdn is imported nowhere else: internal/delivery
 	// and internal/httpapi take it as two opaque funcs, so no CDN vendor — and
