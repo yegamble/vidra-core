@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1273,6 +1274,9 @@ func run() error {
 		transcodesvc *transcode.Service
 		videosvc     *video.Service
 		cdnPurgeSvc  *cdnpurge.Service
+		// apiServer is set once the HTTP server exists, and never in a
+		// worker-only role; the edge-departure hook reads it.
+		apiServer atomic.Pointer[httpapi.Server]
 		// fedsvc is declared here rather than at its assignment below because
 		// the transcode COMPLETION hook needs it: the federation Update that
 		// carries the now-playable HLS url fires from there. Same
@@ -1552,6 +1556,29 @@ func run() error {
 	vopts = append(vopts, video.WithMediaReplacedHook(
 		func(ctx context.Context, videoID uuid.UUID, kind, replacedVersion string) {
 			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
+		}))
+	// A file sent to an already-published video takes it out of `published` and
+	// rewrites the original, the poster and the storyboard in place, so the
+	// whole URL set an edge could hold is invalidated at that transition.
+	//
+	// The full snapshot is httpapi's (it reads the ladder and lists its tree),
+	// and a worker-only process constructs no Server — yet that is exactly the
+	// process that finalizes a chunked upload in a split deployment. There the
+	// hook falls back to the two assets that are overwritten at a URL which
+	// does not change with their bytes, through the role-independent purge
+	// service; the remaining URLs are NOT invalidated from a worker-only
+	// process. Atomic because workers are already running when the Server is
+	// built.
+	vopts = append(vopts, video.WithEdgeDepartureHook(
+		func(ctx context.Context, videoID uuid.UUID) func() {
+			if srv := apiServer.Load(); srv != nil {
+				return srv.VideoEdgeDeparture(ctx, videoID)
+			}
+			posterVersion := videosvc.ThumbnailVersion(ctx, videoID)
+			return func() {
+				cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, "thumbnail", posterVersion)
+				cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, "storyboard", "")
+			}
 		}))
 	// Anonymous callers share public lists, search totals and the home rail
 	// for 15 s; a publish, edit, delete or moderator block ends that at once.
@@ -3350,6 +3377,7 @@ func run() error {
 	}
 
 	srv := httpapi.New(cfg, db, rdb, opts...)
+	apiServer.Store(srv)
 
 	// Run the server in the background so we can wait for a shutdown signal.
 	serverErr := make(chan error, 1)

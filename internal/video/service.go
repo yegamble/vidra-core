@@ -349,6 +349,9 @@ type Service struct {
 	onDelete             []func(context.Context, uuid.UUID, uuid.UUID, bool)
 	onMediaReplaced      []func(context.Context, uuid.UUID, string, string)
 	onCaptionChange      []func(ctx context.Context, videoID uuid.UUID, storageKey string, deleted bool)
+	// onEdgeDeparture snapshots what a shared cache could be holding for a
+	// video that is about to leave public+published (WithEdgeDepartureHook).
+	onEdgeDeparture func(ctx context.Context, videoID uuid.UUID) (purge func())
 	// anon shares anonymous callers' answers briefly (WithAnonymousCache);
 	// nil = every call reads the database.
 	anon *anonCache
@@ -576,6 +579,39 @@ func WithDeleteHook(fn func(context.Context, uuid.UUID, uuid.UUID, bool)) Option
 // poster replacement spends nothing.
 func WithMediaReplacedHook(fn func(context.Context, uuid.UUID, string, string)) Option {
 	return func(s *Service) { s.onMediaReplaced = append(s.onMediaReplaced, fn) }
+}
+
+// WithEdgeDepartureHook registers the two-phase invalidation for a video this
+// SERVICE takes out of public+published while rewriting, in place, bytes a
+// shared cache may hold. fn is called BEFORE the change, while the rows still
+// name what was reachable, and returns the purge to run AFTER it.
+//
+// The one such transition today is a file sent to an already-published video
+// (AttachOriginal): it has no state gate, moves the video to `processing`, and
+// the publish pipeline then overwrites the original at its deterministic key
+// and regenerates the poster and the storyboard. WithMediaReplacedHook cannot
+// cover it — by the time those assets are rewritten the video is `processing`,
+// which is outside that hook's fence — and the transitions the HTTP layer
+// drives (privacy flip, block, delete) never pass through here.
+//
+// It is on the service for the reason the media-replaced hook is: the callers
+// are a request handler AND the upload-finalize worker, and a purge hung on the
+// handler would miss every upload large enough to be sent in chunks.
+func WithEdgeDepartureHook(fn func(ctx context.Context, videoID uuid.UUID) (purge func())) Option {
+	return func(s *Service) { s.onEdgeDeparture = fn }
+}
+
+// edgeDeparture takes the pre-change snapshot for v and returns the purge that
+// follows the change; a no-op for a video no edge could be holding, so a first
+// upload to a draft spends nothing.
+func (s *Service) edgeDeparture(ctx context.Context, v sqlcgen.GetVideoByIDRow) func() {
+	if s.onEdgeDeparture == nil || !edgeServableVideo(v.Privacy, v.State) {
+		return func() {}
+	}
+	if purge := s.onEdgeDeparture(ctx, v.ID); purge != nil {
+		return purge
+	}
+	return func() {}
 }
 
 // WithCaptionChangeHook registers a callback invoked (best-effort, synchronously)
@@ -946,12 +982,19 @@ func (s *Service) AttachOriginal(ctx context.Context, ownerID, videoID uuid.UUID
 	case !errors.Is(cerr, pgx.ErrNoRows):
 		return sqlcgen.Video{}, sqlcgen.VideoFile{}, cerr
 	}
+	// A file sent to a video that is ALREADY public and published: nothing here
+	// refuses it, and from this point it rewrites bytes a shared cache holds.
+	// Snapshot now, while the rows still name them (the delete below erases the
+	// original's); purge on EVERY way out past that delete, because a failure
+	// further down has still removed the row or overwritten the object.
+	purgeEdge := s.edgeDeparture(ctx, v)
 	if err := s.repo.DeleteVideoFilesByVideoAndKind(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindParams{
 		VideoID: videoID,
 		Kind:    "original",
 	}); err != nil {
 		return sqlcgen.Video{}, sqlcgen.VideoFile{}, err
 	}
+	defer purgeEdge()
 	size, sum, err := storage.PutSizedHashed(ctx, s.blobs, key, in.Reader, storage.SizeUnknown)
 	if err != nil {
 		return sqlcgen.Video{}, sqlcgen.VideoFile{}, err
