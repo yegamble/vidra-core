@@ -1,0 +1,175 @@
+package peertubeimport
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/vidra/vidra-core/internal/mediaroute"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
+)
+
+type failingVideoFacts struct{ err error }
+
+func (f failingVideoFacts) GetVideoFileByKind(context.Context, sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
+	return sqlcgen.VideoFile{}, f.err
+}
+
+func (f failingVideoFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
+	return sqlcgen.ListVideoDownloadFactsRow{}, f.err
+}
+
+func edgePurgeTestImporter(calls *[][]string) (*Importer, *bytes.Buffer) {
+	var logs bytes.Buffer
+	return &Importer{
+		logger: slog.New(slog.NewTextHandler(&logs, nil)),
+		purgeEdge: func(_ context.Context, paths []string, _ bool) {
+			*calls = append(*calls, slices.Clone(paths))
+		},
+	}, &logs
+}
+
+// A takedown must not wait on the read that names its cached copies: the flip
+// goes ahead, the URLs that need no row are still purged, and the failure is
+// said out loud — once per video, naming everything that could not be named.
+func TestWithdrawnVideoPathsStillNamesWhatNeedsNoRowWhenTheReadFails(t *testing.T) {
+	var calls [][]string
+	im, logs := edgePurgeTestImporter(&calls)
+	id := uuid.New()
+
+	w := im.withdrawnVideoPaths(context.Background(),
+		failingVideoFacts{err: errors.New("connection reset")}, id, true, false)
+
+	for _, want := range []string{
+		mediaroute.VideoThumbnail(id, ""),
+		mediaroute.Video(id, "/original"),
+		mediaroute.Video(id, "/download/original"),
+		mediaroute.Video(id, "/storyboard.jpg"),
+	} {
+		if !slices.Contains(w.paths, want) {
+			t.Errorf("a failed read left %s unnamed; it needs no row", want)
+		}
+	}
+	if w.complete {
+		t.Error("complete = true for a set built without its rows")
+	}
+
+	r := NewReport(false, PolicySkip, true)
+	im.purgeWithdrawn(context.Background(), r, id, w)
+	out := logs.String()
+	if strings.Count(out, "level=WARN") != 1 || !strings.Contains(out, id.String()) {
+		t.Errorf("want exactly one warning for the video, naming it: %q", out)
+	}
+	for _, want := range []string{"connection reset", "poster", "download"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the warning does not mention %q: %q", want, out)
+		}
+	}
+	if len(calls) != 1 || len(r.Deferred) != 1 {
+		t.Errorf("hook calls = %d, report lines = %q; want one of each", len(calls), r.Deferred)
+	}
+}
+
+func TestWithdrawnVideoPathsIsEmptyUnlessAPublicVideoLeaves(t *testing.T) {
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	boom := failingVideoFacts{err: errors.New("must not be read")}
+	for _, c := range []struct{ was, now bool }{{false, false}, {false, true}, {true, true}} {
+		if w := im.withdrawnVideoPaths(context.Background(), boom, uuid.New(), c.was, c.now); len(w.paths) != 0 {
+			t.Errorf("was=%v now=%v named %v, want nothing", c.was, c.now, w.paths)
+		}
+	}
+	im.purgeEdge = nil
+	if w := im.withdrawnVideoPaths(context.Background(), boom, uuid.New(), true, false); len(w.paths) != 0 {
+		t.Errorf("no CDN named %v, want nothing", w.paths)
+	}
+}
+
+// A set that cannot name the stream segments is a takedown that is NOT finished
+// at the edge. The operator has to be able to see that in the log, per video,
+// and in the report, as one line with a count.
+func TestPurgeWithdrawnMakesAShortSetVisible(t *testing.T) {
+	var calls [][]string
+	im, logs := edgePurgeTestImporter(&calls)
+	r := NewReport(false, PolicySkip, true)
+	first, second := uuid.New(), uuid.New()
+
+	im.purgeWithdrawn(context.Background(), r, first, withdrawal{paths: []string{"/a"}})
+	im.purgeWithdrawn(context.Background(), r, second, withdrawal{paths: []string{"/b"}})
+	im.purgeWithdrawn(context.Background(), r, uuid.New(), withdrawal{paths: []string{"/c"}, complete: true})
+	im.purgeWithdrawn(context.Background(), r, uuid.New(), withdrawal{complete: true})
+
+	if len(calls) != 3 {
+		t.Fatalf("hook called %d times, want once per non-empty set", len(calls))
+	}
+	out := logs.String()
+	if strings.Count(out, "level=WARN") != 2 || !strings.Contains(out, first.String()) || !strings.Contains(out, second.String()) {
+		t.Errorf("want one warning per short set, each naming its video: %q", out)
+	}
+	var lines []string
+	for _, d := range r.Deferred {
+		if strings.Contains(d, "CDN edge") {
+			lines = append(lines, d)
+		}
+	}
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "2 ") {
+		t.Errorf("report lines about the edge = %q, want ONE line counting 2 videos", lines)
+	}
+	// The line has to leave the operator something to do, not only a count.
+	if !strings.Contains(lines[0], "purge") || !strings.Contains(lines[0], "#669") {
+		t.Errorf("the report line names no remedy: %q", lines[0])
+	}
+}
+
+// failingDB answers every query with one error, as a dropped connection does.
+type failingDB struct{ err error }
+
+type failingRow struct{ err error }
+
+func (r failingRow) Scan(...any) error { return r.err }
+
+func (d failingDB) Exec(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, d.err
+}
+func (d failingDB) Query(context.Context, string, ...interface{}) (pgx.Rows, error) {
+	return nil, d.err
+}
+func (d failingDB) QueryRow(context.Context, string, ...interface{}) pgx.Row {
+	return failingRow(d)
+}
+
+// An image is the opposite of a takedown: when the displaced poster's hash
+// cannot be read the replacement must NOT commit, because the delete that
+// follows would remove the only record of the ?v= URL to purge. The error
+// aborts the transaction, the image is counted failed with no ledger entry,
+// and the next run reads the hash again while its row still exists.
+func TestReplacedImagePathsFailsTheReplacementWhenTheDisplacedRowCannotBeRead(t *testing.T) {
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	boom := errors.New("connection reset")
+
+	paths, err := im.replacedImagePaths(context.Background(), sqlcgen.New(failingDB{err: boom}), uuid.New(), "thumbnail")
+	if !errors.Is(err, boom) || len(paths) != 0 {
+		t.Errorf("paths = %v, err = %v; want the read error returned so the transaction rolls back", paths, err)
+	}
+
+	// No row is a first import, not a failure: nothing was ever served.
+	paths, err = im.replacedImagePaths(context.Background(), sqlcgen.New(failingDB{err: pgx.ErrNoRows}), uuid.New(), "thumbnail")
+	if err != nil || len(paths) != 0 {
+		t.Errorf("first import: paths = %v, err = %v; want nothing and no error", paths, err)
+	}
+
+	// And with no CDN the read is not even attempted.
+	im.purgeEdge = nil
+	if _, err := im.replacedImagePaths(context.Background(), sqlcgen.New(failingDB{err: boom}), uuid.New(), "thumbnail"); err != nil {
+		t.Errorf("no CDN still read the displaced row: %v", err)
+	}
+}

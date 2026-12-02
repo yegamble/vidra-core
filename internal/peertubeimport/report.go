@@ -2,6 +2,8 @@ package peertubeimport
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -165,6 +167,9 @@ type Report struct {
 	// Conflicts holds safe, human-readable notes about collisions the policy
 	// resolved (renamed/skipped/merged). Never PII beyond the identifier involved.
 	Conflicts []string `json:"conflicts,omitempty"`
+	// edgeCopiesLeft counts videos noteEdgeCopiesLeft was called for; the
+	// operator reads it as a line in Deferred.
+	edgeCopiesLeft int
 }
 
 // NewReport builds an empty report with every entity kind initialised (so the
@@ -237,6 +242,27 @@ func (r *Report) addConflict(note string) {
 	if len(r.Conflicts) < maxConflicts {
 		r.Conflicts = append(r.Conflicts, note)
 	}
+}
+
+// edgeCopiesLeftNote follows the count in the one Deferred line about videos a
+// re-sync withdrew without being able to purge every copy. It says what may be
+// left and what to do about it, because a count alone is not actionable.
+const edgeCopiesLeftNote = " withdrawn video(s) still have copies at the CDN edge that this import could not name to purge: stream segments and variant playlists, and where a read failed also the versioned poster and derived downloads. They are served until the edge's cache lifetime ends; purge them at the CDN (the warnings logged with video_id say which videos), or re-run once " + edgeFollowUp + " lands"
+
+// noteEdgeCopiesLeft counts one more such video. One line whose count grows,
+// not a line per video: a source that takes a thousand videos private must not
+// bury the rest of the report. It is in Deferred because that is the list of
+// what the operator still has to reconcile by hand.
+func (r *Report) noteEdgeCopiesLeft() {
+	r.edgeCopiesLeft++
+	line := strconv.Itoa(r.edgeCopiesLeft) + edgeCopiesLeftNote
+	for i, d := range r.Deferred {
+		if strings.HasSuffix(d, edgeCopiesLeftNote) {
+			r.Deferred[i] = line
+			return
+		}
+	}
+	r.Deferred = append(r.Deferred, line)
 }
 
 func notePolicyFallback(r *Report, kind, note string) {

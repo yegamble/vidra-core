@@ -171,8 +171,11 @@ type Service struct {
 	purge  Purger
 	record Recorder
 	audit  Auditor
-	logger *slog.Logger
-	now    func() time.Time
+	// edgeAvailable, when set, says whether the edge has an invalidation path
+	// at all. Only PurgeHook consults it — see WithEdgeAvailable.
+	edgeAvailable func() bool
+	logger        *slog.Logger
+	now           func() time.Time
 
 	retryBase   time.Duration
 	retryMax    time.Duration
@@ -192,6 +195,16 @@ func WithLogger(l *slog.Logger) Option { return func(s *Service) { s.logger = l 
 
 // WithRecorder wires the in-process purge counters.
 func WithRecorder(r Recorder) Option { return func(s *Service) { s.record = r } }
+
+// WithEdgeAvailable tells the service whether the edge can be purged at all
+// (cdn.Provider.CanPurge). It gates PurgeHook ONLY: a batch writer that would
+// otherwise make one doomed queue row per replaced poster gets a nil hook
+// instead. The request-path entry points are deliberately left alone — they
+// already run against such an edge today, and changing what they queue is not
+// this option's business.
+func WithEdgeAvailable(available func() bool) Option {
+	return func(s *Service) { s.edgeAvailable = available }
+}
 
 // WithAuditor wires the durable audit trail.
 func WithAuditor(a Auditor) Option { return func(s *Service) { s.audit = a } }
@@ -645,9 +658,52 @@ func (s *Service) PurgeNow(ctx context.Context, paths []string, complete bool) i
 	if len(remaining) > 0 {
 		// attemptsSpent=1: this pass WAS the first attempt, so the ladder
 		// continues rather than restarting.
-		s.EnqueueRetry(ctx, remaining, complete, 1)
+		//
+		// On its OWN context. ctx bounds the edge calls, and the case that
+		// needs this insert most is the one where the edge used that bound up:
+		// an insert on the context that just expired fails, and since the
+		// caller's change is already committed nothing re-derives the purge.
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), enqueueTimeout)
+		defer cancel()
+		s.EnqueueRetry(qctx, remaining, complete, 1)
 	}
 	return purged
+}
+
+// enqueueTimeout bounds the one INSERT that persists what an immediate pass
+// could not purge. Seconds, not the pass's budget: it is a single local write.
+const enqueueTimeout = 15 * time.Second
+
+// hookTimeout bounds one hook call once it no longer follows the run's context.
+// A set is a handful of URLs — two for a poster, a few dozen for a withdrawn
+// video — so this is generous for a healthy edge and still ends. A variable
+// only so a test can shorten it.
+var hookTimeout = 2 * time.Minute
+
+// PurgeHook is PurgeNow in the shape a writer outside the request path takes as
+// an optional dependency (peertubeimport.Options.PurgeEdge). It is nil for a nil
+// service and for one whose edge has no purge endpoint (WithEdgeAvailable), so
+// "nothing can be purged" stays a nil hook and the writer skips the reads it
+// would only make to build a URL set nobody purges.
+//
+// Synchronous on purpose: the caller is a batch worker, not a request, and one
+// immediate pass per change is what keeps a re-sync of a whole catalogue from
+// becoming one queue row per poster behind a drain that takes a job every tick.
+//
+// DETACHED FROM THE RUN'S CANCELLATION, like PurgeDetached. The caller fires
+// this after its row change and its ledger entry are committed, so no later run
+// re-derives the purge: a pass abandoned because the run was cancelled, with the
+// retry insert abandoned on the same dead context, is a stale copy nothing will
+// ever name again.
+func (s *Service) PurgeHook() func(ctx context.Context, paths []string, complete bool) {
+	if s == nil || (s.edgeAvailable != nil && !s.edgeAvailable()) {
+		return nil
+	}
+	return func(ctx context.Context, paths []string, complete bool) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hookTimeout)
+		defer cancel()
+		s.PurgeNow(ctx, paths, complete)
+	}
 }
 
 // purgeAll issues one purge per path and reports what did NOT land.
