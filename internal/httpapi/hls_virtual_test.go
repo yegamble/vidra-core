@@ -30,6 +30,19 @@ func TestVirtualizeByteRangesNamesEachRangeInItsURL(t *testing.T) {
 	}
 }
 
+// Attribute order is free, so the range must come out cleanly wherever it sits.
+func TestVirtualizeByteRangesRemovesAMapRangeInAnyAttributeOrder(t *testing.T) {
+	for in, want := range map[string]string{
+		`#EXT-X-MAP:BYTERANGE="5@0",URI="v.mp4"`:       `#EXT-X-MAP:URI="v.mp4?br=0_5"`,
+		`#EXT-X-MAP:URI="v.mp4",BYTERANGE="5@0"`:       `#EXT-X-MAP:URI="v.mp4?br=0_5"`,
+		`#EXT-X-MAP:X-A=1,BYTERANGE="5@0",URI="v.mp4"`: `#EXT-X-MAP:X-A=1,URI="v.mp4?br=0_5"`,
+	} {
+		if got, ok := virtualizeMapTag(in); !ok || got != want {
+			t.Errorf("%s → %s (ok=%v), want %s", in, got, ok, want)
+		}
+	}
+}
+
 // All or nothing: a playlist this cannot convert whole is returned exactly as
 // stored, because the byte ranges it already carries still play.
 func TestVirtualizeByteRangesLeavesWhatItCannotConvertWhole(t *testing.T) {
@@ -46,6 +59,9 @@ func TestVirtualizeByteRangesLeavesWhatItCannotConvertWhole(t *testing.T) {
 		"range with no uri":       "#EXTM3U\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:4@0\n#EXT-X-ENDLIST\n",
 		"mixed: one segment whole": "#EXTM3U\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:4@0\nv.mp4\n" +
 			"#EXTINF:4.0,\nv.mp4\n",
+		"padded uri":          "#EXTM3U\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:4@0\nv.mp4 \n",
+		"low-latency part":    "#EXTM3U\n#EXT-X-PART:DURATION=1,URI=\"v.mp4\",BYTERANGE=\"4@0\"\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:4@0\nv.mp4\n",
+		"map with two ranges": "#EXTM3U\n#EXT-X-MAP:URI=\"v.mp4\",BYTERANGE=\"5@0\",BYTERANGE=\"5@0\"\n#EXTINF:4.0,\n#EXT-X-BYTERANGE:4@5\nv.mp4\n",
 		"map range malformed": "#EXTM3U\n#EXT-X-MAP:URI=\"v.mp4\",BYTERANGE=\"5\"\n" +
 			"#EXTINF:4.0,\n#EXT-X-BYTERANGE:4@5\nv.mp4\n",
 	} {
@@ -86,5 +102,9 @@ func TestImportedVariantPlaylistAddressesSegmentsAsSlicesWhenEnabled(t *testing.
 			t.Fatalf("no versioned slice URL for the first segment:\n%s", body)
 		}
 		assertBytes(t, getWith(srv, base+segment, "", ""), "fmp4")
+		// The option reaches nothing but that playlist.
+		if master := getWith(srv, "/api/v1/videos/"+id+"/hls/master.m3u8", "", "").Body.String(); strings.Contains(master, "?br=") {
+			t.Errorf("master playlist carries a slice URL:\n%s", master)
+		}
 	}
 }

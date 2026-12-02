@@ -10,7 +10,10 @@ const hlsByteRangeTag = "#EXT-X-BYTERANGE:"
 
 var (
 	hlsMapTagRE       = regexp.MustCompile(`^#EXT-X-MAP:`)
-	hlsMapByteRangeRE = regexp.MustCompile(`,?BYTERANGE="([^"]*)"`)
+	hlsMapByteRangeRE = regexp.MustCompile(`BYTERANGE="([^"]*)"`)
+	// The attribute with ONE of its commas, whichever side it has one on, so
+	// removing it leaves a well-formed attribute list in any attribute order.
+	hlsMapByteRangeAttrRE = regexp.MustCompile(`,BYTERANGE="[^"]*"|BYTERANGE="[^"]*",?`)
 )
 
 // virtualizeByteRanges turns a playlist that addresses segments as byte ranges
@@ -58,9 +61,17 @@ func virtualizeByteRanges(playlist []byte) []byte {
 			converted = converted || rewritten != text
 			out = append(out, rewritten+eol)
 			continue
+		case strings.HasPrefix(text, "#EXT-X-PART:") || strings.HasPrefix(text, "#EXT-X-PRELOAD-HINT:"):
+			// Low-latency parts carry byte ranges of their own that this does
+			// not convert; an imported VOD playlist never has them.
+			return playlist
 		case text == "" || strings.HasPrefix(text, "#"):
 			out = append(out, line)
 			continue
+		}
+		if text != strings.TrimSpace(text) {
+			// Padding would end up inside the emitted URL.
+			return playlist
 		}
 		if pending == "" {
 			whole = true
@@ -93,10 +104,14 @@ func virtualizeByteRanges(playlist []byte) []byte {
 // BYTERANGE is a file of its own and is left alone. Unlike a segment's, a
 // map's range has nothing to continue from, so its offset is required.
 func virtualizeMapTag(line string) (string, bool) {
-	m := hlsMapByteRangeRE.FindStringSubmatch(line)
-	if m == nil {
+	all := hlsMapByteRangeRE.FindAllStringSubmatch(line, -1)
+	if len(all) == 0 {
 		return line, true
 	}
+	if len(all) > 1 {
+		return line, false
+	}
+	m := all[0]
 	length, offset, hasOffset := strings.Cut(m[1], "@")
 	uri := hlsPlaylistURIAttrRE.FindStringSubmatch(line)
 	if !hasOffset || uri == nil || !sliceableURI(uri[1]) {
@@ -105,7 +120,7 @@ func virtualizeMapTag(line string) (string, bool) {
 	if _, ok := parseHLSByteSlice(offset + "_" + length); !ok {
 		return line, false
 	}
-	line = hlsMapByteRangeRE.ReplaceAllString(line, "")
+	line = hlsMapByteRangeAttrRE.ReplaceAllString(line, "")
 	return strings.Replace(line, uri[0], `URI="`+uri[1]+"?"+hlsByteSliceParam+"="+offset+"_"+length+`"`, 1), true
 }
 
