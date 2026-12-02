@@ -600,10 +600,10 @@ func (s *Service) rescheduleWalk(ctx context.Context, row sqlcgen.ClaimDueCDNPur
 // the old image. Everything else in a video's media set is either
 // generation-addressed (the ladder, since migration 0136) or removed outright.
 //
-// kind is a video_files kind. Anything other than "storyboard" is the poster,
-// because those are the only two kinds video.Service's replacement hook fires
-// for and a silent no-op on an unexpected third would be a purge that did not
-// happen.
+// kind is a video_files kind: "storyboard", "original" (a source replacement,
+// whose two routes are unversioned although its storage key is not), and
+// anything else is the poster — a silent no-op on an unexpected kind would be
+// a purge that did not happen.
 //
 // replacedVersion is the version token of the poster that was DISPLACED, read
 // by the caller before its write. The bare URL is always named; the displaced
@@ -619,8 +619,14 @@ func (s *Service) PurgeReplacedAsset(ctx context.Context, videoID uuid.UUID, kin
 // which internal/cdn counts as success — a takedown that reads as working in the
 // log while the stale copy stays exactly where it is.
 func ReplacedAssetPaths(videoID uuid.UUID, kind, replacedVersion string) []string {
-	if kind == "storyboard" {
+	switch kind {
+	case "storyboard":
 		return []string{mediaroute.Video(videoID, "/storyboard.jpg")}
+	case "original":
+		// A source replacement. The new file sits at a new versioned key, but
+		// both routes that serve it are unversioned, so the superseded source
+		// is what the edge answers with until its entry expires.
+		return mediaroute.VideoFileKindPaths(videoID, "original", "")
 	}
 	return mediaroute.VideoThumbnailPurgePaths(videoID, replacedVersion)
 }

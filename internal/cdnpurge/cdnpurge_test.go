@@ -683,6 +683,9 @@ func TestPurgeReplacedAssetNamesTheServedURL(t *testing.T) {
 		{"thumbnail", "0123456789abcdef", []string{base + "/thumbnail", base + "/thumbnail?v=0123456789abcdef"}},
 		// The sprite has no versioned URL; a version handed in for it is ignored.
 		{"storyboard", "0123456789abcdef", []string{base + "/storyboard.jpg"}},
+		// A replaced source: both routes that serve the original, neither of
+		// which changes when the storage key underneath does.
+		{"original", "", []string{base + "/original", base + "/download/original"}},
 	} {
 		if got := ReplacedAssetPaths(id, tc.kind, tc.replaced); !slices.Equal(got, tc.want) {
 			t.Fatalf("ReplacedAssetPaths(%s, %q) = %v, want %v", tc.kind, tc.replaced, got, tc.want)
