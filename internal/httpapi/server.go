@@ -294,7 +294,10 @@ type Server struct {
 	// limit. See WithDeliveryCDNMaxObjectBytes.
 	mediaCDNMaxObject int64
 	edgeSizes         edgeSizeCache
-	mediaCDNPurge     delivery.CDNPurge
+	// hlsVirtualSegments rewrites an imported variant playlist's byte ranges
+	// into slice URLs. See WithHLSVirtualSegments.
+	hlsVirtualSegments bool
+	mediaCDNPurge      delivery.CDNPurge
 	// cdnPurgeAvailable reports whether that CDN has an invalidation path
 	// (WithCDNPurgeAvailable); nil = no.
 	cdnPurgeAvailable func() bool
@@ -853,6 +856,16 @@ func WithDeliveryCDN(edge delivery.CDNLookup, purge delivery.CDNPurge) Option {
 // n <= 0 is no limit.
 func WithDeliveryCDNMaxObjectBytes(n int64) Option {
 	return func(s *Server) { s.mediaCDNMaxObject = n }
+}
+
+// WithHLSVirtualSegments makes an imported rendition's playlist address each
+// segment as a URL of its own (?br=) instead of a byte range of one file
+// (HLS_VIRTUAL_SEGMENTS). Off by default: a slice is served by this api and is
+// not yet held by any shared cache, so turning this on today moves an imported
+// library's segment traffic OFF the edge and onto the origin. It becomes the
+// better choice once slices are edge-cacheable.
+func WithHLSVirtualSegments(on bool) Option {
+	return func(s *Server) { s.hlsVirtualSegments = on }
 }
 
 // WithCDNPurgeAvailable tells the server whether the wired CDN can invalidate
