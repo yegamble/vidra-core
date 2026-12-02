@@ -81,88 +81,167 @@ func webpAnimated(b []byte) bool {
 	return len(b) >= 30 && string(b[12:16]) == "VP8X" && b[20]&0x02 != 0
 }
 
-// jpegBaseline is true only when a strict marker walk positively finds a
-// sequential (SOF0/SOF1) frame header before any scan. Anything odd (fill bytes,
-// a progressive or lossless SOF, a truncated segment) is false, and false selects
-// the larger progressive memory figure: the walk can only lower a weight by
-// proving the cheap case, never by failing to see the expensive one.
-func jpegBaseline(b []byte) bool {
-	for p := 2; p+4 <= len(b) && b[p] == 0xFF; {
-		m := b[p+1]
-		if m == 0xC0 || m == 0xC1 {
-			return true
-		}
-		if m == 0xFF || m == 0x00 || m == 0x01 || (m >= 0xC2 && m <= 0xCF && m != 0xC4) || (m >= 0xD0 && m <= 0xDA) {
-			return false
-		}
-		n := int(binary.BigEndian.Uint16(b[p+2:]))
-		if n < 2 || p+2+n > len(b) {
-			return false
-		}
-		p += 2 + n
-	}
-	return false
+// maxScans caps the SOS segments in a progressive JPEG. Decode time scales with
+// the number of scans, not pixels, and the decoder cannot be interrupted.
+// Encoders seen while writing this emit 10 (libjpeg's colour script, jpegtran,
+// ImageMagick), 6 (gray) and 18 (4-component CMYK); 32 leaves headroom over
+// those. A scan-optimising encoder with a longer custom script would be refused;
+// no such output was available here to check, so the cap is a judgement, not a
+// measurement of real files. Sequential (SOF0/SOF1) frames are held to a much
+// tighter rule: each component in exactly one scan.
+const maxScans = 32
+
+// jpegInfo is what one strict walk of a JPEG learns.
+type jpegInfo struct {
+	ok       bool // the whole stream parsed, ended in EOI, and passed the scan rules
+	scans    int  // SOS segments seen (the walk stops just past maxScans)
+	ncomp    int  // frame components
+	baseline bool // the frame header is SOF0/SOF1 (sequential)
+	jfif     bool // the decoder's final JFIF flag: the LAST APP0 with a >= 5 byte payload is "JFIF\0"
+	rgb      bool // the decoder's final isRGB() judgement for a 3-component frame (see below)
 }
 
-// maxScans caps the SOS segments in a JPEG. Decode time scales with the number
-// of scans, not pixels, and the decoder cannot be interrupted, so a file of a few
-// hundred KB with thousands of scans pins a CPU for minutes. Real progressive
-// encoders emit about 10 (libjpeg's default colour script is 10 scans; the
-// jpegtran and cjpeg -progressive outputs checked while writing this had 10), and
-// 64 leaves room for custom scripts.
-const maxScans = 64
-
-// jpegScans walks the whole marker stream once, in time linear in len(b), and
-// returns the number of SOS segments (stopping with a count over maxScans as soon
-// as the cap is passed). Entropy-coded data is skipped to the next real marker
-// (FF00 stuffing and RSTn are data). It fails closed: anything it cannot parse
-// reports ok=false, because an unparseable stream cannot be costed.
-func jpegScans(b []byte) (n int, ok bool) {
+// inspectJPEG walks the whole marker stream once, in time linear in len(b).
+// Entropy-coded data is skipped to the next real marker (FF00 stuffing and RSTn
+// are data). It fails closed: anything it cannot parse, a second frame header, a
+// scan naming an unknown component, or a sequential frame scanning a component
+// other than exactly once, reports ok=false, because such a stream cannot be
+// costed (or, for repeated sequential scans, only multiplies decode time).
+func inspectJPEG(b []byte) (info jpegInfo) {
 	if len(b) < 4 || b[0] != 0xFF || b[1] != 0xD8 {
-		return 0, false
+		return info
 	}
+	var ids, used [4]int
+	sof, adobe, adobeTransform := false, false, 0
 	for p := 2; ; {
 		for p+1 < len(b) && b[p] == 0xFF && b[p+1] == 0xFF { // fill bytes
 			p++
 		}
 		if p+2 > len(b) || b[p] != 0xFF {
-			return 0, false
+			return jpegInfo{}
 		}
 		m := b[p+1]
 		p += 2
 		switch {
 		case m == 0xD9:
-			return n, true
+			if !sof {
+				return jpegInfo{}
+			}
+			if info.baseline {
+				for i := 0; i < info.ncomp; i++ {
+					if used[i] != 1 {
+						return jpegInfo{}
+					}
+				}
+			}
+			// image/jpeg's isRGB(), on the FINAL marker state: not JFIF, and either
+			// an Adobe transform of 0 or the component ids spelling R, G, B.
+			adobeRGB := adobe && adobeTransform == 0
+			idsRGB := ids[0] == 'R' && ids[1] == 'G' && ids[2] == 'B'
+			info.rgb = info.ncomp == 3 && !info.jfif && (adobeRGB || idsRGB)
+			info.ok = true
+			return info
 		case m == 0x00:
-			return 0, false
+			return jpegInfo{}
 		case m == 0x01 || (m >= 0xD0 && m <= 0xD8): // standalone markers
 			continue
 		}
 		if p+2 > len(b) {
-			return 0, false
+			return jpegInfo{}
 		}
 		l := int(binary.BigEndian.Uint16(b[p:]))
 		if l < 2 || p+l > len(b) {
-			return 0, false
+			return jpegInfo{}
 		}
+		seg := b[p+2 : p+l]
 		p += l
-		if m != 0xDA {
-			continue
-		}
-		if n++; n > maxScans {
-			return n, true
-		}
-		for { // entropy-coded data
-			i := bytes.IndexByte(b[p:], 0xFF)
-			if i < 0 || p+i+1 >= len(b) {
-				return 0, false
+		switch {
+		case m == 0xEE: // the decoder keeps the LAST "Adobe" APP14 of 12+ bytes
+			if len(seg) >= 12 && string(seg[:5]) == "Adobe" {
+				adobe, adobeTransform = true, int(seg[11])
 			}
-			p += i
-			if nb := b[p+1]; nb == 0x00 || (nb >= 0xD0 && nb <= 0xD7) {
-				p += 2
-				continue
+		case m == 0xE0:
+			if len(seg) >= 5 {
+				info.jfif = string(seg[:5]) == "JFIF\x00"
 			}
-			break
+		case m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC: // frame header
+			if sof || len(seg) < 6 {
+				return jpegInfo{}
+			}
+			nc := int(seg[5])
+			if nc < 1 || nc > 4 || len(seg) != 6+3*nc {
+				return jpegInfo{}
+			}
+			sof, info.ncomp, info.baseline = true, nc, m == 0xC0 || m == 0xC1
+			for i := 0; i < nc; i++ {
+				ids[i] = int(seg[6+3*i])
+			}
+		case m == 0xDA:
+			if !sof || len(seg) < 1 {
+				return jpegInfo{}
+			}
+			ns := int(seg[0])
+			if ns < 1 || ns > info.ncomp || len(seg) != 1+2*ns+3 {
+				return jpegInfo{}
+			}
+			for k := 0; k < ns; k++ {
+				i := 0
+				for i < info.ncomp && ids[i] != int(seg[1+2*k]) {
+					i++
+				}
+				if i == info.ncomp {
+					return jpegInfo{}
+				}
+				if used[i]++; info.baseline && used[i] > 1 {
+					return jpegInfo{}
+				}
+			}
+			if info.scans++; info.scans > maxScans {
+				info.ok = true
+				return info
+			}
+			for { // entropy-coded data
+				i := bytes.IndexByte(b[p:], 0xFF)
+				if i < 0 || p+i+1 >= len(b) {
+					return jpegInfo{}
+				}
+				p += i
+				if nb := b[p+1]; nb == 0x00 || (nb >= 0xD0 && nb <= 0xD7) {
+					p += 2
+					continue
+				}
+				break
+			}
 		}
 	}
+}
+
+// webpNeedsGroupTerm reports whether the decoder may build Huffman groups from
+// the file: a VP8L (lossless) chunk, or VP8L-compressed alpha, which exists only
+// behind the VP8X alpha flag (the decoder ignores ALPH otherwise). A chunk walk
+// that cannot be completed answers true: the term can only raise a weight.
+func webpNeedsGroupTerm(b []byte) bool {
+	if len(b) < 16 {
+		return true
+	}
+	if string(b[12:16]) == "VP8L" {
+		return true
+	}
+	if string(b[12:16]) != "VP8X" {
+		return false
+	}
+	if len(b) >= 21 && b[20]&0x10 != 0 {
+		return true
+	}
+	for p := 12; p < len(b); {
+		if p+8 > len(b) {
+			return true
+		}
+		n := int64(binary.LittleEndian.Uint32(b[p+4:]))
+		if string(b[p:p+4]) == "VP8L" {
+			return true
+		}
+		p = int(min(int64(p)+8+n+n&1, int64(len(b))))
+	}
+	return false
 }

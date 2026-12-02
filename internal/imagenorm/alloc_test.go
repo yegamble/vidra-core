@@ -50,6 +50,15 @@ func TestAllocWithinWeight(t *testing.T) {
 		srcs[fmt.Sprintf("gen-jpeg-%dx%d", d[0], d[1])] = encJPEG(t, quadrant(d[0], d[1], 255))
 		srcs[fmt.Sprintf("gen-png-%dx%d", d[0], d[1])] = encPNG(t, quadrant(d[0], d[1], 255))
 	}
+	// Shapes whose real cost once hid from the weight: coding metadata, a late
+	// colour-transform marker, and small images with transparency.
+	srcs["gen-webp-groups"] = manyGroupsWebP(208, 200, 2600)
+	srcs["gen-webp-groups-small"] = manyGroupsWebP(16, 8, 8)
+	srcs["gen-late-adobe-base"] = lateAdobe(srcs["base_444.jpg"])
+	srcs["gen-late-adobe-prog"] = lateAdobe(srcs["prog_444.jpg"])
+	for _, d := range [][2]int{{1, 1}, {16, 8}, {1, 8192}, {8192, 1}} {
+		srcs[fmt.Sprintf("gen-png-alpha-%dx%d", d[0], d[1])] = encPNG(t, quadrant(d[0], d[1], 100))
+	}
 	// Ordinary maximum inputs: 25 MP must fit the default budget as every class.
 	var pb bytes.Buffer
 	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pb, quadrant(5000, 5000, 255)); err != nil {
@@ -97,9 +106,11 @@ func TestAllocWithinWeight(t *testing.T) {
 // weight bounds allocation per call, but freed memory is only reclaimed at the
 // next GC cycle, so with GC percent set to 25 the heap can hold the live set plus
 // about a quarter again before collection, plus the runtime's own base heap and
-// the parked inputs. liveMultiple = 2 leaves room for that and nothing more.
+// the parked inputs. The bound is 1.5x the budget: measured good weights peak
+// near 0.65x, and the same inputs with the earlier, too-low weights peaked at
+// 2.1x, so the bound separates a good weight from a bad one.
 func TestConcurrentThinInputs(t *testing.T) {
-	const budgetBytes, liveMultiple = 24 << 20, 2
+	const budgetBytes = 384 << 20
 	var inputs [][]byte
 	for _, n := range []string{"thin_prog_410_8192x17.jpg", "thin_prog_444_8192x1.jpg", "thin_base_410_1x8192.jpg",
 		"thin_base_444_8192x17.jpg", "thin_lossless_8192x17.webp", "thin_prog_444_16x8.jpg"} {
@@ -109,10 +120,19 @@ func TestConcurrentThinInputs(t *testing.T) {
 		}
 		inputs = append(inputs, b)
 	}
-	inputs = append(inputs, encPNG(t, quadrant(8192, 17, 255)), encPNG(t, quadrant(1, 8192, 255)))
+	inputs = append(inputs, encPNG(t, quadrant(8192, 17, 255)), encPNG(t, quadrant(1, 8192, 255)),
+		encPNG(t, quadrant(1, 1, 100)), encPNG(t, quadrant(16, 8, 100)), encPNG(t, quadrant(8192, 1, 100)),
+		manyGroupsWebP(208, 200, 2600), manyGroupsWebP(16, 8, 8))
+	for _, n := range []string{"base_444.jpg", "prog_444.jpg"} {
+		b, err := os.ReadFile("testdata/" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inputs = append(inputs, lateAdobe(b))
+	}
 	tinySem(t, budgetBytes)
 	for _, in := range inputs {
-		if w := weightOf(t, Avatar, in); w > budgetBytes/4 {
+		if w := weightOf(t, Avatar, in); w > budgetBytes/2 {
 			t.Fatalf("test budget too small for the inputs: weight %d", w)
 		}
 	}
@@ -138,7 +158,7 @@ func TestConcurrentThinInputs(t *testing.T) {
 		}
 	}()
 	var wg sync.WaitGroup
-	for g := 0; g < 400; g++ {
+	for g := 0; g < 120; g++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -151,8 +171,8 @@ func TestConcurrentThinInputs(t *testing.T) {
 	close(stop)
 	hi := <-peak
 	over := int64(hi) - int64(base.HeapAlloc)
-	t.Logf("peak heap above baseline: %d MiB for a %d MiB budget (limit %dx)", over>>20, budgetBytes>>20, liveMultiple)
-	if over > liveMultiple*budgetBytes {
-		t.Errorf("live heap %d MiB exceeds %dx the %d MiB budget", over>>20, liveMultiple, budgetBytes>>20)
+	t.Logf("peak heap above baseline: %d MiB for a %d MiB budget (limit 1.5x)", over>>20, budgetBytes>>20)
+	if over*2 > 3*budgetBytes {
+		t.Errorf("live heap %d MiB exceeds 1.5x the %d MiB budget", over>>20, budgetBytes>>20)
 	}
 }

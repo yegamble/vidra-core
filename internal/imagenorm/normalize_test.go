@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"os"
 	"strings"
 	"testing"
@@ -514,8 +515,8 @@ func TestJPEGScanCapRefusedFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, ok := jpegScans(prog); !ok || n < 2 || n > maxScans {
-		t.Fatalf("a normal progressive file must be under the cap: n=%d ok=%v", n, ok)
+	if i := inspectJPEG(prog); !i.ok || i.scans < 2 || i.scans > maxScans {
+		t.Fatalf("a normal progressive file must be under the cap: %+v", i)
 	}
 	r := mustNormalize(t, Avatar, prog)
 	decodeDims(t, r)
@@ -540,7 +541,7 @@ func TestJPEGWalkFailsClosed(t *testing.T) {
 		"no EOI":          prog[:len(prog)-2],
 		"segment overrun": append(append([]byte{}, prog[:2]...), 0xFF, 0xE1, 0xFF, 0xFF, 1, 2),
 	} {
-		if _, ok := jpegScans(b); ok {
+		if inspectJPEG(b).ok {
 			t.Errorf("%s: walk accepted an unparseable stream", name)
 		}
 	}
@@ -566,6 +567,66 @@ func TestErrorStringsAreBare(t *testing.T) {
 	for name, err := range map[string]error{"over budget": over, "dimensions": huge, "truncated": bad} {
 		if err == nil || strings.ContainsAny(err.Error(), "0123456789") || strings.Contains(err.Error(), "EOF") {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestJPEGInspect(t *testing.T) {
+	base, _ := os.ReadFile("testdata/base_444.jpg")
+	prog, _ := os.ReadFile("testdata/prog_444.jpg")
+	rgb, _ := os.ReadFile("testdata/rgb2000.jpg")
+	if i := inspectJPEG(base); !i.ok || !i.baseline || i.ncomp != 3 || i.scans != 1 || !i.jfif {
+		t.Errorf("baseline: %+v", i)
+	}
+	if i := inspectJPEG(prog); !i.ok || i.baseline || i.ncomp != 3 || i.scans < 2 {
+		t.Errorf("progressive: %+v", i)
+	}
+	if i := inspectJPEG(rgb); !i.ok || i.jfif {
+		t.Errorf("RGB-encoded: %+v", i)
+	}
+	// The decoder's JFIF flag follows the LAST APP0, so a later marker undoes it.
+	if i := inspectJPEG(lateAdobe(base)); !i.ok || i.jfif {
+		t.Errorf("late Adobe, no APP0: %+v", i)
+	}
+	late := append(append([]byte{}, base[:len(base)-2]...), jpegSegment(0xE0, []byte("XXXXXXXX"))...)
+	if i := inspectJPEG(append(late, 0xFF, 0xD9)); !i.ok || i.jfif {
+		t.Errorf("later non-JFIF APP0 must clear the JFIF proof: %+v", i)
+	}
+}
+
+// A sequential frame must scan each component exactly once; repeated scans
+// multiply decode time without adding pixels.
+func TestSequentialRepeatedScansRefused(t *testing.T) {
+	base, _ := os.ReadFile("testdata/base_444.jpg")
+	start := time.Now()
+	if _, err := Normalize(bg, Avatar, repeatScan(base)); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Errorf("took %v to refuse", d)
+	}
+}
+
+// The walk's RGB judgement must equal what the decoder actually does with the
+// whole stream, including markers that arrive after the first scan.
+func TestJPEGRGBJudgementMatchesDecoder(t *testing.T) {
+	var files [][]byte
+	for _, n := range []string{"base_444.jpg", "prog_444.jpg", "prog_420.jpg", "rgb2000.jpg", "rgb2000p.jpg"} {
+		b, err := os.ReadFile("testdata/" + n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, b, lateAdobe(b))
+	}
+	files = append(files, encJPEG(t, quadrant(64, 32, 255)))
+	for i, b := range files {
+		img, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+		_, isRGBA := img.(*image.RGBA)
+		if info := inspectJPEG(b); !info.ok || info.rgb != isRGBA {
+			t.Errorf("file %d: walk says rgb=%v, decoder produced %T", i, info.rgb, img)
 		}
 	}
 }

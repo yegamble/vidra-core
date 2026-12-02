@@ -27,19 +27,25 @@ var (
 func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 	switch f {
 	case fmtJPEG:
+		info := inspectJPEG(b)
 		cmyk := cfg.ColorModel == color.CMYKModel
 		switch {
-		case cmyk && jpegBaseline(b):
+		case cmyk && info.ok && info.baseline:
 			return 12
 		case cmyk:
 			return 24 // progressive coefficient planes, 4 components
 		}
 		bpp := int64(16) // progressive 4:4:4: three int32 coefficient planes plus the image
-		if jpegBaseline(b) {
+		if info.ok && info.baseline {
 			bpp = 6
 		}
-		if cfg.ColorModel == color.RGBAModel {
-			bpp += 4 // RGB-encoded: the decoder keeps an extra RGBA copy
+		// A 3-component JPEG becomes an extra RGBA copy when the decoder judges it
+		// RGB-encoded. That judgement uses the decoder's FINAL marker state (an
+		// Adobe marker after the first scan counts), which the header read does
+		// not see, so the walk replays the decoder's own rule over the whole
+		// stream. A stream that did not parse is charged.
+		if cfg.ColorModel == color.RGBAModel || !info.ok || info.rgb {
+			bpp += 4
 		}
 		return bpp
 	case fmtPNG:
@@ -55,16 +61,24 @@ func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 		}
 		return bpp
 	}
-	if cfg.ColorModel == color.NYCbCrAModel {
-		return 12 // lossy with alpha
-	}
-	return 12 // lossless, and lossy decoder scratch
+	return 12 // WebP: lossy with alpha, lossless, and decoder scratch
+}
+
+// huffGroupCost is what a lossless WebP's Huffman groups can cost, however few
+// pixels it has: the decoder allocates per group from the bitstream's own coding
+// metadata. The decoder refuses 2600 or more groups and a group can only be
+// referenced by a 4x4-pixel tile, so groups <= min(2600, tiles); a group at the
+// largest alphabet (colour cache 11 bits) measured ~63 KiB, rounded up to 64.
+func huffGroupCost(w, h int64) int64 {
+	return min(2600, (w+3)/4*((h+3)/4)) * (64 << 10)
 }
 
 // callFloor is a fixed per-call cost: decoder state, Huffman and scaler tables,
 // encoder buffers and the Result itself are paid however small the image is, and
-// thousands of tiny concurrent jobs add up.
-const callFloor = 512 << 10
+// thousands of tiny concurrent jobs add up. The PNG encoder alone is ~830 KiB per
+// call at any compression level (measured; BestSpeed is worse), so the floor is
+// sized for a transparent 1x1 plus the decoder and scaler state around it.
+const callFloor = 1536 << 10
 
 // weight is an upper bound on one Normalize call's total allocations, from the
 // header alone: the decode, then the resize (ApproxBiLinear pre-shrink to at most
@@ -89,6 +103,9 @@ func weight(f format, b []byte, cfg image.Config, bw, bh int) int64 {
 		worst = max(worst, resizeCost(h, w, int64(bw), int64(bh)))
 	}
 	total := dw*dh*decodeBPP(f, b, cfg) + worst + callFloor
+	if f == fmtWebP && webpNeedsGroupTerm(b) {
+		total += huffGroupCost(w, h)
+	}
 	return total + total/8 // headroom for allocations no formula tracks (e.g. the encoder's per-pixel boxing)
 }
 

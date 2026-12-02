@@ -19,15 +19,25 @@
 //   - The budget bounds allocation, not resident memory (freed memory is
 //     reclaimed at the next GC): give the process a memory limit (GOMEMLIMIT)
 //     comfortably above the budget.
+//   - Allow at most ONE Normalize in flight per user: an upload size cap does
+//     not stop a tiny input from holding a large share of the budget.
+//   - Decode is uninterruptible. Call from a worker, or with a bounded wait, and
+//     map ErrBusy to a retryable response.
+//   - Run it exactly once per stored image and record that you did.
+//   - Adding a decoder or output format requires extending TestAllocWithinWeight
+//     with its worst shapes first.
 //   - Admission is FIFO, so one large job delays the small ones queued behind it.
+//     Worst admitted wall time, measured on a loaded development machine, one
+//     image each: about 7 s for a 25 MP baseline JPEG or 8-bit PNG, about 3 s for
+//     the most scan-heavy progressive JPEG admitted (32 scans at 25 MP), and
+//     about 9 s for a hostile lossless WebP near the budget. Plan for ~10 s.
 //   - Input is assumed to be capped by the caller; this package additionally
-//     refuses anything over maxInputBytes and refuses JPEGs with more than
-//     maxScans scans, because decode time scales with scans and cannot be
-//     interrupted.
+//     refuses anything over maxInputBytes, progressive JPEGs with more than
+//     maxScans scans, and sequential JPEGs that scan any component more than
+//     once, because decode time scales with scans and cannot be interrupted.
 //
 // Behaviour and limits:
-//   - Normalize is NOT byte-idempotent: re-running it recompresses a JPEG. Run it
-//     exactly once per stored image and record that you did.
+//   - Normalize is NOT byte-idempotent: re-running it recompresses a JPEG.
 //   - Input is sniffed by magic bytes (JPEG, PNG, WebP); size is checked from the
 //     format decoder's own header parse (side <= 8192 px, <= 25 MP) before any
 //     pixel is allocated.
@@ -163,7 +173,7 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 		return Result{}, fmt.Errorf("%w: dimensions", ErrTooLarge)
 	}
 	if f == fmtJPEG {
-		if scans, ok := jpegScans(src); !ok || scans > maxScans {
+		if info := inspectJPEG(src); !info.ok || info.scans > maxScans {
 			return Result{}, fmt.Errorf("%w: scan structure", ErrUnsupported)
 		}
 	}
@@ -223,8 +233,9 @@ func tooLarge(w, h int) bool {
 }
 
 // scale shrinks img to tw x th. A cheap ApproxBiLinear pass first brings a large
-// source to at most 1.25x the target (the scaler's temporary is 32 B x outputWidth x sourceHeight, so every bit above 1x is memory), so the CatmullRom scaler's float temporary
-// (proportional to source height) stays small; CatmullRom then does the quality work.
+// source to at most 1.25x the target, because the CatmullRom scaler's float
+// temporary is 32 B x outputWidth x sourceHeight: every bit of source height
+// above the target is memory. CatmullRom then does the quality work.
 func scale(img image.Image, tw, th int) image.Image {
 	b := img.Bounds()
 	if b.Dx() > tw*5/4 || b.Dy() > th*5/4 {

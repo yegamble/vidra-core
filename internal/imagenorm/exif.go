@@ -7,7 +7,7 @@ import (
 
 // exifOrientation returns the EXIF Orientation (1..8) of a JPEG, or 1 when it
 // cannot be found or parsed. It only tells a re-encode how to rotate the pixels;
-// it never decides whether a file is clean (see clean.go), so a parse failure
+// it gates nothing (every image is re-encoded regardless), so a parse failure
 // costs a sideways photo, not a leaked location. Every read is bounds-checked
 // against its segment; hostile input must degrade to 1, not panic.
 func exifOrientation(b []byte) int {
