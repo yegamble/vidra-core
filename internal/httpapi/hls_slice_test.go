@@ -112,14 +112,22 @@ func TestAByteSliceIsHeldByTheEdgeForMinutesOnly(t *testing.T) {
 	if cc := rec.Header().Get("Cache-Control"); cc != delivery.CacheSharedShortLived {
 		t.Errorf("edge fetch of a slice: Cache-Control = %q, want %q", cc, delivery.CacheSharedShortLived)
 	}
+	validators := map[string]string{}
+	if etag := rec.Header().Get("ETag"); etag != "" {
+		validators["If-None-Match"] = etag
+	}
+	if lm := rec.Header().Get("Last-Modified"); lm != "" {
+		validators["If-Modified-Since"] = lm
+	}
 
 	if rec := sendJSONAuth(srv, http.MethodPatch, "/api/v1/videos/"+id, `{"privacy":"private"}`, tok); rec.Code != http.StatusOK {
 		t.Fatalf("make private: %d %s", rec.Code, rec.Body.String())
 	}
 	// The revalidation that ends those minutes is refused like any other read.
-	rec = getWith(srv, slice+edge, "", "")
-	if rec.Code == http.StatusOK {
-		t.Errorf("private video's slice: status 200 to an anonymous edge fetch")
+	// Conditionally too: a 304 would renew the edge's copy for another window.
+	rec = getWithHeaders(srv, slice+edge, validators)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("private video's slice, revalidated by the edge: status %d, want 404", rec.Code)
 	}
 	if cc := rec.Header().Get("Cache-Control"); strings.HasPrefix(cc, "public") {
 		t.Errorf("private video's slice: Cache-Control = %q, want nothing shareable", cc)
