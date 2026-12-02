@@ -245,7 +245,7 @@ func (c *chain) Resolve(ctx context.Context, req Request) []Source {
 	if req.FromEdge {
 		return []Source{{
 			Kind:         SourceAPIProxy,
-			CacheControl: CacheControl(req.Class, req.Versioned, req.Credentialed, c.sharedCache(req)),
+			CacheControl: responseCacheControl(req, c.sharedCache(req)),
 		}}
 	}
 	sources := make([]Source, 0, 4)
@@ -260,8 +260,21 @@ func (c *chain) Resolve(ctx context.Context, req Request) []Source {
 	}
 	return append(sources, Source{
 		Kind:         SourceAPIProxy,
-		CacheControl: CacheControl(req.Class, req.Versioned, req.Credentialed, false),
+		CacheControl: responseCacheControl(req, false),
 	})
+}
+
+// responseCacheControl is CacheControl for a request, with the one override a
+// class cannot express: a URL no purge can name (Request.Unpurgeable) is never
+// cached for longer than the short window, by the edge or by a browser.
+func responseCacheControl(req Request, shared bool) string {
+	if !req.Unpurgeable || req.Credentialed {
+		return CacheControl(req.Class, req.Versioned, req.Credentialed, shared)
+	}
+	if shared {
+		return CacheSharedShortLived
+	}
+	return CacheShortLived
 }
 
 // sharedCache decides whether THIS response may be stored by a shared cache.

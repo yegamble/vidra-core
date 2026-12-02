@@ -1217,6 +1217,14 @@ account deletion, and the instance-wide `downloads_enabled` toggle closing. Each
 is best-effort: a purge failure is a logged warning with a
 `purged`/`failed`/`url_set_complete` count and never a failed request.
 
+**What a purge does not reach.** The byte-slice URLs of an imported
+single-file rendition (`?br=<offset>_<length>`) are not purged: one video's run
+to thousands and a purge is one call per URL. The edge is instead told to hold
+a slice for five minutes and revalidate, and the revalidation is refused once
+the video is no longer public — so a slice can outlive a privacy change or a
+deletion at the edge by up to five minutes, for a viewer who already holds its
+URL.
+
 The last two are **queued jobs** rather than detached fan-outs, because both are
 too big to lose to a restart: an account deletion carries a snapshot of every
 URL of every video it is about to cascade away, and closing downloads globally

@@ -179,17 +179,19 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 		ContentType:  a.contentType,
 	}
 	if a.slice != nil {
-		// A slice is served by this api and held by no shared cache, yet. A
-		// signed URL addresses the whole object, so there is nothing to
-		// presign; and an edge copy is purged by exact URL from a set
-		// (expandEdgePurgePaths) that knows no slice URL, so a slice the edge
-		// kept would outlive a privacy change or a delete. Ineligible here
-		// means private, on a direct request and on an edge origin fetch alike.
-		// Whatever makes slices edge-eligible must teach the purge their URLs
-		// in the same change.
-		req.ObjectKey, req.Eligible = "", false
+		// A signed URL and a mirror address the whole object, so a slice has
+		// neither. It may be held by the edge, but the purge
+		// (expandEdgePurgePaths) does not name slice URLs — one video's run to
+		// thousands, at one third-party call each — so an edge copy is bounded
+		// by a short lifetime instead of an eviction.
+		req.ObjectKey, req.MirrorClass, req.Unpurgeable = "", "", true
 	}
-	req.Size = s.edgeObjectSize(c.Request().Context(), a, req)
+	if a.slice != nil {
+		// What the edge would hold is the slice, not the file it is cut from.
+		req.Size = a.slice.length
+	} else {
+		req.Size = s.edgeObjectSize(c.Request().Context(), a, req)
+	}
 	if a.filename != "" {
 		req.ContentDisposition = attachmentHeader(a.filename)
 	}
