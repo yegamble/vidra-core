@@ -924,6 +924,20 @@ func (f *videoFakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlc
 	return nil
 }
 
+func (f *videoFakeRepo) DeleteOtherVideoFilesByKindReturningSHA256(_ context.Context, a sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
+	var removed []string
+	kept := f.files[a.VideoID][:0]
+	for _, vf := range f.files[a.VideoID] {
+		if vf.Kind != a.Kind || vf.ID == a.ID {
+			kept = append(kept, vf)
+			continue
+		}
+		removed = append(removed, vf.Sha256)
+	}
+	f.files[a.VideoID] = kept
+	return removed, nil
+}
+
 func (f *videoFakeRepo) DeleteVideoFilesByVideoAndKindReturningSHA256(_ context.Context, a sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error) {
 	var removed []string
 	kept := f.files[a.VideoID][:0]

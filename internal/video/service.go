@@ -179,6 +179,7 @@ type Repository interface {
 	CreateVideoFile(ctx context.Context, arg sqlcgen.CreateVideoFileParams) (sqlcgen.VideoFile, error)
 	GetVideoFileByKind(ctx context.Context, arg sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error)
 	ListVideoFiles(ctx context.Context, videoID uuid.UUID) ([]sqlcgen.VideoFile, error)
+	DeleteOtherVideoFilesByKindReturningSHA256(ctx context.Context, arg sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error)
 	DeleteVideoFilesByVideoAndKind(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindParams) error
 	DeleteVideoFilesByVideoAndKindReturningSHA256(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error)
 	SwapVideoOriginalIfOwner(ctx context.Context, arg sqlcgen.SwapVideoOriginalIfOwnerParams) (sqlcgen.VideoFile, error)
@@ -2048,6 +2049,17 @@ func (s *Service) replacePoster(ctx context.Context, v sqlcgen.GetVideoByIDRow, 
 			s.firePosterDisplaced(ctx, v, displaced)
 		}
 		return sqlcgen.VideoFile{}, err
+	}
+	// CONVERGE: a replacement that interleaved with this one may have inserted a
+	// row after our delete, which nothing read. Remove every row but ours and
+	// report their versions with the rest.
+	if others, oerr := s.repo.DeleteOtherVideoFilesByKindReturningSHA256(ctx, sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params{
+		VideoID: v.ID, Kind: "thumbnail", ID: file.ID,
+	}); oerr != nil {
+		slog.WarnContext(ctx, "could not remove other poster rows after a replacement",
+			"video_id", v.ID.String(), "error", oerr)
+	} else {
+		displaced = append(displaced, others...)
 	}
 	// AFTER the write commits, never before: a purge that raced the write would
 	// evict a copy and let the origin repopulate it from bytes that had not

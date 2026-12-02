@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/cdn"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -464,10 +465,15 @@ func TestSnapshotNamesEveryThumbnailRowsVersion(t *testing.T) {
 	})
 
 	snap := srv.videoEdgePurgeSnapshot(ctx, vid)
-	for _, body := range []string{"poster-bytes", "older-poster"} {
-		want := "/api/v1/videos/" + id + "/thumbnail?v=" + posterVersion(body)
+	for _, sum := range []string{sha256Hex("poster-bytes"), hex.EncodeToString(older[:])} {
+		want := "/api/v1/videos/" + id + "/thumbnail?v=" + mediaroute.ThumbnailVersion(sum)
 		if !slices.Contains(snap.paths, want) {
 			t.Errorf("snapshot paths %v do not name %s", snap.paths, want)
 		}
 	}
+}
+
+func sha256Hex(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
 }

@@ -55,6 +55,39 @@ func (q *Queries) CreateVideoFile(ctx context.Context, arg CreateVideoFileParams
 	return i, err
 }
 
+const deleteOtherVideoFilesByKindReturningSHA256 = `-- name: DeleteOtherVideoFilesByKindReturningSHA256 :many
+DELETE FROM video_files WHERE video_id = $1 AND kind = $2 AND id <> $3 RETURNING sha256
+`
+
+type DeleteOtherVideoFilesByKindReturningSHA256Params struct {
+	VideoID uuid.UUID `json:"video_id"`
+	Kind    string    `json:"kind"`
+	ID      uuid.UUID `json:"id"`
+}
+
+// Every row of a kind EXCEPT the one just written, reporting each digest. A
+// replacement that finishes calls it so concurrent replacements converge on one
+// row, and so the versions of the rows they leave are named for the edge purge.
+func (q *Queries) DeleteOtherVideoFilesByKindReturningSHA256(ctx context.Context, arg DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteOtherVideoFilesByKindReturningSHA256, arg.VideoID, arg.Kind, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var sha256 string
+		if err := rows.Scan(&sha256); err != nil {
+			return nil, err
+		}
+		items = append(items, sha256)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteVideoFilesByVideoAndKind = `-- name: DeleteVideoFilesByVideoAndKind :exec
 DELETE FROM video_files WHERE video_id = $1 AND kind = $2
 `

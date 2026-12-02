@@ -55,6 +55,12 @@ DELETE FROM video_files WHERE video_id = $1 AND kind = $2;
 -- is possible — nothing makes (video_id, kind) unique.
 DELETE FROM video_files WHERE video_id = $1 AND kind = $2 RETURNING sha256;
 
+-- name: DeleteOtherVideoFilesByKindReturningSHA256 :many
+-- Every row of a kind EXCEPT the one just written, reporting each digest. A
+-- replacement that finishes calls it so concurrent replacements converge on one
+-- row, and so the versions of the rows they leave are named for the edge purge.
+DELETE FROM video_files WHERE video_id = $1 AND kind = $2 AND id <> $3 RETURNING sha256;
+
 -- name: SumUserStorageUsage :one
 -- A user's storage usage: the total stored bytes of every video file
 -- (originals, renditions, and thumbnails) across the videos owned via their

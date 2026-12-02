@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/media"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -261,7 +262,7 @@ func TestThumbnailVersionsNamesEveryPosterRow(t *testing.T) {
 	add("thumbnail", "new", 0)
 
 	got := svc.ThumbnailVersions(context.Background(), id)
-	want := []string{fullDigest("old")[:16], fullDigest("new")[:16]}
+	want := []string{mediaroute.ThumbnailVersion(fullDigest("old")), mediaroute.ThumbnailVersion(fullDigest("new"))}
 	if !slices.Equal(got, want) {
 		t.Fatalf("versions = %v, want %v (every thumbnail row, no other kind)", got, want)
 	}
@@ -270,4 +271,50 @@ func TestThumbnailVersionsNamesEveryPosterRow(t *testing.T) {
 func fullDigest(body string) string {
 	sum := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(sum[:])
+}
+
+// lateInterloperRepo lands another replacement's poster row AFTER this call's
+// delete and BEFORE its insert — the interleaving the delete alone cannot see.
+type lateInterloperRepo struct {
+	*fakeRepo
+	interloper string
+	landed     bool
+}
+
+func (r *lateInterloperRepo) CreateVideoFile(ctx context.Context, a sqlcgen.CreateVideoFileParams) (sqlcgen.VideoFile, error) {
+	if a.Kind == "thumbnail" && !r.landed && r.interloper != "" {
+		r.landed = true
+		r.files[a.VideoID] = append(r.files[a.VideoID], sqlcgen.VideoFile{
+			ID: uuid.New(), VideoID: a.VideoID, Kind: "thumbnail", StorageKey: thumbnailKey(a.VideoID),
+			Sha256: r.interloper, CreatedAt: time.Now().Add(-time.Second),
+		})
+	}
+	return r.fakeRepo.CreateVideoFile(ctx, a)
+}
+
+// A row inserted between this replacement's delete and its insert was never
+// read by anything. The replacement converges: once its own row is in, every
+// other poster row is removed and its version reported through the hook, so no
+// ?v= URL is left that nothing ever purged.
+func TestPosterReplacementConvergesOnItsOwnRow(t *testing.T) {
+	owner := uuid.New()
+	interloper := fullDigest("interloper")
+	repo := &lateInterloperRepo{fakeRepo: newFakeRepo(owner)}
+	svc, log, _, id := posterFixture(t, repo, owner)
+	repo.interloper = interloper
+
+	if _, err := svc.SetThumbnail(context.Background(), owner, id, UploadInput{
+		Filename: "poster.jpg", Reader: strings.NewReader("mine"),
+	}); err != nil {
+		t.Fatalf("SetThumbnail: %v", err)
+	}
+	if !repo.landed {
+		t.Fatal("the interleaved row never landed; the test proved nothing")
+	}
+	if got, want := svc.ThumbnailVersions(context.Background(), id), []string{mediaroute.ThumbnailVersion(fullDigest("mine"))}; !slices.Equal(got, want) {
+		t.Fatalf("poster versions left = %v, want only this replacement's %v", got, want)
+	}
+	if want := mediaroute.ThumbnailVersion(interloper); !slices.Contains(log.replaced, want) {
+		t.Fatalf("hook reported %v, want the interleaved row's version %s among them", log.replaced, want)
+	}
 }
