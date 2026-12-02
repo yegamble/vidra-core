@@ -143,7 +143,7 @@ func (d failingDB) Query(context.Context, string, ...interface{}) (pgx.Rows, err
 	return nil, d.err
 }
 func (d failingDB) QueryRow(context.Context, string, ...interface{}) pgx.Row {
-	return failingRow{err: d.err}
+	return failingRow(d)
 }
 
 // An image is the opposite of a takedown: when the displaced poster's hash
