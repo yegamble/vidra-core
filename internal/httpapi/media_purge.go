@@ -32,7 +32,7 @@ import (
 //     (handleDeleteChannel: the DATABASE deletes the videos, 0006 ON DELETE
 //     CASCADE, so the channel handler snapshots them first);
 //   - a privacy flip away from public (handleUpdateVideo);
-//   - an admin block (handleBlockVideo).
+//   - an admin block (handleBlockVideo);
 //   - a file sent to an already-published video (video.Service.AttachOriginal,
 //     through WithEdgeDepartureHook → VideoEdgeDeparture): it leaves
 //     `published` and has the original, the poster and the storyboard rewritten

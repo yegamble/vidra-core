@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/vidra/vidra-core/internal/storage"
@@ -95,4 +97,66 @@ func TestFirstUploadPurgesNothing(t *testing.T) {
 		t.Fatalf("upload = %d; body=%s", r.Code, r.Body.String())
 	}
 	assertNoPurge(t, rec)
+}
+
+// probingThumbnailer runs probe from INSIDE the publish pipeline — the only
+// moment a re-uploaded video is observably `processing` in a harness whose
+// upload handler processes synchronously.
+type probingThumbnailer struct{ probe *func() }
+
+func (p probingThumbnailer) Thumbnail(context.Context, string, int) ([]byte, error) {
+	if *p.probe != nil {
+		(*p.probe)()
+	}
+	return []byte("\xff\xd8\xff\xe0auto-frame"), nil
+}
+
+func (p probingThumbnailer) ThumbnailAt(ctx context.Context, key string, _ float64) ([]byte, error) {
+	return p.Thumbnail(ctx, key, 0)
+}
+
+// ONE purge at the transition is enough only because of what the origin does
+// next: while the video is `processing` it must refuse every public media route,
+// so an edge that was just emptied has nothing to refill from until the video
+// republishes with its new bytes. And the refusal itself must not be storable —
+// an edge that negative-caches a 404 would otherwise keep answering "not found"
+// for a video that is published again.
+func TestProcessingVideoMediaIsNotServedToAnonymous(t *testing.T) {
+	var probe func()
+	srv, blobs, tcRepo, _, _ := videoServerFullWith(t, testConfig(), nil,
+		video.WithThumbnailer(probingThumbnailer{probe: &probe}))
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := publishedVideoWithChosenPoster(t, srv, blobs, tcRepo, tok)
+
+	routes := []string{"/thumbnail", "/original", "/storyboard.jpg", "/hls/master.m3u8"}
+	// Published: the two assets this fixture stores are served, so the 404s
+	// below are the gate's and not a missing object's.
+	for _, route := range []string{"/thumbnail", "/original", "/hls/master.m3u8"} {
+		if r := sendJSONAuth(srv, http.MethodGet, "/api/v1/videos/"+id+route, "", ""); r.Code != http.StatusOK {
+			t.Fatalf("published GET %s = %d, want 200", route, r.Code)
+		}
+	}
+
+	probed := 0
+	probe = func() {
+		for _, route := range routes {
+			r := sendJSONAuth(srv, http.MethodGet, "/api/v1/videos/"+id+route, "", "")
+			if r.Code != http.StatusNotFound {
+				t.Errorf("processing GET %s = %d, want 404", route, r.Code)
+			}
+			if cc := r.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+				t.Errorf("processing GET %s Cache-Control = %q, want no-store", route, cc)
+			}
+			if !strings.Contains(r.Body.String(), "video not found") {
+				t.Errorf("processing GET %s body = %s, want the ordinary not-found envelope", route, r.Body.String())
+			}
+		}
+		probed++
+	}
+	if r := uploadVideoFile(srv, id, "clip.mp4", "video/mp4", "new-video-bytes", tok); r.Code != http.StatusCreated {
+		t.Fatalf("re-upload = %d; body=%s", r.Code, r.Body.String())
+	}
+	if probed != 1 {
+		t.Fatalf("the probe ran %d times, want once during processing", probed)
+	}
 }

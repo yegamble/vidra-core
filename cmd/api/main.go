@@ -1558,28 +1558,25 @@ func run() error {
 			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
 		}))
 	// A file sent to an already-published video takes it out of `published` and
-	// rewrites the original, the poster and the storyboard in place, so the
-	// whole URL set an edge could hold is invalidated at that transition.
-	//
-	// The full snapshot is httpapi's (it reads the ladder and lists its tree),
-	// and a worker-only process constructs no Server — yet that is exactly the
-	// process that finalizes a chunked upload in a split deployment. There the
-	// hook falls back to the two assets that are overwritten at a URL which
-	// does not change with their bytes, through the role-independent purge
-	// service; the remaining URLs are NOT invalidated from a worker-only
-	// process. Atomic because workers are already running when the Server is
-	// built.
-	vopts = append(vopts, video.WithEdgeDepartureHook(
-		func(ctx context.Context, videoID uuid.UUID) func() {
+	// rewrites the original, the poster and the storyboard in place, so what an
+	// edge could hold is invalidated at that transition (edgeDepartureHook).
+	// Everything it reads is late-bound, and the server through an atomic
+	// because workers are already running when it is built.
+	vopts = append(vopts, video.WithEdgeDepartureHook(edgeDepartureHook(
+		func() edgeDepartureServer {
+			// A nil *Server must become a nil INTERFACE, or the hook would
+			// call through it in a worker-only process.
 			if srv := apiServer.Load(); srv != nil {
-				return srv.VideoEdgeDeparture(ctx, videoID)
+				return srv
 			}
-			posterVersion := videosvc.ThumbnailVersion(ctx, videoID)
-			return func() {
-				cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, "thumbnail", posterVersion)
-				cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, "storyboard", "")
-			}
-		}))
+			return nil
+		},
+		func(ctx context.Context, videoID uuid.UUID) string {
+			return videosvc.ThumbnailVersion(ctx, videoID)
+		},
+		replacedAssetPurgeFunc(func(ctx context.Context, videoID uuid.UUID, kind, replacedVersion string) {
+			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
+		}))))
 	// Anonymous callers share public lists, search totals and the home rail
 	// for 15 s; a publish, edit, delete or moderator block ends that at once.
 	vopts = append(vopts, video.WithAnonymousCache(15*time.Second))
