@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -85,27 +86,51 @@ func TestHLSByteSliceIsNeverPresigned(t *testing.T) {
 	}
 }
 
-// The edge is purged by exact URL from a set that knows no slice URL, so a slice
-// it kept would outlive a privacy change or a delete. Until the purge is taught
-// those URLs a slice stays off the edge on both legs: the viewer is not
-// redirected, and an origin fetch is not told the answer is shareable.
-func TestAByteSliceIsKeptOffTheEdge(t *testing.T) {
-	srv, blobs, tcRepo := cdnServerWithObjectLimit(t, 1<<30)
+// A slice has no entry in the purge set — a video's slices run to thousands of
+// URLs and the edge is purged one URL per call — so what bounds an edge copy is
+// its lifetime instead: five revalidated minutes, whatever the URL's ?v= says.
+// A private video's slice is never shareable at all.
+func TestAByteSliceIsHeldByTheEdgeForMinutesOnly(t *testing.T) {
+	// A limit the slice fits under and the rendition does not: the fence
+	// measures what the edge would actually hold.
+	srv, blobs, tcRepo := cdnServerWithObjectLimit(t, 6)
 	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
 	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Imported","privacy":"public"}`)
 	seedReadyPeerTubeHLS(t, tcRepo, blobs, id)
-	whole := "/api/v1/videos/" + id + "/hls/peertube/v1-720-fragmented.mp4"
-	assertCDNRedirect(t, getWith(srv, whole, "", ""), whole)
+	// The URL a converted playlist would name, generation tag and all.
+	master := getWith(srv, "/api/v1/videos/"+id+"/hls/master.m3u8", "", "").Body.String()
+	version := regexp.MustCompile(`[?&]v=([^&\s"]+)`).FindStringSubmatch(master)
+	if version == nil {
+		t.Fatalf("no generation tag in the master playlist:\n%s", master)
+	}
+	slice := "/api/v1/videos/" + id + "/hls/peertube/v1-720-fragmented.mp4?br=5_4&v=" + version[1]
+	assertCDNRedirect(t, getWith(srv, slice, "", ""), slice)
 
-	for _, path := range []string{
-		whole + "?br=5_4",
-		whole + "?br=5_4&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue,
-	} {
-		rec := getWith(srv, path, "", "")
-		assertBytes(t, rec, "fmp4")
-		if cc := rec.Header().Get("Cache-Control"); !strings.HasPrefix(cc, "private") {
-			t.Errorf("GET %s: Cache-Control = %q, want private", path, cc)
-		}
+	edge := "&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue
+	rec := getWith(srv, slice+edge, "", "")
+	assertBytes(t, rec, "fmp4")
+	if cc := rec.Header().Get("Cache-Control"); cc != delivery.CacheSharedShortLived {
+		t.Errorf("edge fetch of a slice: Cache-Control = %q, want %q", cc, delivery.CacheSharedShortLived)
+	}
+	validators := map[string]string{}
+	if etag := rec.Header().Get("ETag"); etag != "" {
+		validators["If-None-Match"] = etag
+	}
+	if lm := rec.Header().Get("Last-Modified"); lm != "" {
+		validators["If-Modified-Since"] = lm
+	}
+
+	if rec := sendJSONAuth(srv, http.MethodPatch, "/api/v1/videos/"+id, `{"privacy":"private"}`, tok); rec.Code != http.StatusOK {
+		t.Fatalf("make private: %d %s", rec.Code, rec.Body.String())
+	}
+	// The revalidation that ends those minutes is refused like any other read.
+	// Conditionally too: a 304 would renew the edge's copy for another window.
+	rec = getWithHeaders(srv, slice+edge, validators)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("private video's slice, revalidated by the edge: status %d, want 404", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); strings.HasPrefix(cc, "public") {
+		t.Errorf("private video's slice: Cache-Control = %q, want nothing shareable", cc)
 	}
 }
 

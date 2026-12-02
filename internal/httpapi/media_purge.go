@@ -568,6 +568,12 @@ func supersededGenerationKey(servedPrefix, key string) bool {
 //     mediagc collects the generation, which is why generation-addressed output
 //     makes this bound shrink rather than grow.
 //
+// NOT ENUMERATED, ON PURPOSE: the byte-slice URLs of an imported rendition
+// (?br=, hls_slice.go). One video's run to thousands, which is this fan-out's
+// whole budget, so they are bounded by lifetime rather than eviction — the
+// edge holds one for five revalidated minutes (delivery.Request.Unpurgeable)
+// and is refused when it revalidates.
+//
 // The recorded paths go FIRST so that a capped fan-out still spends its budget
 // on the thumbnail and the original rather than exhausting it on segments.
 func (s *Server) expandEdgePurgePaths(ctx context.Context, snap edgePurgeSnapshot) ([]string, bool) {
