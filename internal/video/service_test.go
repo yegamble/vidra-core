@@ -47,6 +47,9 @@ type fakeRepo struct {
 	// fileByKindErr, when set, makes GetVideoFileByKind fail with a transient
 	// error instead of answering. Distinct from a miss (pgx.ErrNoRows).
 	fileByKindErr error
+	// deleteReturningErr fails the RETURNING delete outright, with the rows left
+	// in place — the shape of a statement that never reached the database.
+	deleteReturningErr error
 	// requiresQuarantine mirrors the UploadRequiresQuarantine gate result for
 	// the test subject's uploads (true = role 'user' without bypass).
 	requiresQuarantine bool
@@ -506,6 +509,26 @@ func (f *fakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlcgen.D
 	}
 	f.files[a.VideoID] = kept
 	return nil
+}
+
+// DeleteVideoFilesByVideoAndKindReturningSHA256 mirrors DELETE … RETURNING
+// sha256: the digests it answers with are those of the rows THIS call removed,
+// so a second caller racing the first gets nothing back for the same row.
+func (f *fakeRepo) DeleteVideoFilesByVideoAndKindReturningSHA256(_ context.Context, a sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error) {
+	if f.deleteReturningErr != nil {
+		return nil, f.deleteReturningErr
+	}
+	var removed []string
+	kept := f.files[a.VideoID][:0]
+	for _, vf := range f.files[a.VideoID] {
+		if vf.Kind != a.Kind {
+			kept = append(kept, vf)
+			continue
+		}
+		removed = append(removed, vf.Sha256)
+	}
+	f.files[a.VideoID] = kept
+	return removed, nil
 }
 
 func (f *fakeRepo) SetVideoState(_ context.Context, a sqlcgen.SetVideoStateParams) (sqlcgen.Video, error) {
