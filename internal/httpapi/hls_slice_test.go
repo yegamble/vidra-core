@@ -85,18 +85,28 @@ func TestHLSByteSliceIsNeverPresigned(t *testing.T) {
 	}
 }
 
-// The edge fence weighs what the edge would store. The file (9 bytes) is over
-// a 4-byte limit and stays on the api; a 4-byte slice of it goes to the edge
-// under its own URL, and the edge's origin fetch gets exactly the slice.
-func TestCDNTakesAByteSliceOfAnObjectItCannotStoreWhole(t *testing.T) {
-	srv, blobs, tcRepo := cdnServerWithObjectLimit(t, 4)
+// The edge is purged by exact URL from a set that knows no slice URL, so a slice
+// it kept would outlive a privacy change or a delete. Until the purge is taught
+// those URLs a slice stays off the edge on both legs: the viewer is not
+// redirected, and an origin fetch is not told the answer is shareable.
+func TestAByteSliceIsKeptOffTheEdge(t *testing.T) {
+	srv, blobs, tcRepo := cdnServerWithObjectLimit(t, 1<<30)
 	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
 	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Imported","privacy":"public"}`)
 	seedReadyPeerTubeHLS(t, tcRepo, blobs, id)
-	path := "/api/v1/videos/" + id + "/hls/peertube/v1-720-fragmented.mp4?br=5_4"
+	whole := "/api/v1/videos/" + id + "/hls/peertube/v1-720-fragmented.mp4"
+	assertCDNRedirect(t, getWith(srv, whole, "", ""), whole)
 
-	assertCDNRedirect(t, getWith(srv, path, "", ""), path)
-	assertBytes(t, getWith(srv, path+"&"+delivery.EdgeOriginParam+"="+delivery.EdgeOriginValue, "", ""), "fmp4")
+	for _, path := range []string{
+		whole + "?br=5_4",
+		whole + "?br=5_4&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue,
+	} {
+		rec := getWith(srv, path, "", "")
+		assertBytes(t, rec, "fmp4")
+		if cc := rec.Header().Get("Cache-Control"); !strings.HasPrefix(cc, "private") {
+			t.Errorf("GET %s: Cache-Control = %q, want private", path, cc)
+		}
+	}
 }
 
 // seekOnly hides ReadAt, which is all a remote store's reader promises.

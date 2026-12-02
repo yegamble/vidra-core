@@ -1771,7 +1771,10 @@ func (s *Server) serveStoredObjectSlice(c *echo.Context, key, contentType, notFo
 		// for every object each time its window lapses. A reader with none
 		// leaves the zero modtime, which suppresses conditional handling. The
 		// name is unused because Content-Type is already set above.
-		var modTime time.Time
+		var (
+			modTime time.Time
+			etag    string
+		)
 		if v, ok := rc.(storage.ObjectValidators); ok {
 			if tag := v.ETag(); tag != "" {
 				// A slice is a different representation of the same object
@@ -1779,7 +1782,7 @@ func (s *Server) serveStoredObjectSlice(c *echo.Context, key, contentType, notFo
 				if slice != nil {
 					tag += "-" + strconv.FormatInt(slice.offset, 10) + "_" + strconv.FormatInt(slice.length, 10)
 				}
-				c.Response().Header().Set("ETag", `"`+tag+`"`)
+				etag = `"` + tag + `"`
 			}
 			modTime = v.ModTime()
 		}
@@ -1792,6 +1795,11 @@ func (s *Server) serveStoredObjectSlice(c *echo.Context, key, contentType, notFo
 				return err
 			}
 			rs = section
+		}
+		// Only once the response is known to be the object: a 404 for a slice
+		// outside it must not carry a validator.
+		if etag != "" {
+			c.Response().Header().Set("ETag", etag)
 		}
 		http.ServeContent(c.Response(), c.Request(), "", modTime, rs)
 		return nil

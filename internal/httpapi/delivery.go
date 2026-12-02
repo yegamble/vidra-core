@@ -179,9 +179,15 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 		ContentType:  a.contentType,
 	}
 	if a.slice != nil {
-		// The resolver declines to presign without a key, and the edge fence
-		// weighs what the edge would actually store: the slice.
-		req.ObjectKey, a.size = "", a.slice.length
+		// A slice is served by this api and held by no shared cache, yet. A
+		// signed URL addresses the whole object, so there is nothing to
+		// presign; and an edge copy is purged by exact URL from a set
+		// (expandEdgePurgePaths) that knows no slice URL, so a slice the edge
+		// kept would outlive a privacy change or a delete. Ineligible here
+		// means private, on a direct request and on an edge origin fetch alike.
+		// Whatever makes slices edge-eligible must teach the purge their URLs
+		// in the same change.
+		req.ObjectKey, req.Eligible = "", false
 	}
 	req.Size = s.edgeObjectSize(c.Request().Context(), a, req)
 	if a.filename != "" {
