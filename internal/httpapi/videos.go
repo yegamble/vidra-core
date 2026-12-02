@@ -1933,6 +1933,13 @@ func (s *Server) videoVisibleForMedia(c *echo.Context, videoID uuid.UUID) (sqlcg
 	if ok && (userID == v.OwnerID || isStaff(role)) {
 		return v, nil
 	}
+	// This refusal is TEMPORARY in a way the others are not: the same URL
+	// answers 200 the moment the video (re)publishes. A shared cache that
+	// stores a 404 would keep answering it after that — and after the purge a
+	// re-upload fires, since the purge runs before the video is public again.
+	// Set here, once, so every media route behind this gate inherits it; the
+	// status and the body are the ordinary not-found, unchanged.
+	c.Response().Header().Set("Cache-Control", "private, no-store")
 	return sqlcgen.GetVideoByIDRow{}, echo.NewHTTPError(http.StatusNotFound, "video not found")
 }
 

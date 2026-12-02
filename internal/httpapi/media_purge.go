@@ -32,7 +32,11 @@ import (
 //     (handleDeleteChannel: the DATABASE deletes the videos, 0006 ON DELETE
 //     CASCADE, so the channel handler snapshots them first);
 //   - a privacy flip away from public (handleUpdateVideo);
-//   - an admin block (handleBlockVideo).
+//   - an admin block (handleBlockVideo);
+//   - a file sent to an already-published video (video.Service.AttachOriginal,
+//     through WithEdgeDepartureHook → VideoEdgeDeparture): it leaves
+//     `published` and has the original, the poster and the storyboard rewritten
+//     in place.
 //
 // Download-gated purges — the strictly smaller set the SECOND fence controls
 // (videoDownloadPurgeSnapshot), fired when a per-video download_enabled flip
@@ -223,6 +227,17 @@ func (s *Server) videoEdgePurgeSnapshot(ctx context.Context, videoID uuid.UUID) 
 		snap.trees = append(snap.trees, tree)
 	}
 	return snap
+}
+
+// VideoEdgeDeparture is the same snapshot-then-purge pair the handlers use,
+// for a change the HTTP layer does not drive: it snapshots NOW and returns the
+// purge to run once the change has landed. It is what video.Service's
+// WithEdgeDepartureHook is wired to, so a file sent to an already-published
+// video invalidates the whole URL set whichever caller sent it — the multipart
+// handler or the upload-finalize worker.
+func (s *Server) VideoEdgeDeparture(ctx context.Context, videoID uuid.UUID) (purge func()) {
+	snap := s.videoEdgePurgeSnapshot(ctx, videoID)
+	return func() { s.purgeVideoEdgeCopies(ctx, videoID, snap) }
 }
 
 // videoEdgePurgeTree describes the streaming tree the edge could be holding
