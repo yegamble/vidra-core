@@ -1,0 +1,49 @@
+package mediaroute
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestThumbnailVersion(t *testing.T) {
+	digest := strings.Repeat("0123456789abcdef", 4)
+	cases := []struct{ name, sha256, want string }{
+		{"a recorded digest", digest, "0123456789abcdef"},
+		// video_files.sha256's two non-digest states (migration 0106): neither
+		// names bytes, so neither may become a cache key.
+		{"not hashed yet", "", ""},
+		{"the backfill's dangling-reference sentinel", "missing", ""},
+		// Anything else that is not a digest is refused rather than truncated:
+		// a token is a claim about bytes, and only a digest can make it.
+		{"too short", "0123456789abcdef", ""},
+		{"not hex", strings.Repeat("z", 64), ""},
+		{"uppercase is not what the writer records", strings.ToUpper(digest), ""},
+	}
+	for _, tc := range cases {
+		if got := ThumbnailVersion(tc.sha256); got != tc.want {
+			t.Errorf("%s: ThumbnailVersion(%q) = %q, want %q", tc.name, tc.sha256, got, tc.want)
+		}
+	}
+}
+
+func TestVideoThumbnailPaths(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000aa")
+	bare := "/api/v1/videos/" + id.String() + "/thumbnail"
+	if got := VideoThumbnail(id, ""); got != bare {
+		t.Errorf("unversioned = %q, want %q", got, bare)
+	}
+	if got, want := VideoThumbnail(id, "0123456789abcdef"), bare+"?v=0123456789abcdef"; got != want {
+		t.Errorf("versioned = %q, want %q", got, want)
+	}
+	// An invalidation names the bare URL ALWAYS: it is the one every feed,
+	// embed and share link requests, whatever version exists.
+	if got := VideoThumbnailPurgePaths(id, ""); len(got) != 1 || got[0] != bare {
+		t.Errorf("purge paths without a version = %v, want [%s]", got, bare)
+	}
+	got := VideoThumbnailPurgePaths(id, "0123456789abcdef")
+	if len(got) != 2 || got[0] != bare || got[1] != bare+"?v=0123456789abcdef" {
+		t.Errorf("purge paths with a version = %v, want the bare and the versioned URL", got)
+	}
+}

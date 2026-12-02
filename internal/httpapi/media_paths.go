@@ -24,6 +24,7 @@ const apiBasePath = mediaroute.APIBase
 
 var (
 	videoMediaPath             = mediaroute.Video
+	videoThumbnailPath         = mediaroute.VideoThumbnail
 	videoHLSChildPath          = mediaroute.HLSChild
 	videoRenditionDownloadPath = mediaroute.RenditionDownload
 	userImagePath              = mediaroute.UserImage

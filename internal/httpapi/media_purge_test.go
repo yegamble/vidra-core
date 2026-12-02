@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"sort"
@@ -106,12 +108,18 @@ func hlsVersionOf(t *testing.T, srv *Server, id string) string {
 // routes with and without ?audio=false, which is where the edge actually holds
 // them. And every surviving segment URL carries the ?v= generation tag, because
 // that is the URL the rewritten playlist sends players to.
+//
+// The poster is named TWICE: at the bare URL every feed and share link uses,
+// and at the ?v= URL of the bytes it holds right now. The second is what a
+// long-lived versioned entry would sit under, so a takedown that named only the
+// first would leave the image fetchable for as long as that entry lives.
 func wantVideoPurgePaths(t *testing.T, srv *Server, id string) []string {
 	t.Helper()
 	base := "/api/v1/videos/" + id
 	v := hlsVersionOf(t, srv, id)
 	want := []string{
 		base + "/thumbnail",
+		base + "/thumbnail?v=" + posterVersion("poster-bytes"),
 		base + "/original",
 		base + "/download/original",
 		base + "/download/audio",
@@ -122,6 +130,14 @@ func wantVideoPurgePaths(t *testing.T, srv *Server, id string) []string {
 	}
 	sort.Strings(want)
 	return want
+}
+
+// posterVersion is the version token of a poster holding exactly these bytes,
+// derived independently of the production helper so the assertion pins the
+// grammar (first 16 hex of the SHA-256) rather than restating the code.
+func posterVersion(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 // waitForPurge waits for the detached purge to finish. The purge is fired after

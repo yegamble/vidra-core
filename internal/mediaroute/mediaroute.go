@@ -96,3 +96,61 @@ func ChannelImage(handle, kind string) string {
 func PlaylistCover(playlistID uuid.UUID) string {
 	return APIBase + "/playlists/" + playlistID.String() + "/thumbnail"
 }
+
+// ThumbnailVersionParam is the query parameter carrying a video poster's
+// version token — the same letter the HLS children use, for the same job.
+const ThumbnailVersionParam = "v"
+
+// thumbnailVersionLen is how much of the digest the token keeps. 64 bits is far
+// more than telling one video's successive posters apart needs, and it keeps
+// the URL short; the token is a cache key, not an integrity claim.
+const thumbnailVersionLen = 16
+
+// ThumbnailVersion is the version token of a poster whose video_files.sha256
+// is sha256: the digest's first 16 hex characters, or "" when there is no
+// version to speak of.
+//
+// The column has two states that are NOT digests (migration 0106): ” for a row
+// not hashed yet, and the backfill's 'missing' sentinel for a row whose object
+// is gone. Neither names bytes, so neither may become a cache key. Rather than
+// listing those two, anything that is not a full lowercase hex SHA-256 — the
+// only thing the write paths record — yields no version: a third sentinel
+// added later then fails safe instead of being truncated into a token.
+func ThumbnailVersion(sha256 string) string {
+	if len(sha256) != 64 {
+		return ""
+	}
+	for i := 0; i < len(sha256); i++ {
+		if c := sha256[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return sha256[:thumbnailVersionLen]
+}
+
+// VideoThumbnail is the poster route, /api/v1/videos/<id>/thumbnail, carrying
+// the version token when there is one. An empty version is the bare URL every
+// feed, embed and share link already names.
+func VideoThumbnail(videoID uuid.UUID, version string) string {
+	p := Video(videoID, "/thumbnail")
+	if version == "" {
+		return p
+	}
+	return p + "?" + ThumbnailVersionParam + "=" + url.QueryEscape(version)
+}
+
+// VideoThumbnailPurgePaths names every URL one poster can be cached under: the
+// bare URL ALWAYS, plus the versioned URL of the bytes whose token is version.
+//
+// Both, because they are separate edge entries with separate lifetimes. The
+// versioned one is where a long-lived entry sits, so an invalidation that named
+// only the bare URL would leave a replaced or taken-down image fetchable for
+// as long as that entry lives. One function so that every purge site names the
+// same pair — the request-path snapshot and the queue's worker cannot drift.
+func VideoThumbnailPurgePaths(videoID uuid.UUID, version string) []string {
+	paths := []string{VideoThumbnail(videoID, "")}
+	if version != "" {
+		paths = append(paths, VideoThumbnail(videoID, version))
+	}
+	return paths
+}
