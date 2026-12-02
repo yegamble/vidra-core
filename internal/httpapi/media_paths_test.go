@@ -36,6 +36,8 @@ func TestMediaPathsMatchTheirRoutes(t *testing.T) {
 		{videoMediaPath(id, "/original"), "/api/v1/videos/:id/original"},
 		{videoMediaPath(id, "/webm"), "/api/v1/videos/:id/webm"},
 		{videoMediaPath(id, "/thumbnail"), "/api/v1/videos/:id/thumbnail"},
+		{videoThumbnailPath(id, ""), "/api/v1/videos/:id/thumbnail"},
+		{videoThumbnailPath(id, "0123456789abcdef"), "/api/v1/videos/:id/thumbnail"},
 		{videoMediaPath(id, "/storyboard.jpg"), "/api/v1/videos/:id/storyboard.jpg"},
 		{videoMediaPath(id, "/download/original"), "/api/v1/videos/:id/download/original"},
 		{videoMediaPath(id, "/download/webm"), "/api/v1/videos/:id/download/webm"},

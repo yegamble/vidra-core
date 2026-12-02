@@ -20,6 +20,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/media"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/observability"
 	"github.com/vidra/vidra-core/internal/pgconv"
 	"github.com/vidra/vidra-core/internal/processedupload"
@@ -345,7 +346,7 @@ type Service struct {
 	onUpdate             []func(context.Context, uuid.UUID, bool)
 	onMove               []func(ctx context.Context, videoID, fromChannelID uuid.UUID, wasFederated bool)
 	onDelete             []func(context.Context, uuid.UUID, uuid.UUID, bool)
-	onMediaReplaced      []func(context.Context, uuid.UUID, string)
+	onMediaReplaced      []func(context.Context, uuid.UUID, string, string)
 	onCaptionChange      []func(ctx context.Context, videoID uuid.UUID, storageKey string, deleted bool)
 	// anon shares anonymous callers' answers briefly (WithAnonymousCache);
 	// nil = every call reads the database.
@@ -550,7 +551,10 @@ func WithDeleteHook(fn func(context.Context, uuid.UUID, uuid.UUID, bool)) Option
 // WithMediaReplacedHook registers a callback invoked (best-effort) after a
 // video's poster or storyboard sprite is REPLACED IN PLACE at its stable
 // storage key. Passed the video id and the video_files kind ("thumbnail" or
-// "storyboard").
+// "storyboard"), and — for the poster — the version token of the bytes that
+// were DISPLACED ("" when there were none or they were never hashed). The old
+// token and not the new one, because the old poster is what a shared cache
+// holds under its versioned URL, and the write erases the only record of it.
 //
 // It exists for exactly one consumer: CDN invalidation. Both assets are served
 // from a URL that does not change when their bytes do
@@ -569,7 +573,7 @@ func WithDeleteHook(fn func(context.Context, uuid.UUID, uuid.UUID, bool)) Option
 // It fires only for a video an edge could actually be holding — public and
 // published, delivery.Request.Eligible's own fence — so a private video's
 // poster replacement spends nothing.
-func WithMediaReplacedHook(fn func(context.Context, uuid.UUID, string)) Option {
+func WithMediaReplacedHook(fn func(context.Context, uuid.UUID, string, string)) Option {
 	return func(s *Service) { s.onMediaReplaced = append(s.onMediaReplaced, fn) }
 }
 
@@ -594,13 +598,28 @@ func (s *Service) fireCaptionChange(ctx context.Context, videoID uuid.UUID, key 
 // fireMediaReplaced runs the replacement hooks for a video that an edge could be
 // holding. Best-effort and synchronous, like every other hook here: the hooks
 // themselves detach whatever needs detaching.
-func (s *Service) fireMediaReplaced(ctx context.Context, videoID uuid.UUID, kind, privacy, state string) {
+func (s *Service) fireMediaReplaced(ctx context.Context, videoID uuid.UUID, kind, replacedVersion, privacy, state string) {
 	if len(s.onMediaReplaced) == 0 || !edgeServableVideo(privacy, state) {
 		return
 	}
 	for _, hook := range s.onMediaReplaced {
-		hook(ctx, videoID, kind)
+		hook(ctx, videoID, kind, replacedVersion)
 	}
+}
+
+// ThumbnailVersion is the version token of the poster a video holds right now
+// (mediaroute.ThumbnailVersion of its recorded hash), or "" when it has no
+// poster or the poster has no usable hash.
+//
+// It is the cache key a versioned poster URL carries, so the two things that
+// need it are the ones that must agree: whatever names that URL, and whatever
+// invalidates it. A replacement reads it BEFORE its write for the second.
+func (s *Service) ThumbnailVersion(ctx context.Context, videoID uuid.UUID) string {
+	f, err := s.repo.GetVideoFileByKind(ctx, sqlcgen.GetVideoFileByKindParams{VideoID: videoID, Kind: "thumbnail"})
+	if err != nil {
+		return ""
+	}
+	return mediaroute.ThumbnailVersion(f.Sha256)
 }
 
 // edgeServableVideo is delivery.Request.Eligible's fence, re-derived here rather
@@ -1861,7 +1880,7 @@ func (s *Service) GenerateStoryboard(ctx context.Context, videoID uuid.UUID, ori
 	// invalidating a poster this instance cannot prove was public is the one
 	// error worth erring toward silence on.
 	if v, gerr := s.GetByID(ctx, videoID); gerr == nil {
-		s.fireMediaReplaced(ctx, videoID, "storyboard", v.Privacy, v.State)
+		s.fireMediaReplaced(ctx, videoID, "storyboard", "", v.Privacy, v.State)
 	}
 	return nil
 }
@@ -1889,6 +1908,9 @@ func (s *Service) SetThumbnail(ctx context.Context, ownerID, videoID uuid.UUID, 
 	}
 
 	key := thumbnailKey(videoID)
+	// Read before the row is rewritten: the displaced poster's versioned URL
+	// can only be named from the hash this delete is about to erase.
+	replaced := s.ThumbnailVersion(ctx, videoID)
 	if err := s.repo.DeleteVideoFilesByVideoAndKind(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindParams{
 		VideoID: videoID,
 		Kind:    "thumbnail",
@@ -1915,7 +1937,7 @@ func (s *Service) SetThumbnail(ctx context.Context, ownerID, videoID uuid.UUID, 
 	// keeps serving the old image until it is invalidated. AFTER the write
 	// commits, never before: a purge that raced the write would evict a copy and
 	// let the origin repopulate it from bytes that had not changed yet.
-	s.fireMediaReplaced(ctx, videoID, "thumbnail", v.Privacy, v.State)
+	s.fireMediaReplaced(ctx, videoID, "thumbnail", replaced, v.Privacy, v.State)
 	return file, nil
 }
 
@@ -1973,6 +1995,9 @@ func (s *Service) SetThumbnailFromFrame(ctx context.Context, ownerID, videoID uu
 	}
 	defer body.Close()
 	key := thumbnailKey(videoID)
+	// Read before the row is rewritten: the displaced poster's versioned URL
+	// can only be named from the hash this delete is about to erase.
+	replaced := s.ThumbnailVersion(ctx, videoID)
 	if err := s.repo.DeleteVideoFilesByVideoAndKind(ctx, sqlcgen.DeleteVideoFilesByVideoAndKindParams{
 		VideoID: videoID,
 		Kind:    "thumbnail",
@@ -1997,7 +2022,7 @@ func (s *Service) SetThumbnailFromFrame(ctx context.Context, ownerID, videoID uu
 	}
 	// Same stable key, same invalidation: a frame-pick replaces the poster's
 	// bytes at a URL nothing else changes (see SetThumbnail).
-	s.fireMediaReplaced(ctx, videoID, "thumbnail", v.Privacy, v.State)
+	s.fireMediaReplaced(ctx, videoID, "thumbnail", replaced, v.Privacy, v.State)
 	return file, nil
 }
 
