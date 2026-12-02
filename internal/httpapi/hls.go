@@ -184,6 +184,17 @@ func (s *Server) handleGetHLSFile(c *echo.Context) error {
 	if strings.HasSuffix(file, ".ts") {
 		contentType = contentTypeTS
 	}
+	// A byte range of an imported single-file rendition, named in the URL so
+	// it is an object in its own right. Only that tree has single files worth
+	// slicing; on every other shape the parameter means nothing.
+	var slice *objectSlice
+	if raw := c.QueryParam(hlsByteSliceParam); peertube && raw != "" {
+		parsed, ok := parseHLSByteSlice(raw)
+		if !ok {
+			return echo.NewHTTPError(http.StatusNotFound, "video not found")
+		}
+		slice = &parsed
+	}
 	// No mirror class: the pin ledger mirrors an HLS ladder as one directory
 	// CID, not per-segment objects, so there is no per-segment gateway URL to
 	// look up. Segments still qualify for a presigned redirect.
@@ -191,6 +202,7 @@ func (s *Server) handleGetHLSFile(c *echo.Context) error {
 		key:         key,
 		contentType: contentType,
 		class:       delivery.ClassHLSSegment,
+		slice:       slice,
 		eligible:    s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive),
 		versioned:   hlsVersionMatches(c, sp),
 		notFound:    "video not found",
