@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/jpeg"
 	"image/png"
+	"log/slog"
 
 	"golang.org/x/image/webp"
 )
@@ -50,7 +51,10 @@ func readConfig(f format, b []byte) (cfg image.Config, err error) {
 		cfg, err = webp.DecodeConfig(r)
 	}
 	if err != nil {
-		return cfg, fmt.Errorf("%w: reading header: %v", ErrUnsupported, err)
+		// The decoder's message stays out of the error: it can quote input bytes
+		// and callers log or echo errors.
+		slog.Debug("imagenorm: unreadable header", "err", err)
+		return cfg, fmt.Errorf("%w: header", ErrUnsupported)
 	}
 	return cfg, nil
 }
@@ -66,7 +70,8 @@ func decode(f format, b []byte) (img image.Image, err error) {
 		img, err = webp.Decode(r)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+		slog.Debug("imagenorm: undecodable image", "err", err)
+		return nil, fmt.Errorf("%w: decode", ErrUnsupported)
 	}
 	return img, nil
 }
@@ -97,4 +102,67 @@ func jpegBaseline(b []byte) bool {
 		p += 2 + n
 	}
 	return false
+}
+
+// maxScans caps the SOS segments in a JPEG. Decode time scales with the number
+// of scans, not pixels, and the decoder cannot be interrupted, so a file of a few
+// hundred KB with thousands of scans pins a CPU for minutes. Real progressive
+// encoders emit about 10 (libjpeg's default colour script is 10 scans; the
+// jpegtran and cjpeg -progressive outputs checked while writing this had 10), and
+// 64 leaves room for custom scripts.
+const maxScans = 64
+
+// jpegScans walks the whole marker stream once, in time linear in len(b), and
+// returns the number of SOS segments (stopping with a count over maxScans as soon
+// as the cap is passed). Entropy-coded data is skipped to the next real marker
+// (FF00 stuffing and RSTn are data). It fails closed: anything it cannot parse
+// reports ok=false, because an unparseable stream cannot be costed.
+func jpegScans(b []byte) (n int, ok bool) {
+	if len(b) < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+		return 0, false
+	}
+	for p := 2; ; {
+		for p+1 < len(b) && b[p] == 0xFF && b[p+1] == 0xFF { // fill bytes
+			p++
+		}
+		if p+2 > len(b) || b[p] != 0xFF {
+			return 0, false
+		}
+		m := b[p+1]
+		p += 2
+		switch {
+		case m == 0xD9:
+			return n, true
+		case m == 0x00:
+			return 0, false
+		case m == 0x01 || (m >= 0xD0 && m <= 0xD8): // standalone markers
+			continue
+		}
+		if p+2 > len(b) {
+			return 0, false
+		}
+		l := int(binary.BigEndian.Uint16(b[p:]))
+		if l < 2 || p+l > len(b) {
+			return 0, false
+		}
+		p += l
+		if m != 0xDA {
+			continue
+		}
+		if n++; n > maxScans {
+			return n, true
+		}
+		for { // entropy-coded data
+			i := bytes.IndexByte(b[p:], 0xFF)
+			if i < 0 || p+i+1 >= len(b) {
+				return 0, false
+			}
+			p += i
+			if nb := b[p+1]; nb == 0x00 || (nb >= 0xD0 && nb <= 0xD7) {
+				p += 2
+				continue
+			}
+			break
+		}
+	}
 }

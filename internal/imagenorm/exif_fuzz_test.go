@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"image"
+	"os"
 	"testing"
 
 	"golang.org/x/sync/semaphore"
@@ -29,9 +30,9 @@ func FuzzExifOrientation(f *testing.F) {
 // FuzzNormalize: no panic, and any success decodes to the reported size inside
 // the class bound. A small budget keeps hostile headers from allocating much.
 func FuzzNormalize(f *testing.F) {
-	ob, os := budget, slots
+	ob, osem := budget, slots
 	budget, slots = 64<<20, semaphore.NewWeighted(64<<20)
-	f.Cleanup(func() { budget, slots = ob, os })
+	f.Cleanup(func() { budget, slots = ob, osem })
 
 	j := encJPEG(f, quadrant(40, 24, 255))
 	f.Add(j, uint8(0))
@@ -42,6 +43,13 @@ func FuzzNormalize(f *testing.F) {
 	f.Add(b64(f, losslessWebPB64), uint8(4))
 	f.Add(b64(f, adam7PNGB64), uint8(0))
 	f.Add(forgedPNG(20000, 20000), uint8(0))
+	// Small seeds for the decoder paths the heavy fixtures cover (progressive CMYK,
+	// 16-bit Adam7, progressive RGB, 4:1:0), so the fuzzer can mutate them.
+	for i, n := range []string{"seed_prog_cmyk.jpg", "seed_rgb16_adam7.png", "seed_prog_rgb.jpg", "seed_410.jpg", "rgb2000p.jpg"} {
+		if b, err := os.ReadFile("testdata/" + n); err == nil && len(b) <= 1<<16 {
+			f.Add(b, uint8(i))
+		}
+	}
 	f.Fuzz(func(t *testing.T, data []byte, c uint8) {
 		if len(data) > 1<<16 {
 			return

@@ -29,14 +29,19 @@ func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 	case fmtJPEG:
 		cmyk := cfg.ColorModel == color.CMYKModel
 		switch {
-		case jpegBaseline(b) && cmyk:
+		case cmyk && jpegBaseline(b):
 			return 12
-		case jpegBaseline(b):
-			return 6
 		case cmyk:
 			return 24 // progressive coefficient planes, 4 components
 		}
-		return 16 // progressive 4:4:4: three int32 coefficient planes plus the image
+		bpp := int64(16) // progressive 4:4:4: three int32 coefficient planes plus the image
+		if jpegBaseline(b) {
+			bpp = 6
+		}
+		if cfg.ColorModel == color.RGBAModel {
+			bpp += 4 // RGB-encoded: the decoder keeps an extra RGBA copy
+		}
+		return bpp
 	case fmtPNG:
 		bpp := int64(6)
 		switch cfg.ColorModel {
@@ -56,6 +61,11 @@ func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 	return 12 // lossless, and lossy decoder scratch
 }
 
+// callFloor is a fixed per-call cost: decoder state, Huffman and scaler tables,
+// encoder buffers and the Result itself are paid however small the image is, and
+// thousands of tiny concurrent jobs add up.
+const callFloor = 512 << 10
+
 // weight is an upper bound on one Normalize call's total allocations, from the
 // header alone: the decode, then the resize (ApproxBiLinear pre-shrink to at most
 // 1.25x the output, CatmullRom's 32 B x outputWidth x sourceHeight float
@@ -64,11 +74,21 @@ func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 // clamped: a weight above the whole budget is refused (ErrTooLarge) by the caller.
 func weight(f format, b []byte, cfg image.Config, bw, bh int) int64 {
 	w, h := int64(cfg.Width), int64(cfg.Height)
+	// The decoder works in whole blocks: a JPEG's planes are rounded up to its MCU
+	// (at most 32x32 for any legal sampling) and a lossy WebP's to 16x16
+	// macroblocks, which for thin images dwarfs the pixel count. Only ever round up.
+	dw, dh := w, h
+	switch f {
+	case fmtJPEG:
+		dw, dh = (w+31)&^31, (h+31)&^31
+	case fmtWebP:
+		dw, dh = (w+15)&^15, (h+15)&^15
+	}
 	worst := resizeCost(w, h, int64(bw), int64(bh))
 	if f == fmtJPEG {
 		worst = max(worst, resizeCost(h, w, int64(bw), int64(bh)))
 	}
-	total := w*h*decodeBPP(f, b, cfg) + worst
+	total := dw*dh*decodeBPP(f, b, cfg) + worst + callFloor
 	return total + total/8 // headroom for allocations no formula tracks (e.g. the encoder's per-pixel boxing)
 }
 
@@ -90,11 +110,12 @@ func resizeCost(sw, sh, bw, bh int64) int64 {
 
 // acquire blocks for n bytes of budget; a done ctx is ErrBusy, never a hang.
 func acquire(ctx context.Context, sem *semaphore.Weighted, n int64) error {
+	// Already cancelled is the caller's own doing, not contention.
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%w: %v", ErrBusy, err)
+		return fmt.Errorf("imagenorm: %w", err)
 	}
 	if err := sem.Acquire(ctx, n); err != nil {
-		return fmt.Errorf("%w: %v", ErrBusy, err)
+		return ErrBusy
 	}
 	return nil
 }

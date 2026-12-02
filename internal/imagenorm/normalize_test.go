@@ -214,7 +214,7 @@ func TestPanicsAreRecoveredEverywhere(t *testing.T) {
 	} {
 		entryHook, decodeHook = func() {}, func() {}
 		set()
-		if _, err := Normalize(bg, Avatar, src); !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "boom") {
+		if _, err := Normalize(bg, Avatar, src); !errors.Is(err, ErrUnsupported) || strings.Contains(err.Error(), "boom") {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
@@ -326,8 +326,8 @@ func TestHostileCarriers(t *testing.T) {
 		if bytes.Contains(r.Data, []byte(secret)) {
 			t.Errorf("%s: payload survived", name)
 		}
-		if len(r.Data) > r.Width*r.Height*4+4096 {
-			t.Errorf("%s: output %d B is not bounded by its %dx%d pixels", name, len(r.Data), r.Width, r.Height)
+		if max := outputBound(r); len(r.Data) > max {
+			t.Errorf("%s: output %d B exceeds the %d B pixel-derived bound", name, len(r.Data), max)
 		}
 		decodeDims(t, r)
 	}
@@ -379,9 +379,9 @@ func TestUnreadableOrientationStillDecodes(t *testing.T) {
 // tinySem installs a limiter of exactly n bytes.
 func tinySem(t *testing.T, n int64) *semaphore.Weighted {
 	t.Helper()
-	ob, os := budget, slots
+	ob, osem := budget, slots
 	budget, slots = n, semaphore.NewWeighted(n)
-	t.Cleanup(func() { budget, slots = ob, os })
+	t.Cleanup(func() { budget, slots = ob, osem })
 	return slots
 }
 
@@ -424,7 +424,8 @@ func TestBudgetCancelledCtxIsBusy(t *testing.T) {
 	sem := tinySem(t, weightOf(t, Avatar, src))
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
-	if _, err := Normalize(ctx, Avatar, src); !errors.Is(err, ErrBusy) {
+	// Already cancelled: the caller's own cancellation, not "busy".
+	if _, err := Normalize(ctx, Avatar, src); !errors.Is(err, context.Canceled) || errors.Is(err, ErrBusy) {
 		t.Fatalf("pre-cancelled: %v", err)
 	}
 	_ = sem.Acquire(bg, budget)
@@ -474,6 +475,97 @@ func TestWeightAtTwentyFiveMegapixels(t *testing.T) {
 			if w := weight(sniff(src), src, c2, bw, bh); w <= budget {
 				t.Errorf("class %d %s: 25 MP weight %d MiB should be refused", c, name, w>>20)
 			}
+		}
+	}
+}
+
+// outputBound is a true upper bound on the encoded size of an image, derived
+// from its pixels alone. PNG: 4 B/px raw, one filter byte per row, deflate
+// stored-block framing (5 B per 16 KiB), plus 1 KiB of chunks. JPEG: at q85 each
+// of 3 components costs at most 2 B per pixel of the MCU-padded (16x16) frame,
+// plus 2 KiB of tables and headers. The real figures are far lower; the point is
+// that size follows pixels, never the input size.
+func outputBound(r Result) int {
+	w, h := r.Width, r.Height
+	if r.ContentType == "image/png" {
+		return 4*w*h + h + 5*(4*w*h/16384+1) + 1024
+	}
+	return 6*((w+15)&^15)*((h+15)&^15) + 2048
+}
+
+// scanSOS is a minimal SOS segment (1 component, spectral band 1..5) with no
+// entropy data after it.
+var scanSOS = []byte{0xFF, 0xDA, 0, 8, 1, 1, 0, 1, 5, 0}
+
+func withScans(t *testing.T, jpg []byte, n int) []byte {
+	t.Helper()
+	out := append([]byte{}, jpg[:len(jpg)-2]...)
+	for i := 0; i < n; i++ {
+		out = append(out, scanSOS...)
+	}
+	return append(out, 0xFF, 0xD9)
+}
+
+// Decode time scales with the number of scans, not pixels, and the decoder
+// cannot be interrupted: a scan count over the cap is refused up front, in time
+// linear in the file size.
+func TestJPEGScanCapRefusedFast(t *testing.T) {
+	prog, err := os.ReadFile("testdata/prog_444.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := jpegScans(prog); !ok || n < 2 || n > maxScans {
+		t.Fatalf("a normal progressive file must be under the cap: n=%d ok=%v", n, ok)
+	}
+	r := mustNormalize(t, Avatar, prog)
+	decodeDims(t, r)
+	for _, n := range []int{maxScans + 1, 50000} {
+		src := withScans(t, prog, n)
+		start := time.Now()
+		_, err := Normalize(bg, Avatar, src)
+		if !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%d extra scans: err = %v", n, err)
+		}
+		if d := time.Since(start); d > 100*time.Millisecond {
+			t.Errorf("%d extra scans took %v to refuse", n, d)
+		}
+	}
+}
+
+func TestJPEGWalkFailsClosed(t *testing.T) {
+	prog, _ := os.ReadFile("testdata/prog_444.jpg")
+	for name, b := range map[string][]byte{
+		"truncated":       prog[:len(prog)/2],
+		"junk in header":  append(append([]byte{}, prog[:2]...), append([]byte{0x12, 0x34}, prog[2:]...)...),
+		"no EOI":          prog[:len(prog)-2],
+		"segment overrun": append(append([]byte{}, prog[:2]...), 0xFF, 0xE1, 0xFF, 0xFF, 1, 2),
+	} {
+		if _, ok := jpegScans(b); ok {
+			t.Errorf("%s: walk accepted an unparseable stream", name)
+		}
+	}
+}
+
+func TestInputSizeCap(t *testing.T) {
+	old := maxInputBytes
+	maxInputBytes = 100
+	t.Cleanup(func() { maxInputBytes = old })
+	if _, err := Normalize(bg, Avatar, encPNG(t, quadrant(100, 100, 255))); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Errors reach logs and, through careless callers, clients: no budget figures,
+// dimensions, decoder messages or panic values in them.
+func TestErrorStringsAreBare(t *testing.T) {
+	small := encPNG(t, quadrant(100, 100, 255))
+	tinySem(t, weightOf(t, Avatar, small)-1)
+	_, over := Normalize(bg, Avatar, small)
+	_, huge := Normalize(bg, Avatar, forgedPNG(20000, 20000))
+	_, bad := Normalize(bg, Avatar, small[:len(small)/2])
+	for name, err := range map[string]error{"over budget": over, "dimensions": huge, "truncated": bad} {
+		if err == nil || strings.ContainsAny(err.Error(), "0123456789") || strings.Contains(err.Error(), "EOF") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

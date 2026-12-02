@@ -8,11 +8,26 @@
 // metadata and non-image bytes do not survive, and output size is bounded by the
 // pixel count, never by the input size.
 //
-// Preconditions and limits callers must respect:
+// Preconditions for callers (these gate the WIRING changes, not this package):
+//   - Rate-limit uploads per user at the handler; this package bounds one call's
+//     cost, not how many calls an attacker makes.
+//   - Never echo err.Error() to clients; map the sentinels (ErrUnsupported,
+//     ErrTooLarge, ErrBusy) to responses. Errors here carry no input-derived text
+//     but are still internal.
+//   - Serve the result with the Result's content type and
+//     "X-Content-Type-Options: nosniff" (pixels themselves can carry data).
+//   - The budget bounds allocation, not resident memory (freed memory is
+//     reclaimed at the next GC): give the process a memory limit (GOMEMLIMIT)
+//     comfortably above the budget.
+//   - Admission is FIFO, so one large job delays the small ones queued behind it.
+//   - Input is assumed to be capped by the caller; this package additionally
+//     refuses anything over maxInputBytes and refuses JPEGs with more than
+//     maxScans scans, because decode time scales with scans and cannot be
+//     interrupted.
+//
+// Behaviour and limits:
 //   - Normalize is NOT byte-idempotent: re-running it recompresses a JPEG. Run it
 //     exactly once per stored image and record that you did.
-//   - Pixels themselves can carry data. Serve the result with the Result's
-//     content type and "X-Content-Type-Options: nosniff".
 //   - Input is sniffed by magic bytes (JPEG, PNG, WebP); size is checked from the
 //     format decoder's own header parse (side <= 8192 px, <= 25 MP) before any
 //     pixel is allocated.
@@ -24,9 +39,9 @@
 //   - A process-wide 512 MiB budget bounds concurrent decodes. A call's weight is
 //     an upper bound on its allocations derived from the header, and is never
 //     clamped: a 25 MP baseline JPEG or 8-bit PNG fits as every class, while an
-//     image whose weight exceeds the whole budget (for example a 25 MP
-//     progressive or CMYK JPEG, or a 25 MP 16-bit or interlaced PNG) is refused
-//     with ErrTooLarge.
+//     image whose weight exceeds the whole budget (for example a large
+//     progressive CMYK JPEG, a 16-bit or interlaced PNG near 25 MP, or the
+//     biggest Banner-class progressive JPEGs) is refused with ErrTooLarge.
 package imagenorm
 
 import (
@@ -41,6 +56,7 @@ import (
 	"log/slog"
 	"math"
 	"runtime/debug"
+	"sync"
 
 	xdraw "golang.org/x/image/draw"
 )
@@ -73,6 +89,11 @@ var (
 	ErrBusy = errors.New("imagenorm: decoder busy")
 )
 
+// maxInputBytes is the package's own ceiling on input size. Callers enforce
+// their own, tighter, upload caps; this only guarantees that nothing here scans
+// or decodes an unbounded body. A 25 MP image is far below it even uncompressed.
+var maxInputBytes = 128 << 20
+
 const (
 	maxSide   = 8192
 	maxPixels = 25_000_000
@@ -81,6 +102,8 @@ const (
 
 // Test hooks: entryHook runs at the top (header parsing included), decodeHook
 // inside the decode slot; tests use them to inject panics.
+var stackOnce sync.Once
+
 var (
 	entryHook  = func() {}
 	decodeHook = func() {}
@@ -104,8 +127,14 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	// bytes and a panic must cost one upload, not the process.
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("imagenorm: recovered panic", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-			res, err = Result{}, fmt.Errorf("%w: decoder panic: %v", ErrUnsupported, r)
+			// The panic value can quote input bytes, so it never enters the
+			// error. The stack is logged once per process: hostile input must
+			// not be able to amplify the log.
+			stackOnce.Do(func() {
+				slog.Error("imagenorm: first recovered panic", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			})
+			slog.Warn("imagenorm: recovered decoder panic")
+			res, err = Result{}, fmt.Errorf("%w: decoder panic", ErrUnsupported)
 		}
 	}()
 	entryHook()
@@ -113,6 +142,9 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	bw, bh, ok := bound(class)
 	if !ok {
 		return Result{}, fmt.Errorf("imagenorm: unknown class %d", class)
+	}
+	if len(src) > maxInputBytes {
+		return Result{}, fmt.Errorf("%w: input size", ErrTooLarge)
 	}
 	f := sniff(src)
 	if f == fmtUnknown {
@@ -125,10 +157,15 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 		return Result{}, err
 	}
 	if cfg.Width < 1 || cfg.Height < 1 {
-		return Result{}, fmt.Errorf("%w: %dx%d", ErrUnsupported, cfg.Width, cfg.Height)
+		return Result{}, fmt.Errorf("%w: dimensions", ErrUnsupported)
 	}
 	if tooLarge(cfg.Width, cfg.Height) {
-		return Result{}, fmt.Errorf("%w: %dx%d", ErrTooLarge, cfg.Width, cfg.Height)
+		return Result{}, fmt.Errorf("%w: dimensions", ErrTooLarge)
+	}
+	if f == fmtJPEG {
+		if scans, ok := jpegScans(src); !ok || scans > maxScans {
+			return Result{}, fmt.Errorf("%w: scan structure", ErrUnsupported)
+		}
 	}
 	if f == fmtWebP && webpAnimated(src) {
 		return Result{}, fmt.Errorf("%w: animated WebP", ErrUnsupported)
@@ -136,7 +173,7 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 
 	sem, n := slots, weight(f, src, cfg, bw, bh)
 	if n > budget {
-		return Result{}, fmt.Errorf("%w: needs ~%d MiB of the %d MiB decode budget", ErrTooLarge, n>>20, budget>>20)
+		return Result{}, fmt.Errorf("%w: decode budget", ErrTooLarge)
 	}
 	if err := acquire(ctx, sem, n); err != nil {
 		return Result{}, err
@@ -149,7 +186,7 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 		return Result{}, err
 	}
 	if tooLarge(img.Bounds().Dx(), img.Bounds().Dy()) {
-		return Result{}, fmt.Errorf("%w: decoded %v", ErrTooLarge, img.Bounds())
+		return Result{}, fmt.Errorf("%w: decoded dimensions", ErrTooLarge)
 	}
 	orient := 1
 	if f == fmtJPEG {
