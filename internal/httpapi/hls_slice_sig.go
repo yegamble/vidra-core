@@ -80,8 +80,11 @@ func (g *hlsSliceSigner) verify(sig, videoID, version, file string, s objectSlic
 // the playlist rewrite and the edge emit — br, bs, v, pt and the edge-origin
 // marker — each at most once. Raw, because an escaped or repeated parameter
 // would decode to the same request under a different cache key. v and the
-// marker have one legal value each; pt is opaque here and a request carrying
-// one is never shared-cached.
+// marker have one legal value each. pt is opaque here and a request carrying
+// one is never shared-cached — which is exactly why it may not arrive WITH the
+// marker: no redirect sends a credentialed request to the edge, so that pair
+// is only ever a caller cycling pt values to make the edge miss, and read the
+// origin, once per value.
 func hlsSliceQuery(rawQuery, version string) (br, bs string, ok bool) {
 	seen := map[string]bool{}
 	for _, pair := range strings.Split(rawQuery, "&") {
@@ -107,6 +110,9 @@ func hlsSliceQuery(rawQuery, version string) (br, bs string, ok bool) {
 		default:
 			return "", "", false
 		}
+	}
+	if seen[playbackTokenParam] && seen[delivery.EdgeOriginParam] {
+		return "", "", false
 	}
 	return br, bs, seen[hlsByteSliceParam] && seen[hlsSliceSigParam]
 }

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,8 +54,24 @@ func TestHLSServesAByteSliceOfAnImportedRenditionAsAWholeObject(t *testing.T) {
 	}
 
 	// Anything that is not a slice of the stored object is a miss, never a
-	// truncated 200 a cache would keep.
-	for _, bad := range []string{"5_5", "9_1", "0_0", "-1_2", "x", "1_2_3", "0_67108865"} {
+	// truncated 200 a cache would keep. The first two are SIGNED, so it is the
+	// object's own bounds that refuse them and not the missing signature.
+	version := regexp.MustCompile(`&v=([^&]+)`).FindStringSubmatch(slice)
+	if version == nil {
+		t.Fatalf("slice URL carries no generation: %s", slice)
+	}
+	for _, past := range []objectSlice{{offset: 5, length: 5}, {offset: 9, length: 1}} {
+		sig := srv.hlsSlices.sign(id, version[1], "v1-720-fragmented.mp4", past)
+		url := fmt.Sprintf("%s?br=%d_%d&bs=%s&v=%s", base, past.offset, past.length, sig, version[1])
+		rec := getHLS(srv, url, "")
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("signed slice past the object %+v = %d, want 404", past, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+			t.Errorf("signed slice past the object %+v Cache-Control = %q, want no-store", past, cc)
+		}
+	}
+	for _, bad := range []string{"0_0", "-1_2", "x", "1_2_3", "0_67108865"} {
 		rec := getHLS(srv, base+"?br="+bad, "")
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("br=%s = %d, want 404", bad, rec.Code)
@@ -251,9 +268,15 @@ func TestHLSSliceServesOnlyRangesThePlaylistDeclares(t *testing.T) {
 		"empty pair":                      good + "&",
 		"another generation":              file + "?" + strings.Split(query, "&v=")[0] + "&v=other",
 		"another file":                    strings.Replace(good, "v1-720-fragmented.mp4", "v1-init.mp4", 1),
+		"token through the edge":          good + "&pt=x&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue,
+		"wrong edge marker":               good + "&" + delivery.EdgeOriginParam + "=other",
 	} {
-		if rec := getWith(srv, bad, "", ""); rec.Code != http.StatusNotFound {
+		rec := getWith(srv, bad, "", "")
+		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %s = %d, want 404", name, bad, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+			t.Errorf("%s: Cache-Control = %q, want no-store", name, cc)
 		}
 	}
 	// With no br the file is the ordinary Range-served object it always was.
