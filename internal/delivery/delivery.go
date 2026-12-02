@@ -168,9 +168,19 @@ const (
 // later (docs/productionization/risks.md section 6).
 const (
 	CacheSharedVersionedImmutable = "public, max-age=31536000, immutable"
-	CacheSharedStableRevalidate   = "public, max-age=0, must-revalidate"
-	CacheSharedShortLived         = "public, max-age=300, must-revalidate"
-	CacheSharedLongLived          = "public, max-age=3600, must-revalidate"
+
+	// CacheVersionedPoster and its shared twin are for a poster URL whose ?v=
+	// names the bytes being served. NOT immutable, although the URL names one
+	// set of bytes: the poster object is overwritten in place, so a moderation
+	// takedown has to be able to pull it, and a browser never rechecks an
+	// immutable entry. A day is what a browser — which no purge reaches — may
+	// keep it; the year is s-maxage, read only by the shared cache, and the
+	// only shared cache handed this header is the edge a purge can empty.
+	CacheVersionedPoster        = "private, max-age=86400"
+	CacheSharedVersionedPoster  = "public, max-age=86400, s-maxage=31536000"
+	CacheSharedStableRevalidate = "public, max-age=0, must-revalidate"
+	CacheSharedShortLived       = "public, max-age=300, must-revalidate"
+	CacheSharedLongLived        = "public, max-age=3600, must-revalidate"
 )
 
 // EdgeOriginParam is the query parameter the API mints into every CDN edge URL
@@ -316,6 +326,7 @@ type Resolver interface {
 //
 //	credentialed request   → no-store, whatever the class
 //	versioned HLS URL      → immutable for a year
+//	versioned poster URL   → a day in a browser, a year at the edge
 //	stable HLS URL         → revalidate every time
 //	whole-file media       → an hour, revalidated
 //	everything else        → five minutes, revalidated
@@ -348,6 +359,17 @@ func CacheControl(class Class, versioned, credentialed, shared bool) string {
 			return CacheSharedStableRevalidate
 		}
 		return CacheStableRevalidate
+	case ClassThumbnail:
+		if versioned && shared {
+			return CacheSharedVersionedPoster
+		}
+		if versioned {
+			return CacheVersionedPoster
+		}
+		if shared {
+			return CacheSharedShortLived
+		}
+		return CacheShortLived
 	case ClassOriginal, ClassWebM, ClassAudio, ClassDownload:
 		if shared {
 			return CacheSharedLongLived

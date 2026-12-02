@@ -321,6 +321,8 @@ func TestCacheControlPolicy(t *testing.T) {
 		{ClassAudio, false, false, CacheLongLived},
 		{ClassDownload, false, false, CacheLongLived},
 		{ClassThumbnail, false, false, CacheShortLived},
+		{ClassThumbnail, true, false, CacheVersionedPoster},
+		{ClassThumbnail, true, true, CacheNoStore},
 		{ClassStoryboard, false, false, CacheShortLived},
 		{ClassStoryboardVTT, false, false, CacheShortLived},
 		{ClassCaption, false, false, CacheShortLived},

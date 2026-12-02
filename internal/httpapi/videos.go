@@ -1688,18 +1688,27 @@ func (s *Server) handleGetVideoThumbnail(c *echo.Context) error {
 	if err != nil {
 		return videoError(err)
 	}
-	// The public thumbnail URL is stable and owners can replace its bytes, so it
-	// cannot honestly be immutable: the delivery policy gives it a short
+	// The bare thumbnail URL is stable and owners can replace its bytes, so it
+	// cannot honestly be long-lived: the delivery policy gives it a short
 	// browser-private reuse window, and never retains authenticated or
-	// password-token media.
-	return s.serveMediaAsset(c, mediaAsset{
+	// password-token media. Only the URL that names this row's bytes earns more
+	// (thumbnail_version.go).
+	a := mediaAsset{
 		key:         f.StorageKey,
 		contentType: f.ContentType,
 		class:       delivery.ClassThumbnail,
 		mirrorClass: ipfsmirror.ClassThumbnail,
 		eligible:    s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive),
 		notFound:    "video not found",
-	})
+	}
+	switch verdict, canonical := s.posterVersionVerdict(c, id, f.Sha256, a.eligible); verdict {
+	case posterVersionStale:
+		c.Response().Header().Set("Cache-Control", delivery.CacheNoStore)
+		return c.Redirect(http.StatusTemporaryRedirect, canonical)
+	case posterVersionCurrent:
+		a.versioned, a.pinnedSHA256 = true, f.Sha256
+	}
+	return s.serveMediaAsset(c, a)
 }
 
 // serveStoredObjectNamed is the API-PROXY delivery source in code — the
