@@ -902,19 +902,19 @@ type DerivedFacts interface {
 	GetVideoByID(ctx context.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, error)
 }
 
-// derivedReadTimeout bounds the reads the after-half makes on a context that
-// has been detached from its caller.
-const derivedReadTimeout = 10 * time.Second
+// derivedTimeout bounds the after-half — two reads and one insert — on a
+// context that has been detached from its caller.
+const derivedTimeout = 10 * time.Second
 
 // DerivedChange brackets a write that changes a video's DERIVED assets — the
 // per-rendition and audio downloads and the WebM alternate — and purges the
 // routes that serve them. Call it BEFORE the write; call what it returns AFTER.
 //
 // Those routes are unversioned (/download/hls/<height>, /download/audio, /webm,
-// /download/webm) over objects every transcode regenerates, so a re-encode or
-// an invalidation changes their bytes — or removes them — under a URL the edge
-// still holds. The ladder's own children are not in this set and do not need
-// to be: they carry the generation's ?v= tag.
+// /download/webm) over objects every transcode regenerates, so a re-encode, an
+// invalidation or a dead-lettered job changes their bytes — or removes them —
+// under a URL the edge still holds. The ladder's own children are not in this
+// set and do not need to be: they carry the generation's ?v= tag.
 //
 // IT IS TWO HALVES because neither moment can name the whole set. Before the
 // write is the only time the superseded heights are still in the rows (a
@@ -927,29 +927,54 @@ const derivedReadTimeout = 10 * time.Second
 // or visibility meanwhile. A video that is not public at that point either
 // never was at the edge or left it through its own departure purge.
 //
+// THE PURGE IS QUEUED, NOT MADE. The caller is a transcode worker, and the
+// moment it is most likely to be here is the one where it is draining for a
+// shutdown: a goroutine started then is not a promise, and a sequential pass
+// over a tall ladder against a slow edge would hold a worker slot for minutes.
+// One insert, due at once, costs the queue's drain interval in latency and
+// survives the process.
+//
+// A READ THAT FAILS IS NOT A REASON TO PURGE NOTHING. Whatever could not be
+// enumerated is replaced by the routes any video may have (the WebM pair and
+// the audio download), the job is recorded as an incomplete set, and the
+// failure is logged with the video id.
+//
 // Nil-receiver safe and free without a CDN: no read is made.
 func (s *Service) DerivedChange(ctx context.Context, q DerivedFacts, videoID uuid.UUID) func(context.Context) {
 	if s == nil || q == nil {
 		return func(context.Context) {}
 	}
-	// A failed read leaves before empty: the after-half still names what
-	// exists then, which is the larger part of the set in every case but a
-	// shrinking ladder.
-	before, _ := q.ListVideoDownloadFacts(ctx, videoID)
+	before, beforeErr := q.ListVideoDownloadFacts(ctx, videoID)
+	if beforeErr != nil {
+		s.logger.WarnContext(ctx, "cdn purge: derived assets could not be read before a transcode write; superseded renditions may stay at the edge",
+			"video_id", videoID, "error", beforeErr.Error())
+	}
 	return func(ctx context.Context) {
 		// Detached: the write this follows has already happened, and the
 		// worker's context is cancelled at exactly the moment a shutdown
 		// interrupts a drain.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), derivedReadTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), derivedTimeout)
 		defer cancel()
-		v, err := q.GetVideoByID(rctx, videoID)
+		v, err := q.GetVideoByID(ctx, videoID)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (v.Privacy != "public" || v.State != "published")) {
 			return
 		}
 		// Any other read error purges anyway: a few calls for a video no edge
 		// holds are cheaper than an hour of a superseded encode.
-		after, _ := q.ListVideoDownloadFacts(rctx, videoID)
-		s.PurgeDetached(ctx, DerivedPaths(videoID, before, after), true)
+		if err != nil {
+			s.logger.WarnContext(ctx, "cdn purge: video could not be read after a transcode write; purging its derived assets unfenced",
+				"video_id", videoID, "error", err.Error())
+		}
+		after, afterErr := q.ListVideoDownloadFacts(ctx, videoID)
+		if afterErr != nil {
+			s.logger.WarnContext(ctx, "cdn purge: derived assets could not be read after a transcode write; purging the worst case",
+				"video_id", videoID, "error", afterErr.Error())
+			// Heights are the one thing that cannot be guessed; before's are
+			// kept, and its playlist is assumed so they are named.
+			after = sqlcgen.ListVideoDownloadFactsRow{HasWebm: true, HasPlaylist: true}
+			before.HasPlaylist = true
+		}
+		s.EnqueueRetry(ctx, DerivedPaths(videoID, before, after), beforeErr == nil && afterErr == nil, 0)
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v5"
+
+	"github.com/vidra/vidra-core/internal/delivery"
 )
 
 // This file classifies routes by SHAPE rather than by feature, because two
@@ -111,9 +113,34 @@ func isStreamingRoute(c *echo.Context) bool {
 // advertises HEAD for these routes; without a registration a HEAD (download
 // helpers send one per segment) fell to the group's not-found handler on the API
 // budget, so such a viewer 429'd their own search and page loads.
+//
+// Every media read also goes through unstorableErrors.
 func mediaGET(g *echo.Group, path string, h echo.HandlerFunc, m ...echo.MiddlewareFunc) {
+	h = unstorableErrors(h)
 	g.GET(path, h, m...)
 	g.HEAD(path, headOf(h), m...)
+}
+
+// unstorableErrors marks a media route's error answer "private, no-store" when
+// the handler stated no cache policy for it.
+//
+// The object-missing 404 already says so (mediaObjectNotFound). The ones that
+// did not are the errors raised BEFORE any object is looked for: an unknown id,
+// a video held for its transcode, a scheduled, quarantined or private one, a
+// rendition that does not exist yet. Each went out with no Cache-Control at
+// all, which leaves the lifetime to the cache — and a shared cache that stores
+// negative answers by default then hides the media behind that 404 after the
+// video publishes or the transcode lands. It fills a gap and never overrides:
+// a handler that chose a policy for its error keeps it.
+func unstorableErrors(h echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		err := h(c)
+		var he *echo.HTTPError
+		if errors.As(err, &he) && he.Code >= http.StatusBadRequest && c.Response().Header().Get("Cache-Control") == "" {
+			c.Response().Header().Set("Cache-Control", delivery.CacheNoStore)
+		}
+		return err
+	}
 }
 
 // headOf runs the GET handler with a body-refusing writer: headers and status

@@ -281,7 +281,8 @@ func WithCompletionHook(fn func(ctx context.Context, videoID uuid.UUID)) Option 
 }
 
 // WithDerivedChangeHook registers a two-phase bracket around every write that
-// changes a video's derived assets: fn is called BEFORE the write and the
+// changes a video's derived assets — Invalidate, a stored ladder, and the
+// dead-letter that blanks a serving one: fn is called BEFORE the write and the
 // function it returns is called AFTER it, whether or not the write succeeded
 // (a write that failed halfway has still deleted rows).
 //
@@ -304,12 +305,11 @@ func (s *Service) derivedChange(ctx context.Context, videoID uuid.UUID, write fu
 	if s.onDerivedChange == nil {
 		return write()
 	}
-	after := s.onDerivedChange(ctx, videoID)
-	err := write()
-	if after != nil {
-		after(ctx)
+	// Deferred so the after-half runs however write leaves, a panic included.
+	if after := s.onDerivedChange(ctx, videoID); after != nil {
+		defer after(ctx)
 	}
-	return err
+	return write()
 }
 
 // WithFailureHook registers a best-effort callback fired after a transcode job is
@@ -852,7 +852,9 @@ func (s *Service) runTarget(ctx context.Context, row sqlcgen.ClaimDueTranscodeJo
 		if err != nil {
 			return &targetRunError{target: TargetWebVideo, err: err}
 		}
-		if err := s.derivedChange(ctx, row.VideoID, func() error { return s.storeWebVideos(ctx, row.VideoID, files) }); err != nil {
+		// No derived-change bracket: on its own this store writes only kind
+		// 'rendition' file rows, which no edge-cacheable route reads.
+		if err := s.storeWebVideos(ctx, row.VideoID, files); err != nil {
 			return &targetRunError{target: TargetWebVideo, err: err}
 		}
 	}
@@ -1010,7 +1012,13 @@ func (s *Service) recordFailure(ctx context.Context, row sqlcgen.ClaimDueTransco
 		if affectsHLS {
 			// Not an Upsert: a failure knows nothing about what format the last
 			// successful transcode wrote, and must not rewrite that record.
-			_ = s.repo.MarkStreamingPlaylistFailed(bookkeeping, row.VideoID)
+			//
+			// Bracketed: on a ladder that was serving, this blanks the playlist
+			// the per-rendition and audio downloads resolve through — they go
+			// from 200 to 404 at the origin with no store having run.
+			_ = s.derivedChange(bookkeeping, row.VideoID, func() error {
+				return s.repo.MarkStreamingPlaylistFailed(bookkeeping, row.VideoID)
+			})
 		}
 		// Best-effort terminal-failure hook: release a publish-after-transcode
 		// hold so the video publishes from its (playable) original rather than

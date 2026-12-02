@@ -24,10 +24,15 @@ func (b *derivedBracket) hook(_ context.Context, id uuid.UUID) func(context.Cont
 	return func(context.Context) { b.events = append(b.events, "after:"+b.heights(id)) }
 }
 
+// heights is the ladder as a download route would find it: the rungs, and
+// "!" when the playlist that makes them servable is not ready.
 func (b *derivedBracket) heights(id uuid.UUID) string {
 	out := ""
 	for _, r := range b.repo.renditions[id] {
 		out += string(rune('0' + r.Height/100))
+	}
+	if sp, ok := b.repo.playlists[id]; ok && sp.State != PlaylistReady {
+		out += "!"
 	}
 	return out
 }
@@ -101,5 +106,42 @@ func TestDerivedChangeHookFiresOncePerRunAndNotForAFailedEncode(t *testing.T) {
 	}
 	if len(b2.events) != 0 {
 		t.Fatalf("bracket opened for an encode that wrote nothing: %v", b2.events)
+	}
+}
+
+// A dead-lettered job blanks the playlist of a ladder that was serving: the
+// derived downloads stop existing with no store at all, so the bracket must be
+// around that write too. A job that will be retried changes nothing yet.
+func TestDerivedChangeHookBracketsADeadLetter(t *testing.T) {
+	repo, id := newFakeRepo(), uuid.New()
+	seededLadder(repo, id)
+	b := &derivedBracket{repo: repo}
+	svc := NewService(repo, &fakeTranscoder{err: media.NewPermanentError("no decodable stream")}, WithDerivedChangeHook(b.hook))
+	if err := svc.Enqueue(context.Background(), id, "web-videos/x.mp4"); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	if _, err := svc.DrainJobs(context.Background(), 1); err != nil {
+		t.Fatalf("DrainJobs: %v", err)
+	}
+	if want := []string{"before:2", "after:2!"}; !slices.Equal(b.events, want) {
+		t.Fatalf("bracket = %v, want %v", b.events, want)
+	}
+}
+
+// The standalone web-video store writes only kind 'rendition' file rows, which
+// no cacheable route reads: it opens no bracket.
+func TestDerivedChangeHookIgnoresAStandaloneWebVideoStore(t *testing.T) {
+	repo, id := newFakeRepo(), uuid.New()
+	b := &derivedBracket{repo: repo}
+	tc := &fakeTargetTranscoder{webResult: []media.WebVideoResult{{Height: 400, Width: 640, StorageKey: "web-videos/400p.mp4"}}}
+	svc := NewService(repo, tc, WithDerivedChangeHook(b.hook))
+	if _, err := svc.EnqueueTarget(context.Background(), id, "web-videos/x.mp4", TargetWebVideo); err != nil {
+		t.Fatalf("EnqueueTarget: %v", err)
+	}
+	if n, err := svc.DrainJobs(context.Background(), 1); err != nil || n != 1 {
+		t.Fatalf("DrainJobs = (%d, %v), want (1, nil)", n, err)
+	}
+	if len(b.events) != 0 {
+		t.Fatalf("bracket opened for a store no cacheable route reads: %v", b.events)
 	}
 }
