@@ -49,6 +49,11 @@ type mediaAsset struct {
 	// video_files row), else 0. serveMediaAsset measures the rest itself — see
 	// edgeObjectSize.
 	size int64
+	// slice, when set, serves only that byte range of the object, as a
+	// complete response (hlsByteSliceParam). It is honoured by the api-proxy
+	// source alone: a presigned URL addresses the whole object, so a slice is
+	// never offered one.
+	slice *objectSlice
 	// eligible is the caller's public-and-published assertion. See above.
 	eligible bool
 	// versioned reports a generation-versioned request URL (HLS only today).
@@ -173,6 +178,11 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 		MirrorClass:  string(a.mirrorClass),
 		ContentType:  a.contentType,
 	}
+	if a.slice != nil {
+		// The resolver declines to presign without a key, and the edge fence
+		// weighs what the edge would actually store: the slice.
+		req.ObjectKey, a.size = "", a.slice.length
+	}
 	req.Size = s.edgeObjectSize(c.Request().Context(), a, req)
 	if a.filename != "" {
 		req.ContentDisposition = attachmentHeader(a.filename)
@@ -196,12 +206,12 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 		if req.ContentDisposition != "" {
 			header.Set(echo.HeaderContentDisposition, req.ContentDisposition)
 		}
-		return s.serveStoredObjectNamed(c, a.key, a.contentType, a.notFound)
+		return s.serveStoredObjectSlice(c, a.key, a.contentType, a.notFound, a.slice)
 	}
 	// Unreachable: Resolve always terminates with the api-proxy source. Serving
 	// the bytes is the only safe interpretation if that contract were ever
 	// broken, so say so rather than 500.
-	return s.serveStoredObjectNamed(c, a.key, a.contentType, a.notFound)
+	return s.serveStoredObjectSlice(c, a.key, a.contentType, a.notFound, a.slice)
 }
 
 // edgeObjectSize is the size the resolver's edge fence compares against the

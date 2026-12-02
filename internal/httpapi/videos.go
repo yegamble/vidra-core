@@ -1714,6 +1714,13 @@ func (s *Server) handleGetVideoThumbnail(c *echo.Context) error {
 // carries the store's validators (storage.ObjectValidators); only a plain
 // reader degrades to a full-body 200.
 func (s *Server) serveStoredObjectNamed(c *echo.Context, key, contentType, notFoundMsg string) error {
+	return s.serveStoredObjectSlice(c, key, contentType, notFoundMsg, nil)
+}
+
+// serveStoredObjectSlice is serveStoredObjectNamed for a byte range of the
+// object answered as a complete response (see hlsByteSliceParam); a nil slice
+// is the whole object. A slice that is not wholly inside the object is a 404.
+func (s *Server) serveStoredObjectSlice(c *echo.Context, key, contentType, notFoundMsg string, slice *objectSlice) error {
 	if s.media == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "media storage not configured")
 	}
@@ -1737,6 +1744,14 @@ func (s *Server) serveStoredObjectNamed(c *echo.Context, key, contentType, notFo
 		if err != nil {
 			return err
 		}
+		if slice != nil {
+			if slice.offset+slice.length > info.Size() {
+				return mediaObjectNotFound(c, notFoundMsg)
+			}
+			http.ServeContent(c.Response(), c.Request(), info.Name(), info.ModTime(),
+				io.NewSectionReader(file, slice.offset, slice.length))
+			return nil
+		}
 		http.ServeContent(c.Response(), c.Request(), info.Name(), info.ModTime(), file)
 		return nil
 	}
@@ -1759,12 +1774,34 @@ func (s *Server) serveStoredObjectNamed(c *echo.Context, key, contentType, notFo
 		var modTime time.Time
 		if v, ok := rc.(storage.ObjectValidators); ok {
 			if tag := v.ETag(); tag != "" {
+				// A slice is a different representation of the same object
+				// version, so it must not share the whole object's tag.
+				if slice != nil {
+					tag += "-" + strconv.FormatInt(slice.offset, 10) + "_" + strconv.FormatInt(slice.length, 10)
+				}
 				c.Response().Header().Set("ETag", `"`+tag+`"`)
 			}
 			modTime = v.ModTime()
 		}
+		if slice != nil {
+			section, err := newSliceReadSeeker(rs, *slice)
+			if errors.Is(err, errSliceOutOfRange) {
+				return mediaObjectNotFound(c, notFoundMsg)
+			}
+			if err != nil {
+				return err
+			}
+			rs = section
+		}
 		http.ServeContent(c.Response(), c.Request(), "", modTime, rs)
 		return nil
+	}
+	if slice != nil {
+		// A reader that cannot seek cannot prove the slice is inside the
+		// object before the status line is written; the playlist's own byte
+		// ranges still work against such a store, so decline rather than risk
+		// a truncated 200.
+		return mediaObjectNotFound(c, notFoundMsg)
 	}
 	c.Response().WriteHeader(http.StatusOK)
 	_, err = io.Copy(c.Response(), rc)
