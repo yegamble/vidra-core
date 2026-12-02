@@ -147,47 +147,6 @@ import (
 // case stays a bounded background task.
 const maxVideoPurgePaths = 5000
 
-// edgeCacheableVideoFileKinds are the video_files kinds whose objects a CDN
-// edge can be holding: every one of them is served through a Redirectable
-// delivery.Class under the Eligible fence.
-//
-// Deliberately absent: "storyboard_vtt" (delivery.Redirectable is false for
-// ClassStoryboardVTT — its cues reference the sprite relatively, so it is never
-// served from anywhere but the origin and can never be at the edge) and
-// captions (they never go through the resolver at all; they are streamed by
-// serveMediaAsset's non-resolver sibling).
-var edgeCacheableVideoFileKinds = []string{"original", "thumbnail", "webm", "storyboard"}
-
-// videoFileKindPaths maps a video_files kind onto the media route paths that
-// kind's object is REACHABLE at. More than one for two of them, which is the
-// whole reason this seam moved from keys to URLs: an original answers both the
-// playback route and the official download, and each is its own edge entry.
-//
-// sha256 is the row's content hash, and only the poster uses it: a poster is
-// reachable at its bare URL AND at the ?v= URL of the bytes it holds now, and
-// the snapshot is the last moment that version can be read — a deletion removes
-// the row that records it.
-func videoFileKindPaths(videoID uuid.UUID, kind, sha256 string) []string {
-	switch kind {
-	case "original":
-		return []string{
-			videoMediaPath(videoID, "/original"),
-			videoMediaPath(videoID, "/download/original"),
-		}
-	case "webm":
-		return []string{
-			videoMediaPath(videoID, "/webm"),
-			videoMediaPath(videoID, "/download/webm"),
-		}
-	case "thumbnail":
-		return mediaroute.VideoThumbnailPurgePaths(videoID, mediaroute.ThumbnailVersion(sha256))
-	case "storyboard":
-		return []string{videoMediaPath(videoID, "/storyboard.jpg")}
-	default:
-		return nil
-	}
-}
-
 // edgePurgeTree is a streaming tree whose children have to be enumerated from
 // storage before they can be named as URLs: an HLS ladder's segments have no
 // database rows.
@@ -252,12 +211,12 @@ func (s *Server) videoEdgePurgeSnapshot(ctx context.Context, videoID uuid.UUID) 
 		return edgePurgeSnapshot{}
 	}
 	snap := edgePurgeSnapshot{}
-	for _, kind := range edgeCacheableVideoFileKinds {
+	for _, kind := range mediaroute.EdgeCacheableVideoFileKinds {
 		f, ferr := s.videosvc.FileForView(ctx, videoID, uuid.Nil, false, kind)
 		if ferr != nil || f.StorageKey == "" {
 			continue
 		}
-		snap.paths = append(snap.paths, videoFileKindPaths(videoID, kind, f.Sha256)...)
+		snap.paths = append(snap.paths, mediaroute.VideoFileKindPaths(videoID, kind, f.Sha256)...)
 	}
 	snap.paths = append(snap.paths, s.videoDerivedDownloadPaths(ctx, videoID)...)
 	if tree, ok := s.videoEdgePurgeTree(ctx, videoID); ok {
