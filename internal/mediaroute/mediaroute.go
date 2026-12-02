@@ -154,3 +154,48 @@ func VideoThumbnailPurgePaths(videoID uuid.UUID, version string) []string {
 	}
 	return paths
 }
+
+// EdgeCacheableVideoFileKinds are the video_files kinds whose objects a CDN
+// edge can be holding: every one of them is served through a Redirectable
+// delivery.Class under the Eligible fence.
+//
+// Deliberately absent: "storyboard_vtt" (delivery.Redirectable is false for
+// ClassStoryboardVTT — its cues reference the sprite relatively, so it is never
+// served from anywhere but the origin and can never be at the edge) and
+// captions (they never go through the resolver at all; they are streamed by
+// httpapi's serveMediaAsset's non-resolver sibling).
+//
+// It lives here, with VideoFileKindPaths, because the PeerTube importer names
+// the same set after a re-sync takes a video private, in processes that have
+// no httpapi.Server.
+var EdgeCacheableVideoFileKinds = []string{"original", "thumbnail", "webm", "storyboard"}
+
+// VideoFileKindPaths maps a video_files kind onto the media route paths that
+// kind's object is REACHABLE at. More than one for two of them, which is the
+// whole reason this seam moved from keys to URLs: an original answers both the
+// playback route and the official download, and each is its own edge entry.
+//
+// sha256 is the row's content hash, and only the poster uses it: a poster is
+// reachable at its bare URL AND at the ?v= URL of the bytes it holds now, and
+// the snapshot is the last moment that version can be read — a deletion removes
+// the row that records it.
+func VideoFileKindPaths(videoID uuid.UUID, kind, sha256 string) []string {
+	switch kind {
+	case "original":
+		return []string{
+			Video(videoID, "/original"),
+			Video(videoID, "/download/original"),
+		}
+	case "webm":
+		return []string{
+			Video(videoID, "/webm"),
+			Video(videoID, "/download/webm"),
+		}
+	case "thumbnail":
+		return VideoThumbnailPurgePaths(videoID, ThumbnailVersion(sha256))
+	case "storyboard":
+		return []string{Video(videoID, "/storyboard.jpg")}
+	default:
+		return nil
+	}
+}
