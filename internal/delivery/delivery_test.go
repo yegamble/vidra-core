@@ -816,3 +816,28 @@ func TestCDNSourceObjectSizeFence(t *testing.T) {
 		t.Fatalf("sources = %v, want presigned then api-proxy", got)
 	}
 }
+
+// A URL no purge can name is cached for the short window at most, whatever its
+// class and version tag would otherwise earn — and a credentialed response is
+// still not cached at all.
+func TestUnpurgeableResponsesAreShortLived(t *testing.T) {
+	c := New()
+	for _, tc := range []struct {
+		name string
+		req  Request
+		want string
+	}{
+		{"edge fetch", Request{FromEdge: true, Eligible: true}, CacheSharedShortLived},
+		{"viewer", Request{Eligible: true}, CacheShortLived},
+		{"edge fetch of a private video", Request{FromEdge: true}, CacheShortLived},
+		{"credentialed", Request{Eligible: true, Credentialed: true}, CacheNoStore},
+		{"credentialed edge fetch", Request{FromEdge: true, Eligible: true, Credentialed: true}, CacheNoStore},
+	} {
+		req := tc.req
+		req.Path, req.Class, req.Versioned, req.Unpurgeable = "/x", ClassHLSSegment, true, true
+		sources := c.Resolve(context.Background(), req)
+		if got := sources[len(sources)-1].CacheControl; got != tc.want {
+			t.Errorf("%s: Cache-Control = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

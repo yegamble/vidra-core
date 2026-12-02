@@ -259,6 +259,12 @@ type Request struct {
 	// (the redirect would put a credential in front of a credential) and its
 	// response is never stored.
 	Credentialed bool
+	// Unpurgeable reports that a purge cannot name this URL, so nothing could
+	// evict an edge copy when the video goes private or is deleted. What bounds
+	// such a copy is its lifetime instead: the response is cached for the short
+	// revalidated window whatever Class and Versioned say, and the
+	// revalidation that ends it is authorised like any other request.
+	Unpurgeable bool
 	// Size is the object's byte length when the caller already knows it, and 0
 	// when it does not. It exists for one fence — WithCDNMaxObjectBytes — and
 	// "unknown" deliberately reads as "not large": most routes serve objects
