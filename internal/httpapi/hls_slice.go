@@ -8,7 +8,8 @@ import (
 )
 
 // hlsByteSliceParam names a byte range of a single-file rendition that is to be
-// answered as a complete object: ?br=<offset>_<length>.
+// answered as a complete object: ?br=<offset>_<length>. It is served only with
+// the signature the playlist minted for that exact range (hlsSliceSigParam).
 //
 // An imported rendition is ONE fragmented MP4, and its playlist addresses the
 // segments inside it with EXT-X-BYTERANGE. The player only ever asks for a few
@@ -22,8 +23,9 @@ const hlsByteSliceParam = "br"
 // maxHLSByteSlice bounds one slice. A segment is a few seconds of one
 // rendition — tens of megabytes at the extreme — so anything larger is not a
 // segment, and an unbounded slice would just be the whole-file request this
-// parameter exists to replace.
-const maxHLSByteSlice = 128 << 20
+// parameter exists to replace. A playlist with a larger range is simply left
+// unconverted, and its byte ranges still play.
+const maxHLSByteSlice = 64 << 20
 
 // objectSlice is a contiguous byte range of a stored object.
 type objectSlice struct {
