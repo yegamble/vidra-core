@@ -37,7 +37,7 @@ func (f replacedAssetPurgeFunc) PurgeReplacedAsset(ctx context.Context, videoID 
 // worker-only process.
 func edgeDepartureHook(
 	server func() edgeDepartureServer,
-	posterVersion func(ctx context.Context, videoID uuid.UUID) string,
+	posterVersions func(ctx context.Context, videoID uuid.UUID) []string,
 	purger replacedAssetPurger,
 ) func(ctx context.Context, videoID uuid.UUID) func() {
 	return func(ctx context.Context, videoID uuid.UUID) func() {
@@ -45,10 +45,16 @@ func edgeDepartureHook(
 			return srv.VideoEdgeDeparture(ctx, videoID)
 		}
 		// Read now: once the pipeline regenerates the poster, nothing remembers
-		// the version an edge is holding it under.
-		replaced := posterVersion(ctx, videoID)
+		// the version an edge is holding it under. Every poster row's version,
+		// because duplicates can exist; none still purges the bare URL.
+		replaced := posterVersions(ctx, videoID)
+		if len(replaced) == 0 {
+			replaced = []string{""}
+		}
 		return func() {
-			purger.PurgeReplacedAsset(ctx, videoID, "thumbnail", replaced)
+			for _, v := range replaced {
+				purger.PurgeReplacedAsset(ctx, videoID, "thumbnail", v)
+			}
 			purger.PurgeReplacedAsset(ctx, videoID, "storyboard", "")
 		}
 	}

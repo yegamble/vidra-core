@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -476,6 +477,10 @@ func (f *fakeRepo) CreateVideoFile(_ context.Context, a sqlcgen.CreateVideoFileP
 	}
 	f.files[a.VideoID] = append(f.files[a.VideoID], vf)
 	return vf, nil
+}
+
+func (f *fakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	return slices.Clone(f.files[id]), nil
 }
 
 func (f *fakeRepo) GetVideoFileByKind(_ context.Context, a sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {

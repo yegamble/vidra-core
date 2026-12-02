@@ -178,6 +178,7 @@ type Repository interface {
 	DeleteVideo(ctx context.Context, id uuid.UUID) error
 	CreateVideoFile(ctx context.Context, arg sqlcgen.CreateVideoFileParams) (sqlcgen.VideoFile, error)
 	GetVideoFileByKind(ctx context.Context, arg sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error)
+	ListVideoFiles(ctx context.Context, videoID uuid.UUID) ([]sqlcgen.VideoFile, error)
 	DeleteVideoFilesByVideoAndKind(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindParams) error
 	DeleteVideoFilesByVideoAndKindReturningSHA256(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error)
 	SwapVideoOriginalIfOwner(ctx context.Context, arg sqlcgen.SwapVideoOriginalIfOwnerParams) (sqlcgen.VideoFile, error)
@@ -669,6 +670,26 @@ func (s *Service) ThumbnailVersion(ctx context.Context, videoID uuid.UUID) strin
 		return ""
 	}
 	return mediaroute.ThumbnailVersion(f.Sha256)
+}
+
+// ThumbnailVersions is ThumbnailVersion for EVERY poster row the video holds:
+// concurrent replacements can leave duplicates, and an edge may hold any one of
+// their versioned URLs. A failed read answers nil and is logged, which leaves a
+// caller with the bare URL — the same degraded answer ThumbnailVersion gives.
+func (s *Service) ThumbnailVersions(ctx context.Context, videoID uuid.UUID) []string {
+	files, err := s.repo.ListVideoFiles(ctx, videoID)
+	if err != nil {
+		slog.WarnContext(ctx, "could not list the poster rows' versions; treating them as unversioned",
+			"video_id", videoID.String(), "error", err)
+		return nil
+	}
+	var sums []string
+	for _, f := range files {
+		if f.Kind == "thumbnail" {
+			sums = append(sums, f.Sha256)
+		}
+	}
+	return mediaroute.ThumbnailVersions(sums)
 }
 
 // edgeServableVideo is delivery.Request.Eligible's fence, re-derived here rather

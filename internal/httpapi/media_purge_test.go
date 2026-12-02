@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/cdn"
 	"github.com/vidra/vidra-core/internal/storage"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
 // These tests are the phase-4 carry-forward gate in executable form
@@ -438,6 +440,34 @@ func TestPurgeReportsASupersededGenerationAsIncomplete(t *testing.T) {
 	for _, p := range paths {
 		if strings.Contains(p, "/r1/") {
 			t.Errorf("purged %q; an rN directory is a storage key, not a route the api serves", p)
+		}
+	}
+}
+
+// Concurrent poster replacements can leave a video with two thumbnail rows, and
+// the edge may hold either one's ?v= URL. The snapshot taken as a video leaves
+// public view must name every row's version, not only the newest row's — the
+// older one is otherwise left fetchable by a takedown.
+func TestSnapshotNamesEveryThumbnailRowsVersion(t *testing.T) {
+	ctx := context.Background()
+	opt, _ := testCDNPurge(t)
+	srv, blobs, tcRepo, _, repo := videoServerFullWith(t, testConfig(), []Option{opt})
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := publishedPublicVideo(t, srv, blobs, tcRepo, tok)
+	vid := uuid.MustParse(id)
+
+	// A second, OLDER poster row — what a lost replacement race leaves behind.
+	older := sha256.Sum256([]byte("older-poster"))
+	repo.files[vid] = append(repo.files[vid], sqlcgen.VideoFile{
+		ID: uuid.New(), VideoID: vid, Kind: "thumbnail", StorageKey: "thumbnails/" + id + "-old.jpg",
+		Sha256: hex.EncodeToString(older[:]), CreatedAt: time.Now().Add(-time.Hour),
+	})
+
+	snap := srv.videoEdgePurgeSnapshot(ctx, vid)
+	for _, body := range []string{"poster-bytes", "older-poster"} {
+		want := "/api/v1/videos/" + id + "/thumbnail?v=" + posterVersion(body)
+		if !slices.Contains(snap.paths, want) {
+			t.Errorf("snapshot paths %v do not name %s", snap.paths, want)
 		}
 	}
 }

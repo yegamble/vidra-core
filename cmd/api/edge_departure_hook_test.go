@@ -26,21 +26,21 @@ func (r *recordingAssetPurger) PurgeReplacedAsset(_ context.Context, _ uuid.UUID
 // storyboard must still be invalidated there — and the poster by the version
 // it had BEFORE the change, because that is the URL an edge is holding.
 func TestEdgeDepartureHookWithoutAServerPurgesPosterAndStoryboard(t *testing.T) {
-	version := "before"
+	versions := []string{"before", "older"}
 	purger := &recordingAssetPurger{}
 	hook := edgeDepartureHook(
 		func() edgeDepartureServer { return nil },
-		func(context.Context, uuid.UUID) string { return version },
+		func(context.Context, uuid.UUID) []string { return versions },
 		purger)
 
 	purge := hook(context.Background(), uuid.New())
 	if len(purger.calls) != 0 {
 		t.Fatalf("purged %v before the change landed", purger.calls)
 	}
-	version = "after" // the pipeline regenerates the poster in between
+	versions = []string{"after"} // the pipeline regenerates the poster in between
 	purge()
 
-	want := []string{"thumbnail@before", "storyboard@"}
+	want := []string{"thumbnail@before", "thumbnail@older", "storyboard@"}
 	if !reflect.DeepEqual(purger.calls, want) {
 		t.Fatalf("purged %v, want %v", purger.calls, want)
 	}
@@ -54,9 +54,9 @@ func TestEdgeDepartureHookWithAServerDelegates(t *testing.T) {
 	purger := &recordingAssetPurger{}
 	hook := edgeDepartureHook(
 		func() edgeDepartureServer { return server },
-		func(context.Context, uuid.UUID) string {
-			t.Error("read the poster version although the server takes its own snapshot")
-			return ""
+		func(context.Context, uuid.UUID) []string {
+			t.Error("read the poster versions although the server takes its own snapshot")
+			return nil
 		},
 		purger)
 
@@ -67,5 +67,18 @@ func TestEdgeDepartureHookWithAServerDelegates(t *testing.T) {
 	purge()
 	if server.purges != 1 || len(purger.calls) != 0 {
 		t.Fatalf("purges=%d fallback=%v, want 1 and none", server.purges, purger.calls)
+	}
+}
+
+// A video with no poster version still has its bare poster URL to purge.
+func TestEdgeDepartureHookWithoutVersionsStillPurgesTheBarePoster(t *testing.T) {
+	purger := &recordingAssetPurger{}
+	hook := edgeDepartureHook(
+		func() edgeDepartureServer { return nil },
+		func(context.Context, uuid.UUID) []string { return nil },
+		purger)
+	hook(context.Background(), uuid.New())()
+	if want := []string{"thumbnail@", "storyboard@"}; !reflect.DeepEqual(purger.calls, want) {
+		t.Fatalf("purged %v, want %v", purger.calls, want)
 	}
 }

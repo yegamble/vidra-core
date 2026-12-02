@@ -1,6 +1,7 @@
 package mediaroute
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,5 +46,25 @@ func TestVideoThumbnailPaths(t *testing.T) {
 	got := VideoThumbnailPurgePaths(id, "0123456789abcdef")
 	if len(got) != 2 || got[0] != bare || got[1] != bare+"?v=0123456789abcdef" {
 		t.Errorf("purge paths with a version = %v, want the bare and the versioned URL", got)
+	}
+}
+
+// A video can hold more than one poster row (concurrent replacements leave
+// duplicates), and an edge may hold ANY of their versioned URLs. The set is
+// every distinct version, in row order, and never a sentinel or a repeat.
+func TestThumbnailVersionsAndAllPurgePaths(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000aa")
+	a, b := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	got := ThumbnailVersions([]string{a, "", "missing", b, a})
+	if want := []string{ThumbnailVersion(a), ThumbnailVersion(b)}; !slices.Equal(got, want) {
+		t.Fatalf("versions = %v, want %v", got, want)
+	}
+	bare := VideoThumbnail(id, "")
+	want := []string{bare, VideoThumbnail(id, ThumbnailVersion(a)), VideoThumbnail(id, ThumbnailVersion(b))}
+	if got := VideoThumbnailPurgePathsAll(id, ThumbnailVersions([]string{a, b, a})); !slices.Equal(got, want) {
+		t.Errorf("paths = %v, want %v", got, want)
+	}
+	if got := VideoThumbnailPurgePathsAll(id, nil); !slices.Equal(got, []string{bare}) {
+		t.Errorf("no versions = %v, want only the bare URL", got)
 	}
 }

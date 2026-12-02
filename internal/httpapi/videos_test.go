@@ -890,6 +890,10 @@ func (f *videoFakeRepo) CreateVideoFile(_ context.Context, a sqlcgen.CreateVideo
 	return vf, nil
 }
 
+func (f *videoFakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	return slices.Clone(f.files[id]), nil
+}
+
 func (f *videoFakeRepo) GetVideoFileByKind(_ context.Context, a sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
 	var newest sqlcgen.VideoFile
 	found := false

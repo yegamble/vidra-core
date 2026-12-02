@@ -856,10 +856,11 @@ func downloadPaths(videoID uuid.UUID, f sqlcgen.ListVideoDownloadFactsRow) []str
 	return out
 }
 
-// VideoFacts is the two reads VideoPaths derives one video's URL set from.
+// VideoFacts is the three reads VideoPaths derives one video's URL set from.
 // *sqlcgen.Queries satisfies it.
 type VideoFacts interface {
 	GetVideoFileByKind(ctx context.Context, arg sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error)
+	ListVideoFiles(ctx context.Context, videoID uuid.UUID) ([]sqlcgen.VideoFile, error)
 	ListVideoDownloadFacts(ctx context.Context, videoID uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error)
 }
 
@@ -887,6 +888,20 @@ func VideoPaths(ctx context.Context, q VideoFacts, videoID uuid.UUID) (paths []s
 			return nil, false, ferr
 		}
 		paths = append(paths, mediaroute.VideoFileKindPaths(videoID, kind, f.Sha256)...)
+	}
+	// A video can hold several poster rows; the edge may hold any one's ?v= URL.
+	rows, err := q.ListVideoFiles(ctx, videoID)
+	if err != nil {
+		return nil, false, err
+	}
+	var sums []string
+	for _, r := range rows {
+		if r.Kind == "thumbnail" {
+			sums = append(sums, r.Sha256)
+		}
+	}
+	if versions := mediaroute.ThumbnailVersions(sums); len(versions) > 0 {
+		paths = append(paths, mediaroute.VideoThumbnailPurgePathsAll(videoID, versions)...)
 	}
 	facts, err := q.ListVideoDownloadFacts(ctx, videoID)
 	if err != nil {

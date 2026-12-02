@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,4 +240,34 @@ func TestThumbnailVersionLogsALookupFailureButNotAMiss(t *testing.T) {
 	if !strings.Contains(warnings.String(), "level=WARN") {
 		t.Fatalf("a failed lookup was not logged; log:\n%s", warnings.String())
 	}
+}
+
+// Concurrent poster replacements can leave two thumbnail rows, and an edge may
+// hold either one's ?v= URL, so the set names every row's version — not just the
+// newest, which is all ThumbnailVersion can answer.
+func TestThumbnailVersionsNamesEveryPosterRow(t *testing.T) {
+	repo := newFakeRepo(uuid.New())
+	svc := NewService(repo, memBackend(t))
+	id := uuid.New()
+	now := time.Now()
+	add := func(kind, body string, age time.Duration) {
+		repo.files[id] = append(repo.files[id], sqlcgen.VideoFile{
+			ID: uuid.New(), VideoID: id, Kind: kind, StorageKey: kind + "/" + body,
+			Sha256: fullDigest(body), CreatedAt: now.Add(-age),
+		})
+	}
+	add("thumbnail", "old", time.Minute)
+	add("original", "src", time.Minute)
+	add("thumbnail", "new", 0)
+
+	got := svc.ThumbnailVersions(context.Background(), id)
+	want := []string{fullDigest("old")[:16], fullDigest("new")[:16]}
+	if !slices.Equal(got, want) {
+		t.Fatalf("versions = %v, want %v (every thumbnail row, no other kind)", got, want)
+	}
+}
+
+func fullDigest(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
 }

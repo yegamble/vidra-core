@@ -23,6 +23,10 @@ func (f failingVideoFacts) GetVideoFileByKind(context.Context, sqlcgen.GetVideoF
 	return sqlcgen.VideoFile{}, f.err
 }
 
+func (f failingVideoFacts) ListVideoFiles(context.Context, uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	return nil, f.err
+}
+
 func (f failingVideoFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
 	return sqlcgen.ListVideoDownloadFactsRow{}, f.err
 }

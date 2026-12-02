@@ -103,7 +103,9 @@ import (
 //     in a process with no HTTP server. The bare URL stays the one everything
 //     names (see purgeEdgePath); the poster ALSO has a ?v= URL per set of
 //     bytes, and every purge that names the poster names both
-//     (mediaroute.VideoThumbnailPurgePaths).
+//     (mediaroute.VideoThumbnailPurgePaths). A video can hold several poster
+//     rows, so a whole-video purge names EVERY row's ?v= URL, not the newest's
+//     alone (mediaroute.VideoThumbnailPurgePathsAll).
 //   - (CLOSED, FOR THE LADDER ONLY) the same-generation admin re-transcode.
 //     The HLS ladder needed no purge in the end: every transcode run now mints
 //     its own generation prefix (media.HLSPrefixForGeneration) and the
@@ -242,6 +244,10 @@ func (s *Server) videoEdgePurgeSnapshot(ctx context.Context, videoID uuid.UUID) 
 			continue
 		}
 		snap.paths = append(snap.paths, mediaroute.VideoFileKindPaths(videoID, kind, f.Sha256)...)
+		if kind == "thumbnail" {
+			// Every poster row, not just the newest: see Service.ThumbnailVersions.
+			snap.paths = append(snap.paths, mediaroute.VideoThumbnailPurgePathsAll(videoID, s.videosvc.ThumbnailVersions(ctx, videoID))...)
+		}
 	}
 	snap.paths = append(snap.paths, s.videoDerivedDownloadPaths(ctx, videoID)...)
 	if tree, ok := s.videoEdgePurgeTree(ctx, videoID); ok {
