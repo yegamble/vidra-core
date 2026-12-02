@@ -48,6 +48,13 @@ UPDATE video_files SET sha256 = $2 WHERE id = $1 AND sha256 = '';
 -- name: DeleteVideoFilesByVideoAndKind :exec
 DELETE FROM video_files WHERE video_id = $1 AND kind = $2;
 
+-- name: DeleteVideoFilesByVideoAndKindReturningSHA256 :many
+-- The same delete, reporting the digest of every row it removed, so an in-place
+-- replacement can name the bytes it displaced. A SELECT ahead of the delete
+-- cannot: two concurrent replacements both read the same row. More than one row
+-- is possible — nothing makes (video_id, kind) unique.
+DELETE FROM video_files WHERE video_id = $1 AND kind = $2 RETURNING sha256;
+
 -- name: SumUserStorageUsage :one
 -- A user's storage usage: the total stored bytes of every video file
 -- (originals, renditions, and thumbnails) across the videos owned via their

@@ -920,6 +920,20 @@ func (f *videoFakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlc
 	return nil
 }
 
+func (f *videoFakeRepo) DeleteVideoFilesByVideoAndKindReturningSHA256(_ context.Context, a sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error) {
+	var removed []string
+	kept := f.files[a.VideoID][:0]
+	for _, vf := range f.files[a.VideoID] {
+		if vf.Kind != a.Kind {
+			kept = append(kept, vf)
+			continue
+		}
+		removed = append(removed, vf.Sha256)
+	}
+	f.files[a.VideoID] = kept
+	return removed, nil
+}
+
 // UploadRequiresQuarantine mirrors the §11 gate query: the video's owner must
 // have role 'user' without the admin-granted bypass_quarantine flag.
 func (f *videoFakeRepo) UploadRequiresQuarantine(_ context.Context, id uuid.UUID) (bool, error) {

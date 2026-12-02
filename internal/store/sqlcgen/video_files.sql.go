@@ -69,6 +69,39 @@ func (q *Queries) DeleteVideoFilesByVideoAndKind(ctx context.Context, arg Delete
 	return err
 }
 
+const deleteVideoFilesByVideoAndKindReturningSHA256 = `-- name: DeleteVideoFilesByVideoAndKindReturningSHA256 :many
+DELETE FROM video_files WHERE video_id = $1 AND kind = $2 RETURNING sha256
+`
+
+type DeleteVideoFilesByVideoAndKindReturningSHA256Params struct {
+	VideoID uuid.UUID `json:"video_id"`
+	Kind    string    `json:"kind"`
+}
+
+// The same delete, reporting the digest of every row it removed, so an in-place
+// replacement can name the bytes it displaced. A SELECT ahead of the delete
+// cannot: two concurrent replacements both read the same row. More than one row
+// is possible — nothing makes (video_id, kind) unique.
+func (q *Queries) DeleteVideoFilesByVideoAndKindReturningSHA256(ctx context.Context, arg DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteVideoFilesByVideoAndKindReturningSHA256, arg.VideoID, arg.Kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var sha256 string
+		if err := rows.Scan(&sha256); err != nil {
+			return nil, err
+		}
+		items = append(items, sha256)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getVideoFileByKind = `-- name: GetVideoFileByKind :one
 SELECT id, video_id, kind, storage_key, content_type, original_name, size_bytes, created_at, sha256
 FROM video_files
