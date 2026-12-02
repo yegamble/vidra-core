@@ -118,8 +118,8 @@ import (
 //     replacement's already were. This says nothing for the unversioned
 //     derived routes the same run rewrites — those are the entry above.
 //
-// The two kinds of URL that cannot be NAMED, both
-// reported through url_set_complete rather than silently: a superseded
+// Two kinds of URL cannot be NAMED, and both are reported through
+// url_set_complete rather than silently: a superseded
 // generation's children (their ?v= tag is the promoted playlist's own
 // updated_at, which nothing records once the row moves on — see
 // expandEdgePurgePaths) and a renamed channel's old avatar/banner URL (see

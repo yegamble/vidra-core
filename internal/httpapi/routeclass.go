@@ -135,8 +135,10 @@ func mediaGET(g *echo.Group, path string, h echo.HandlerFunc, m ...echo.Middlewa
 func unstorableErrors(h echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		err := h(c)
-		var he *echo.HTTPError
-		if errors.As(err, &he) && he.Code >= http.StatusBadRequest && c.Response().Header().Get("Cache-Control") == "" {
+		// ANY error, not only *echo.HTTPError: the typed errors the renderer
+		// turns into 403 (downloads disabled) and 503 (download busy), storage
+		// errors and plain ones all reach the client as an error status.
+		if err != nil && c.Response().Header().Get("Cache-Control") == "" {
 			c.Response().Header().Set("Cache-Control", delivery.CacheNoStore)
 		}
 		return err

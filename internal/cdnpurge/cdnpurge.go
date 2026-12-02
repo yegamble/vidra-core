@@ -71,6 +71,10 @@ const (
 	ReasonAccountDelete = "account_delete"
 	// ReasonDownloadsRevoked is the instance-wide downloads_enabled walk.
 	ReasonDownloadsRevoked = "downloads_revoked"
+	// ReasonDerivedChange is a transcode write's purge of the unversioned
+	// derived routes (DerivedChange). Unlike a retry, the queue's attempt at
+	// it is the FIRST pass, which is why it has its own label.
+	ReasonDerivedChange = "derived_change"
 )
 
 // Job kinds, matching the CHECK constraint in 0137.
@@ -303,13 +307,14 @@ func (s *Service) EnqueueSnapshot(ctx context.Context, reason string, paths []st
 	s.enqueueURLs(ctx, reason, paths, complete, 0)
 }
 
-func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string, complete bool, attemptsSpent int) {
+// enqueueURLs reports whether the set is safely in the queue (an empty set is).
+func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string, complete bool, attemptsSpent int) bool {
 	if s == nil {
-		return
+		return true
 	}
 	paths = dedupe(paths)
 	if len(paths) == 0 {
-		return
+		return true
 	}
 	if len(paths) > maxJobPaths {
 		// The set is capped rather than dropped, and the cap is REPORTED as
@@ -322,7 +327,7 @@ func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string
 	if err != nil {
 		s.logger.WarnContext(ctx, "cdn purge could not be queued; the edge may still be serving these objects",
 			"reason", reason, "urls", len(paths))
-		return
+		return false
 	}
 	due := s.now()
 	if attemptsSpent > 0 {
@@ -341,7 +346,9 @@ func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string
 		// stale copy. No path in the log, as everywhere in the purge seam.
 		s.logger.WarnContext(ctx, "cdn purge could not be queued; the edge may still be serving these objects",
 			"reason", reason, "urls", len(paths))
+		return false
 	}
+	return true
 }
 
 // EnqueueDownloadsRevoked starts the catalogue walk the instance-wide
@@ -417,6 +424,14 @@ func (s *Service) auditJobOutcome(ctx context.Context, row sqlcgen.ClaimDueCDNPu
 	if s == nil || s.audit == nil {
 		return
 	}
+	// A derived-change job that succeeds on its first attempt IS the immediate
+	// pass, made here only so that it survives a draining worker — and the
+	// transcode it follows is already its audited act. One row per transcode
+	// would bury the takedowns this trail exists for. Anything else about it
+	// is still news: a success that needed retries, and a dead letter.
+	if row.Reason == ReasonDerivedChange && !deadLettered && attempts <= 1 {
+		return
+	}
 	action, result := observability.ActionCDNPurgeCompleted, "success"
 	if deadLettered {
 		action, result = observability.ActionCDNPurgeDeadLettered, "failure"
@@ -430,7 +445,7 @@ func (s *Service) auditJobOutcome(ctx context.Context, row sqlcgen.ClaimDueCDNPu
 		JobID: row.ID,
 		Metadata: []audit.MetadataField{
 			// The closed job-reason vocabulary (retry, account_delete,
-			// downloads_revoked) — this package's own constant, never text
+			// downloads_revoked, derived_change) — this package's own constant, never text
 			// from a request.
 			{Key: "reason_code", Value: row.Reason},
 			// How many URLs THIS outcome was handed. A catalogue walk names no
@@ -939,9 +954,12 @@ const derivedTimeout = 10 * time.Second
 // the audio download), the job is recorded as an incomplete set, and the
 // failure is logged with the video id.
 //
-// Nil-receiver safe and free without a CDN: no read is made.
+// Nil-receiver safe and free without a CDN — and without an invalidation PATH,
+// the gate PurgeHook applies: a CDN base URL with no purge endpoint is a
+// supported install, and a row queued there can only climb the retry ladder to
+// a dead letter. No read is made in either case.
 func (s *Service) DerivedChange(ctx context.Context, q DerivedFacts, videoID uuid.UUID) func(context.Context) {
-	if s == nil || q == nil {
+	if s == nil || q == nil || (s.edgeAvailable != nil && !s.edgeAvailable()) {
 		return func(context.Context) {}
 	}
 	before, beforeErr := q.ListVideoDownloadFacts(ctx, videoID)
@@ -974,7 +992,12 @@ func (s *Service) DerivedChange(ctx context.Context, q DerivedFacts, videoID uui
 			after = sqlcgen.ListVideoDownloadFactsRow{HasWebm: true, HasPlaylist: true}
 			before.HasPlaylist = true
 		}
-		s.EnqueueRetry(ctx, DerivedPaths(videoID, before, after), beforeErr == nil && afterErr == nil, 0)
+		if !s.enqueueURLs(ctx, ReasonDerivedChange, DerivedPaths(videoID, before, after), beforeErr == nil && afterErr == nil, 0) {
+			// The generic line names no video, and this one has no request or
+			// retry behind it to say which transcode lost its purge.
+			s.logger.WarnContext(ctx, "cdn purge: derived assets were not queued for purge; the edge may serve a superseded encode until its cache expires",
+				"video_id", videoID)
+		}
 	}
 }
 

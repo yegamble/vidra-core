@@ -78,8 +78,10 @@ func TestFailedIdentityImageLookupIsNotRemembered(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s = %d, want 500", path, rec.Code)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: a failed lookup carried Cache-Control %q", path, got)
+		// Not merely unstated: a 500 with no Cache-Control leaves the choice to
+		// the cache, and unstorableErrors now makes it for every error shape.
+		if got := rec.Header().Get("Cache-Control"); got != delivery.CacheNoStore {
+			t.Errorf("%s: a failed lookup carried Cache-Control %q, want %q", path, got, delivery.CacheNoStore)
 		}
 	}
 }

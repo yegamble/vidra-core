@@ -1055,3 +1055,72 @@ func TestDerivedChangeThatCannotReadTheFactsPurgesTheWorstCase(t *testing.T) {
 		})
 	}
 }
+
+// TestDerivedChangeWithoutAnInvalidationPathQueuesNothing: a CDN base URL with
+// no purge endpoint is a supported install. A row queued there can only climb
+// the retry ladder and end as an ERROR line and a failure in the audit trail,
+// once per transcode, for a purge nobody could ever have made.
+func TestDerivedChangeWithoutAnInvalidationPathQueuesNothing(t *testing.T) {
+	clock := time.Now()
+	repo := newFakeRepo(func() time.Time { return clock })
+	svc := newTestService(t, repo, &recordingEdge{}, func() time.Time { return clock }, WithEdgeAvailable(func() bool { return false }))
+	// The gate comes before any read: this reader has no facts to give and
+	// would panic if it were asked.
+	svc.DerivedChange(context.Background(), &derivedFacts{}, uuid.New())(context.Background())
+	if len(repo.order) != 0 {
+		t.Fatalf("queued %d jobs with no way to invalidate, want none", len(repo.order))
+	}
+}
+
+// TestDerivedChangeJobsAreAuditedOnlyWhenTheyAreNews: a derived-change job is
+// the FIRST pass of its purge, merely made by the queue instead of a request,
+// and a first pass that succeeds is not an audit event — every transcode on the
+// instance would otherwise write one. It is labelled as what it is, and it is
+// still audited the moment it stops being routine: a success that needed a
+// retry, and a dead letter.
+func TestDerivedChangeJobsAreAuditedOnlyWhenTheyAreNews(t *testing.T) {
+	clock := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000e1")
+	facts := func() *derivedFacts {
+		return &derivedFacts{video: sqlcgen.GetVideoByIDRow{Privacy: "public", State: "published"},
+			facts: []*sqlcgen.ListVideoDownloadFactsRow{{HasPlaylist: true, RenditionHeights: []int32{240}}}}
+	}
+	const audio = "/api/v1/videos/00000000-0000-0000-0000-0000000000e1/download/audio"
+
+	t.Run("a first-pass success is silent", func(t *testing.T) {
+		repo, trail := newFakeRepo(now), &fakeAuditRepo{}
+		svc := newTestService(t, repo, &recordingEdge{}, now, WithAuditor(audit.NewService(trail)))
+		svc.DerivedChange(context.Background(), facts(), id)(context.Background())
+		if got := repo.rows[repo.order[0]].reason; got != "derived_change" {
+			t.Fatalf("job reason = %q, want derived_change", got)
+		}
+		if n, err := svc.DrainOnce(context.Background(), 10); n != 1 || err != nil {
+			t.Fatalf("DrainOnce = (%d, %v), want (1, nil)", n, err)
+		}
+		if len(trail.rows) != 0 {
+			t.Fatalf("audit rows = %d for a routine first pass, want 0", len(trail.rows))
+		}
+	})
+
+	t.Run("a success that needed a retry is recorded", func(t *testing.T) {
+		repo, trail := newFakeRepo(now), &fakeAuditRepo{}
+		edge := &recordingEdge{reject: map[string]bool{audio: true}}
+		svc := newTestService(t, repo, edge, now, WithAuditor(audit.NewService(trail)))
+		svc.DerivedChange(context.Background(), facts(), id)(context.Background())
+		if _, err := svc.DrainOnce(context.Background(), 10); err != nil {
+			t.Fatalf("DrainOnce: %v", err)
+		}
+		edge.reject = nil
+		clock = clock.Add(24 * time.Hour)
+		if n, err := svc.DrainOnce(context.Background(), 10); n != 1 || err != nil {
+			t.Fatalf("second DrainOnce = (%d, %v), want (1, nil)", n, err)
+		}
+		if len(trail.rows) != 1 {
+			t.Fatalf("audit rows = %d, want the one success that took a retry", len(trail.rows))
+		}
+		if got := trail.metadata(t, 0)["reason_code"]; got != "derived_change" {
+			t.Fatalf("audit reason_code = %q, want derived_change", got)
+		}
+	})
+}
