@@ -893,6 +893,13 @@ type Config struct {
 	// instead. The default is 512 MiB, the limit of the common shared CDN plans;
 	// raise it to match an edge that stores more, or set 0 for no limit.
 	DeliveryCDNMaxObjectBytes int64
+	// HLSVirtualSegments makes the playlist of an imported single-file
+	// rendition name each segment as a URL of its own instead of a byte range
+	// of one file (HLS_VIRTUAL_SEGMENTS). A rendition file is routinely larger
+	// than an edge will store, so as byte ranges every segment is served by
+	// this instance; as separate small objects the edge can hold them. Off by
+	// default.
+	HLSVirtualSegments bool
 	// The DURABLE purge queue's retry ladder (internal/cdnpurge). A purge the
 	// edge refuses is rescheduled at CDNPurgeRetryBase, doubled per attempt
 	// spent and capped at CDNPurgeRetryMax, until CDNPurgeMaxAttempts is
@@ -1401,6 +1408,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		DeliveryCDNPurgeToken:                  getEnv("DELIVERY_CDN_PURGE_TOKEN", ""),
 		DeliveryCDNPurgeTimeout:                p.Duration("DELIVERY_CDN_PURGE_TIMEOUT", defaultCDNPurgeTimeout),
 		DeliveryCDNMaxObjectBytes:              p.Int64("DELIVERY_CDN_MAX_OBJECT_BYTES", defaultCDNMaxObjectBytes),
+		HLSVirtualSegments:                     p.Bool("HLS_VIRTUAL_SEGMENTS", false),
 		CDNPurgeRetryBase:                      p.Duration("CDN_PURGE_RETRY_BASE", defaultCDNPurgeRetryBase),
 		CDNPurgeRetryMax:                       p.Duration("CDN_PURGE_RETRY_MAX", defaultCDNPurgeRetryMax),
 		CDNPurgeMaxAttempts:                    p.Int("CDN_PURGE_MAX_ATTEMPTS", defaultCDNPurgeMaxAttempts),

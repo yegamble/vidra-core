@@ -1615,6 +1615,7 @@ func run() error {
 	// and internal/httpapi take it as two opaque funcs, so no CDN vendor — and
 	// no HTTP client of a CDN's — can reach core media logic.
 	//
+	opts = append(opts, httpapi.WithHLSVirtualSegments(cfg.HLSVirtualSegments))
 	// A CDN is NOT wired to the storage backend the way the presigner above is,
 	// and that difference matters. The presigner signs against a bucket this
 	// process holds credentials for, so it can refuse when a migration makes
