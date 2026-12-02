@@ -2,6 +2,7 @@ package imagenorm
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -16,13 +17,22 @@ func quadrant(w, h int, alpha uint8) *image.NRGBA {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	bw, bh := w/4, h/4
 	red, blue := []byte{255, 0, 0, alpha}, []byte{0, 0, 255, alpha}
+	// Two template rows (with and without the red block), then bulk copies: the
+	// large allocation tests would otherwise spend their time in this loop under -race.
+	rows := [2][]byte{make([]byte, w*4), make([]byte, w*4)}
+	for x := 0; x < w; x++ {
+		copy(rows[0][x*4:], blue)
+		if x < bw {
+			copy(rows[1][x*4:], red)
+		} else {
+			copy(rows[1][x*4:], blue)
+		}
+	}
 	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			c := blue
-			if x < bw && y < bh {
-				c = red
-			}
-			copy(img.Pix[y*img.Stride+x*4:], c)
+		if y < bh {
+			copy(img.Pix[y*img.Stride:], rows[1])
+		} else {
+			copy(img.Pix[y*img.Stride:], rows[0])
 		}
 	}
 	return img
@@ -95,4 +105,65 @@ func spliceAfterSOI(jpg, seg []byte) []byte {
 	out := append([]byte{}, jpg[:2]...)
 	out = append(out, seg...)
 	return append(out, jpg[2:]...)
+}
+
+// Real encoder output (cwebp 1.x, 16x8 red-to-blue gradient, ImageMagick for the
+// Adam7 PNG), committed as literals so no binary fixtures live in the tree.
+const (
+	lossyWebPB64    = "UklGRkwAAABXRUJQVlA4IEAAAADQAQCdASoQAAgAAsBMJagCdGuA/gAGwAD+8i2f419PN/StLg7/qb9frp/pJ+gSEdh//SsfvBf/BMKf8TCjy8AA"
+	losslessWebPB64 = "UklGRkgAAABXRUJQVlA4TDsAAAAvD8ABAD8AEIT/bRMCgRQO0wKBxJ/xXJ5/gkmaajtGB+cDTEOykkIKKaSQQgop5P+xDhH9z+dYhqZIAgA="
+	adam7PNGB64     = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAIAAAEIE9hWAAAARklEQVQY02P8z8DAwMDACKVyGSYxwABUjAGLzDYGTwZsgFGF4TZ2if8M2AHLdhxG4ZTAbcdtBhUGUgBOK6imgZGB4T9JGgD2jw8RRpj89wAAAABJRU5ErkJggg=="
+)
+
+const secret = "SECRETPAYLOAD-4711"
+
+func b64(t testing.TB, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// insertPNGChunk puts a chunk right before the first IDAT.
+func insertPNGChunk(png []byte, typ string, data []byte) []byte {
+	i := bytes.Index(png, []byte("IDAT")) - 4
+	return append(append(append([]byte{}, png[:i]...), pngChunk(typ, data)...), png[i:]...)
+}
+
+func jpegSegment(marker byte, payload []byte) []byte {
+	seg := []byte{0xFF, marker, 0, 0}
+	binary.BigEndian.PutUint16(seg[2:], uint16(len(payload)+2))
+	return append(seg, payload...)
+}
+
+func riffChunk(fourcc string, data []byte) []byte {
+	b := append([]byte(fourcc), 0, 0, 0, 0)
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(data)))
+	b = append(b, data...)
+	if len(data)%2 == 1 {
+		b = append(b, 0)
+	}
+	return b
+}
+
+func riffWrap(chunks ...[]byte) []byte {
+	body := []byte("WEBP")
+	for _, c := range chunks {
+		body = append(body, c...)
+	}
+	b := append([]byte("RIFF\x00\x00\x00\x00"), body...)
+	binary.LittleEndian.PutUint32(b[4:], uint32(len(body)))
+	return b
+}
+
+// webpWithFlags wraps a simple WebP's bitstream chunk in a VP8X container.
+func webpWithFlags(simple []byte, flags byte, w, h int, extra ...[]byte) []byte {
+	vp8x := make([]byte, 10)
+	vp8x[0] = flags
+	vp8x[4], vp8x[5], vp8x[6] = byte(w-1), byte((w-1)>>8), byte((w-1)>>16)
+	vp8x[7], vp8x[8], vp8x[9] = byte(h-1), byte((h-1)>>8), byte((h-1)>>16)
+	chunks := append([][]byte{riffChunk("VP8X", vp8x)}, extra...)
+	return riffWrap(append(chunks, simple[12:])...)
 }

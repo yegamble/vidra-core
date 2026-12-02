@@ -1,7 +1,23 @@
 // Package imagenorm is the single seam that bounds and cleans user-supplied
-// images: it sniffs the real format, rejects decompression bombs from the
-// header, caps concurrent decode memory, fits the image to its class, strips
-// EXIF and re-encodes. Nothing else should decode an upload.
+// images: it sniffs the real format, rejects oversized headers before any pixel
+// is allocated, caps concurrent decode memory, fits the image to its class,
+// applies EXIF orientation and strips metadata. Nothing else should decode an
+// upload.
+//
+// The original bytes are returned (Changed=false) only when the image is within
+// its bound AND a strict allow-list walk of the file proves it carries nothing
+// but pixels and colour data; anything the walk does not fully recognise
+// (comments, EXIF/XMP, text chunks, trailing bytes, unknown chunks) is decoded
+// and re-encoded instead. Re-encoding is always the safe direction.
+//
+// Consequences worth knowing:
+//   - Animated images are not preserved. APNG is decoded as the static PNG the
+//     stdlib sees; a WebP the x/image decoder cannot decode (all animated ones)
+//     is ErrUnsupported.
+//   - An ICC profile is dropped on re-encode (clean files keep theirs); pixels
+//     are not converted to sRGB.
+//   - Resizing happens in gamma-encoded space, not linear light.
+//   - CMYK JPEGs are converted with the stdlib's conversion.
 package imagenorm
 
 import (
@@ -13,9 +29,9 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"log/slog"
 	"math"
-
-	_ "golang.org/x/image/webp" // registers the WebP decoder (decode only)
+	"runtime/debug"
 
 	xdraw "golang.org/x/image/draw"
 )
@@ -56,8 +72,12 @@ const (
 	jpegQ     = 85
 )
 
-// decodeHook runs inside the recovered region; tests use it to inject a panic.
-var decodeHook = func() {}
+// Test hooks: entryHook runs at the top (header parsing included), decodeHook
+// inside the decode slot; tests use them to inject panics.
+var (
+	entryHook  = func() {}
+	decodeHook = func() {}
+)
 
 func bound(c Class) (w, h int, ok bool) {
 	switch c {
@@ -73,6 +93,16 @@ func bound(c Class) (w, h int, ok bool) {
 
 // Normalize fits src into class and strips metadata. See the package doc.
 func Normalize(ctx context.Context, class Class, src []byte) (res Result, err error) {
+	// First thing, so header parsing is covered too: the decoders are fed hostile
+	// bytes and a panic must cost one upload, not the process.
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("imagenorm: recovered panic", "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+			res, err = Result{}, fmt.Errorf("%w: decoder panic: %v", ErrUnsupported, r)
+		}
+	}()
+	entryHook()
+
 	bw, bh, ok := bound(class)
 	if !ok {
 		return Result{}, fmt.Errorf("imagenorm: unknown class %d", class)
@@ -81,61 +111,87 @@ func Normalize(ctx context.Context, class Class, src []byte) (res Result, err er
 	if f == fmtUnknown {
 		return Result{}, ErrUnsupported
 	}
-	// The header is checked BEFORE any pixel allocation: a 20000x20000 IHDR is
-	// a few dozen bytes on the wire and gigabytes once decoded.
+	// The size check uses the decoder's own header parse, before any pixel
+	// allocation.
 	cfg, err := readConfig(f, src)
 	if err != nil {
 		return Result{}, err
 	}
-	if cfg.Width < 1 || cfg.Height < 1 || cfg.Width > maxSide || cfg.Height > maxSide ||
-		int64(cfg.Width)*int64(cfg.Height) > maxPixels {
+	if tooLarge(cfg.Width, cfg.Height) {
 		return Result{}, fmt.Errorf("%w: %dx%d", ErrTooLarge, cfg.Width, cfg.Height)
 	}
-	// Re-encoding an animation would silently keep only frame one.
-	if isAnimated(f, src) {
-		return passthrough(f, src, cfg.Width, cfg.Height), nil
+	if f == fmtWebP {
+		if flags, ext := webpFlags(src); ext && flags&webpAnim != 0 {
+			return Result{}, fmt.Errorf("%w: animated WebP", ErrUnsupported)
+		}
 	}
 
-	sem, n := slots, weight(f, cfg)
+	sem, n := slots, weight(f, cfg, bw, bh)
 	if err := acquire(ctx, sem, n); err != nil {
 		return Result{}, err
 	}
 	defer sem.Release(n)
-	defer func() {
-		if r := recover(); r != nil {
-			res, err = Result{}, fmt.Errorf("%w: decoder panic: %v", ErrUnsupported, r)
-		}
-	}()
 	decodeHook()
 
-	img, _, err := image.Decode(bytes.NewReader(src))
+	img, err := decode(f, src)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrUnsupported, err)
+		return Result{}, err
 	}
-	orient, hasExif := 1, false
-	if f == fmtJPEG {
-		orient, hasExif = exifInfo(src)
+	if tooLarge(img.Bounds().Dx(), img.Bounds().Dy()) {
+		return Result{}, fmt.Errorf("%w: decoded %v", ErrTooLarge, img.Bounds())
 	}
-	if orient != 1 {
-		img = orientImage(img, orient)
+	clean := isClean(f, src)
+	orient := 1
+	if f == fmtJPEG && !clean {
+		orient = exifOrientation(src)
 	}
 	w, h := img.Bounds().Dx(), img.Bounds().Dy()
-	tw, th := fit(w, h, bw, bh)
-	resized := tw != w || th != h
-	if !resized && !hasExif {
+	ow, oh := w, h // dimensions after rotation
+	if orient >= 5 {
+		ow, oh = h, w
+	}
+	tw, th := fit(ow, oh, bw, bh)
+	resized := tw != ow || th != oh
+	if !resized && clean {
 		return passthrough(f, src, w, h), nil
 	}
 	if resized {
-		dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
-		xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Src, nil)
-		img = dst
+		// Shrink BEFORE rotating: rotation is a pure permutation, so it commutes
+		// with the resize and then only has to copy the small result.
+		if orient >= 5 {
+			img = scale(img, th, tw)
+		} else {
+			img = scale(img, tw, th)
+		}
+	}
+	if orient != 1 {
+		img = orientImage(img, orient)
 	}
 	data, ct, ext, err := encode(img)
 	if err != nil {
 		return Result{}, err
 	}
-	// EXIF stripping is the one case where a bigger file is still the right answer.
 	return Result{Data: data, ContentType: ct, Ext: ext, Width: img.Bounds().Dx(), Height: img.Bounds().Dy(), Changed: true}, nil
+}
+
+func tooLarge(w, h int) bool {
+	return w < 1 || h < 1 || w > maxSide || h > maxSide || int64(w)*int64(h) > maxPixels
+}
+
+// scale shrinks img to tw x th. A cheap ApproxBiLinear pass first brings a large
+// source to at most 1.5x the target (the scaler's temporary is ~64 B x outputWidth x sourceHeight, so every bit above 1x is memory), so the CatmullRom scaler's float temporary
+// (proportional to source height) stays small; CatmullRom then does the quality work.
+func scale(img image.Image, tw, th int) image.Image {
+	b := img.Bounds()
+	if b.Dx() > tw*3/2 || b.Dy() > th*3/2 {
+		pw, ph := min(b.Dx(), tw*3/2), min(b.Dy(), th*3/2)
+		pre := image.NewNRGBA(image.Rect(0, 0, pw, ph))
+		xdraw.ApproxBiLinear.Scale(pre, pre.Bounds(), img, b, xdraw.Src, nil)
+		img, b = pre, pre.Bounds()
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, tw, th))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, b, xdraw.Src, nil)
+	return dst
 }
 
 func passthrough(f format, src []byte, w, h int) Result {
