@@ -174,16 +174,16 @@ func main() {
 		fatal("cdn delivery configuration rejected: " + err.Error())
 	}
 	var purgeEdge func(context.Context, []string, bool)
-	switch {
-	case cdnProvider == nil:
-	case !cdnProvider.CanPurge():
-		// A CDN with no invalidation path refuses every purge by definition.
-		// Hooking it up would turn each replaced poster into a queue row whose
-		// only possible end is the dead-letter list, so say it once instead.
-		log.Printf("warning: a CDN is configured without a purge endpoint; posters this run replaces and videos it withdraws stay cached at the edge until its cache lifetime ends")
-	default:
+	if cdnProvider != nil {
+		// Nil when the CDN has no invalidation path (WithEdgeAvailable): hooking
+		// that up would turn each replaced poster into a queue row whose only
+		// possible end is the dead-letter list, so say it once instead.
 		purgeEdge = cdnpurge.NewService(db.Queries(), cdnProvider.Purge,
-			cdnpurge.WithRetry(cfg.CDNPurgeRetryBase, cfg.CDNPurgeRetryMax, cfg.CDNPurgeMaxAttempts)).PurgeHook()
+			cdnpurge.WithRetry(cfg.CDNPurgeRetryBase, cfg.CDNPurgeRetryMax, cfg.CDNPurgeMaxAttempts),
+			cdnpurge.WithEdgeAvailable(cdnProvider.CanPurge)).PurgeHook()
+		if purgeEdge == nil {
+			log.Printf("warning: a CDN is configured without a purge endpoint; posters this run replaces and videos it withdraws stay cached at the edge until its cache lifetime ends")
+		}
 	}
 
 	importer := peertubeimport.NewImporter(db.Pool, src, peertubeimport.Options{

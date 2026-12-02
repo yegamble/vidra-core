@@ -71,32 +71,39 @@ func (im *Importer) replacedImagePaths(ctx context.Context, q *sqlcgen.Queries, 
 	return cdnpurge.ReplacedAssetPaths(videoID, fileKind, mediaroute.ThumbnailVersion(prev.Sha256)), nil
 }
 
+// withdrawal is what a re-sync could name of a withdrawn video's edge copies,
+// carried across the commit from the read before it to the purge after it.
+type withdrawal struct {
+	paths    []string
+	complete bool
+	// readErr is why the row-backed URLs are missing from paths, if they are.
+	readErr error
+}
+
 // withdrawnVideoPaths names what the edge could hold for a video a re-sync is
 // about to move away from public+published; was and now are that fence before
 // and after. Anything else returns nothing: a video that was not public had
 // nothing cached, and one that stays public keeps its URLs valid.
 //
-// It never returns an error, because a takedown must not wait on the read that
-// names its cached copies — the same flip-and-warn the request path applies. A
-// failed read is warned about and answered with the URLs that need no row: the
-// bare route of every edge-cacheable kind. Purging one the video never had is
-// harmless; what is lost is the poster's ?v= URL and the downloads derived
-// from the ladder, which is why the set is reported short.
-func (im *Importer) withdrawnVideoPaths(ctx context.Context, facts cdnpurge.VideoFacts, videoID uuid.UUID, was, now bool) ([]string, bool) {
+// It never fails, because a takedown must not wait on the read that names its
+// cached copies — the same flip-and-warn the request path applies. A failed
+// read is answered with the URLs that need no row, the bare route of every
+// edge-cacheable kind (purging one the video never had is harmless), and the
+// error rides along so purgeWithdrawn can say what was lost: the poster's ?v=
+// URL and the downloads derived from the ladder.
+func (im *Importer) withdrawnVideoPaths(ctx context.Context, facts cdnpurge.VideoFacts, videoID uuid.UUID, was, now bool) withdrawal {
 	if im.purgeEdge == nil || !was || now {
-		return nil, true
+		return withdrawal{complete: true}
 	}
 	paths, complete, err := cdnpurge.VideoPaths(ctx, facts, videoID)
 	if err == nil {
-		return paths, complete
+		return withdrawal{paths: paths, complete: complete}
 	}
-	im.logger.WarnContext(ctx, "peertube import: could not read what the CDN edge holds for a video being withdrawn; applying the change and purging only the URLs that need no row",
-		"video_id", videoID, "error", err)
-	paths = nil
+	w := withdrawal{readErr: err}
 	for _, kind := range mediaroute.EdgeCacheableVideoFileKinds {
-		paths = append(paths, mediaroute.VideoFileKindPaths(videoID, kind, "")...)
+		w.paths = append(w.paths, mediaroute.VideoFileKindPaths(videoID, kind, "")...)
 	}
-	return paths, false
+	return w
 }
 
 // purgeEdgePaths hands a committed change's stale URLs to the purge hook.
@@ -107,19 +114,32 @@ func (im *Importer) purgeEdgePaths(ctx context.Context, paths []string, complete
 }
 
 // purgeWithdrawn purges a withdrawn video's URL set and, when that set is
-// knowably short, says so twice: a warning naming the video, and one counted
-// line in the report. The hook's complete flag only reaches the retry queue
-// when the edge refuses something, so without this a takedown whose stream
-// segments stayed cached would read exactly like one that finished.
-func (im *Importer) purgeWithdrawn(ctx context.Context, r *Report, videoID uuid.UUID, paths []string, complete bool) {
-	if im.purgeEdge == nil || len(paths) == 0 {
+// knowably short, says so twice: ONE warning naming the video and what could
+// not be named, and one counted line in the report. The hook's complete flag
+// only reaches the retry queue when the edge refuses something, so without
+// this a takedown whose copies stayed cached would read exactly like one that
+// finished.
+func (im *Importer) purgeWithdrawn(ctx context.Context, r *Report, videoID uuid.UUID, w withdrawal) {
+	if im.purgeEdge == nil || len(w.paths) == 0 {
 		return
 	}
-	im.purgeEdge(ctx, paths, complete)
-	if complete {
+	im.purgeEdge(ctx, w.paths, w.complete)
+	if w.complete {
 		return
 	}
-	im.logger.WarnContext(ctx, "peertube import: a withdrawn video's stream segments were NOT purged from the CDN edge; this run cannot name them and they stay served until the edge's cache lifetime ends",
-		"video_id", videoID)
+	notNamed := "stream segments and variant playlists"
+	attrs := []any{"video_id", videoID}
+	if w.readErr != nil {
+		notNamed += ", the versioned poster URL and the downloads derived from the ladder (the read that names them failed)"
+		attrs = append(attrs, "error", w.readErr)
+	}
+	attrs = append(attrs, "not_named", notNamed,
+		"remedy", "purge this video's URLs at the CDN, or re-run the import once "+edgeFollowUp+" lands")
+	im.logger.WarnContext(ctx, "peertube import: a withdrawn video's copies were NOT purged from the CDN edge in full; what this run cannot name stays served until the edge's cache lifetime ends",
+		attrs...)
 	r.noteEdgeCopiesLeft()
 }
+
+// edgeFollowUp is the tracked work that lets the importer enumerate a video's
+// stream segments; until then the operator is told to purge by hand.
+const edgeFollowUp = "vidra-core#669"

@@ -591,7 +591,7 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 	}
 	// Read BEFORE the write, purged after it commits. A failed read does not
 	// stop the flip — see withdrawnVideoPaths.
-	stale, staleComplete := im.withdrawnVideoPaths(ctx, im.q, cur.id, cur.edgeServable,
+	stale := im.withdrawnVideoPaths(ctx, im.q, cur.id, cur.edgeServable,
 		edgeServable(mapPrivacy(v.Privacy), mapVideoState(v.State)))
 	if err := im.withTx(ctx, func(q *sqlcgen.Queries) error {
 		if desired != cur.dgst {
@@ -643,7 +643,7 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 	}); err != nil {
 		return true, err
 	}
-	im.purgeWithdrawn(ctx, r, cur.id, stale, staleComplete)
+	im.purgeWithdrawn(ctx, r, cur.id, stale)
 	if desired != cur.dgst {
 		c.Updated++
 	} else {

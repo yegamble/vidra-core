@@ -1694,7 +1694,10 @@ func run() error {
 			// inside httpapi because the immediate pass for a poster or
 			// storyboard replacement runs from the video service's hook, which
 			// fires in the worker process too.
-			cdnpurge.WithRecorder(httpapi.RecordEdgePurgeRun))
+			cdnpurge.WithRecorder(httpapi.RecordEdgePurgeRun),
+			// So the importer's hook is nil against an edge that cannot
+			// purge, instead of one dead-letter-bound queue row per poster.
+			cdnpurge.WithEdgeAvailable(cdnProvider.CanPurge))
 		opts = append(opts, httpapi.WithCDNPurgeQueue(cdnPurgeSvc))
 		opts = append(opts, httpapi.WithCDNPurgeAvailable(cdnProvider.CanPurge))
 		logger.Info("cdn delivery available",
@@ -3256,7 +3259,7 @@ func run() error {
 					ResolveRemoteActor: fedsvc.ResolveRemoteActor,
 					// A re-sync replaces posters and can take a video private
 					// with no request handler involved, so it purges for itself.
-					// Read per run, and nil with no CDN configured.
+					// Read per run; nil with no CDN, or one that cannot purge.
 					PurgeEdge: cdnPurgeSvc.PurgeHook(),
 				})
 				return imp, func() { src.Close() }, nil
