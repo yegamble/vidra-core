@@ -2,13 +2,10 @@ package httpapi
 
 import (
 	"context"
-	"path"
-	"strings"
 
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/cdnpurge"
-	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/profileimage"
 	"github.com/vidra/vidra-core/internal/storage"
@@ -170,44 +167,12 @@ import (
 // the schedule). Before that queue, "best-effort" meant one pass and no second
 // attempt, which an edge answering 500 turned into a permanent stale copy.
 
-// maxVideoPurgePaths bounds one video's fan-out.
-//
-// A long video's ladder is thousands of segments, and each purge is a
-// third-party HTTP call: unbounded, that is a background task that runs for
-// hours and a purge API that starts rate-limiting the ones that matter. The cap
-// is high enough to cover an ordinary video whole and low enough that the worst
-// case stays a bounded background task.
-const maxVideoPurgePaths = 5000
-
-// edgePurgeTree is a streaming tree whose children have to be enumerated from
-// storage before they can be named as URLs: an HLS ladder's segments have no
-// database rows.
-type edgePurgeTree struct {
-	// videoID is the route's own id — the tree is addressed by video, not by key.
-	videoID uuid.UUID
-	// listPrefix is what the storage backend is asked to enumerate. For a
-	// Vidra-laid-out video that is the whole per-video tree, EVERY generation
-	// included, so a superseded one can be SEEN even though its URLs can no
-	// longer be named (see servedPrefix).
-	listPrefix string
-	// servedPrefix is the promoted generation's own directory — path.Dir of the
-	// master key. Only keys under it are reachable at a URL today, because the
-	// route resolves every request through the recorded master key.
-	servedPrefix string
-	// version is the ?v= generation tag the promoted tree's children are
-	// requested with, and therefore cached under.
-	version string
-	// peertube marks an imported tree served through the compatibility
-	// pseudo-rendition (/hls/peertube/<basename>).
-	peertube bool
-}
-
 // edgePurgeSnapshot is what the database knew about a video's edge-reachable
 // URLs at the instant BEFORE the change that invalidated them: exact media
 // route paths for everything a row names, and listable trees for the ladder.
 type edgePurgeSnapshot struct {
 	paths []string
-	trees []edgePurgeTree
+	trees []cdnpurge.HLSTree
 	// incomplete is set when a read the snapshot needs failed, so the URL set is
 	// known to be short; the purge run then reports itself incomplete.
 	incomplete bool
@@ -284,39 +249,18 @@ func (s *Server) VideoEdgeDeparture(ctx context.Context, videoID uuid.UUID) (pur
 }
 
 // videoEdgePurgeTree describes the streaming tree the edge could be holding
-// children of. Absent when there is no ready ladder to have served.
-//
-// The web-video progressive MP4s (web-videos/<id>[/rN]/<rung>.mp4) have no
-// entry here and need none: no media route serves them, so they can never have
-// reached an edge. They were in the key-addressed snapshot only because it
-// enumerated a prefix.
-func (s *Server) videoEdgePurgeTree(ctx context.Context, videoID uuid.UUID) (edgePurgeTree, bool) {
+// children of. Absent when there is no ready ladder to have served. The
+// description itself is cdnpurge's (HLSTreeFor), shared with the PeerTube
+// importer; this only reads the playlist row.
+func (s *Server) videoEdgePurgeTree(ctx context.Context, videoID uuid.UUID) (cdnpurge.HLSTree, bool) {
 	if s.transcodesvc == nil {
-		return edgePurgeTree{}, false
+		return cdnpurge.HLSTree{}, false
 	}
 	sp, ok := s.transcodesvc.Playlist(ctx, videoID)
-	if !ok || sp.MasterKey == "" || !strings.Contains(sp.MasterKey, "/") {
-		return edgePurgeTree{}, false
+	if !ok {
+		return cdnpurge.HLSTree{}, false
 	}
-	served := path.Dir(sp.MasterKey)
-	if served == "." {
-		return edgePurgeTree{}, false
-	}
-	tree := edgePurgeTree{
-		videoID:      videoID,
-		listPrefix:   media.HLSKeyPrefix(videoID),
-		servedPrefix: served,
-		version:      hlsCacheVersion(sp),
-	}
-	// A PeerTube-imported ladder does NOT live under this video's id — it keeps
-	// the source instance's layout (streaming-playlists/hls/<source-uuid>/) and
-	// is served through the compatibility pseudo-rendition, so the tree to list
-	// is the master's own directory and there is no generation beneath it.
-	if isPeerTubeHLSMasterKey(sp.MasterKey) {
-		tree.listPrefix = served
-		tree.peertube = true
-	}
-	return tree, true
+	return cdnpurge.HLSTreeFor(videoID, sp)
 }
 
 // videoDerivedDownloadPaths are the official-download routes whose objects are
@@ -569,41 +513,14 @@ func (s *Server) playlistCoverEdgePath(ctx context.Context, playlistID uuid.UUID
 	return playlistCoverPath(playlistID)
 }
 
-// supersededGenerationKey reports that a key under the promoted generation's own
-// prefix in fact belongs to a LATER generation directory
-// (streaming-playlists/<id>/rN/…). It is only ever true when the promoted
-// generation is the legacy in-place layout, because that layout is the parent of
-// every rN directory the video has ever had.
-func supersededGenerationKey(servedPrefix, key string) bool {
-	rest, ok := strings.CutPrefix(key, servedPrefix)
-	if !ok {
-		return false
-	}
-	seg, _, found := strings.Cut(rest, "/")
-	return found && media.IsHLSGenerationName(seg)
-}
-
 // expandEdgePurgePaths turns a snapshot into the deduplicated URL list to purge,
 // enumerating each tree through the storage backend.
 //
 // complete=false means the list is known to be short of what the edge could
 // hold, which is a materially different outcome from "purged everything and some
-// calls failed" and is reported as such. Three causes, all named:
-//
-//   - the backend cannot list, or a listing failed;
-//   - the cap was hit;
-//   - A SUPERSEDED GENERATION IS STILL IN THE STORE. Its children were served
-//     at the same paths as today's under a DIFFERENT ?v= tag, and that tag is
-//     the promoted playlist's own updated-at — it is not recorded anywhere once
-//     the row moves on, so those URLs cannot be named. They stop existing when
-//     mediagc collects the generation, which is why generation-addressed output
-//     makes this bound shrink rather than grow.
-//
-// NOT ENUMERATED, ON PURPOSE: the byte-slice URLs of an imported rendition
-// (?br=, hls_slice.go). One video's run to thousands, which is this fan-out's
-// whole budget, so they are bounded by lifetime rather than eviction — the
-// edge holds one for five revalidated minutes (delivery.Request.Unpurgeable)
-// and is refused when it revalidates.
+// calls failed" and is reported as such. The causes — an unlistable backend, a
+// failed listing, the cap, a superseded generation still in the store — are
+// named at cdnpurge.AddHLSTreePaths, the one function that enumerates a tree.
 //
 // The recorded paths go FIRST so that a capped fan-out still spends its budget
 // on the thumbnail and the original rather than exhausting it on segments.
@@ -613,67 +530,28 @@ func (s *Server) expandEdgePurgePaths(ctx context.Context, snap edgePurgeSnapsho
 }
 
 func (s *Server) expandSnapshotPaths(ctx context.Context, snap edgePurgeSnapshot) ([]string, bool) {
-	seen := make(map[string]struct{}, len(snap.paths))
-	out := make([]string, 0, len(snap.paths))
-	add := func(mediaPath string) bool {
-		if mediaPath == "" {
-			return true
-		}
-		if _, dup := seen[mediaPath]; dup {
-			return true
-		}
-		seen[mediaPath] = struct{}{}
-		out = append(out, mediaPath)
-		return len(out) < maxVideoPurgePaths
-	}
+	set := cdnpurge.NewPathSet(len(snap.paths))
 	for _, mediaPath := range snap.paths {
-		if !add(mediaPath) {
-			return out, false
+		if !set.Add(mediaPath) {
+			return set.Paths(), false
 		}
 	}
-	lister, ok := s.media.(storage.ObjectLister)
-	if !ok {
-		return out, len(snap.trees) == 0
+	if len(snap.trees) == 0 {
+		return set.Paths(), true
 	}
+	// A nil lister (a backend that cannot list) is incomplete, never "nothing
+	// to list": the tree has not been enumerated.
+	lister, _ := s.media.(storage.ObjectLister)
 	complete := true
 	for _, tree := range snap.trees {
-		listed, err := lister.ListKeys(ctx, tree.listPrefix)
-		if err != nil {
+		if !cdnpurge.AddHLSTreePaths(ctx, lister, tree, set.Add) {
 			complete = false
-			continue
 		}
-		servedPrefix := strings.TrimSuffix(tree.servedPrefix, "/") + "/"
-		for _, key := range listed {
-			if !strings.HasPrefix(key, servedPrefix) {
-				// A key outside the promoted generation's own directory —
-				// which is what a SUPERSEDED generation looks like when the
-				// promoted one is streaming-playlists/<id>/rN.
-				complete = false
-				continue
-			}
-			rel, mapped := hlsTreeRelForKey(tree.servedPrefix, key, tree.peertube)
-			if !mapped {
-				// The OTHER shape a superseded generation takes, and it is the
-				// one a prefix test cannot see: when the promoted generation is
-				// the legacy in-place layout (generation 0), every later
-				// generation sits UNDER it at streaming-playlists/<id>/rN/…, so
-				// it passes the prefix check above and only the route grammar
-				// rejects it. Without this branch a video that had been
-				// re-transcoded once would report a complete purge while its
-				// previous generation stayed at the edge.
-				if !tree.peertube && supersededGenerationKey(servedPrefix, key) {
-					complete = false
-				}
-				// Otherwise: a playlist, a manifest or a download derivative —
-				// named by another route or never at the edge at all.
-				continue
-			}
-			if !add(videoHLSChildPath(tree.videoID, rel, tree.version)) {
-				return out, false
-			}
+		if len(set.Paths()) >= cdnpurge.MaxVideoPurgePaths {
+			return set.Paths(), false
 		}
 	}
-	return out, complete
+	return set.Paths(), complete
 }
 
 // accountEdgePurgePaths is the whole media URL set an account could have at the

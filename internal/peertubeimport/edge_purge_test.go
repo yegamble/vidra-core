@@ -13,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/vidra/vidra-core/internal/cdnpurge"
+	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/mediaroute"
+	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
@@ -29,6 +32,10 @@ func (f failingVideoFacts) ListVideoFiles(context.Context, uuid.UUID) ([]sqlcgen
 
 func (f failingVideoFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
 	return sqlcgen.ListVideoDownloadFactsRow{}, f.err
+}
+
+func (f failingVideoFacts) GetStreamingPlaylist(context.Context, uuid.UUID) (sqlcgen.StreamingPlaylist, error) {
+	return sqlcgen.StreamingPlaylist{}, f.err
 }
 
 func edgePurgeTestImporter(calls *[][]string) (*Importer, *bytes.Buffer) {
@@ -128,7 +135,7 @@ func TestPurgeWithdrawnMakesAShortSetVisible(t *testing.T) {
 		t.Errorf("report lines about the edge = %q, want ONE line counting 2 videos", lines)
 	}
 	// The line has to leave the operator something to do, not only a count.
-	if !strings.Contains(lines[0], "purge") || !strings.Contains(lines[0], "#669") {
+	if !strings.Contains(lines[0], "purge") {
 		t.Errorf("the report line names no remedy: %q", lines[0])
 	}
 }
@@ -219,5 +226,62 @@ func TestReplacedImagePathsNamesEveryPosterRowsVersion(t *testing.T) {
 		if !slices.Contains(paths, want) {
 			t.Errorf("stale set %v does not name %s", paths, want)
 		}
+	}
+}
+
+// listingBackend is a destination media store whose listing is scripted; every
+// other Backend method is left nil because a purge must never call one.
+type listingBackend struct {
+	storage.Backend
+	keys []string
+	err  error
+}
+
+func (l listingBackend) ListKeys(context.Context, string) ([]string, error) { return l.keys, l.err }
+
+type ladderFacts struct {
+	playlist sqlcgen.StreamingPlaylist
+}
+
+func (f ladderFacts) ListVideoFiles(context.Context, uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	return nil, nil
+}
+func (f ladderFacts) GetVideoFileByKind(context.Context, sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
+	return sqlcgen.VideoFile{}, pgx.ErrNoRows
+}
+func (f ladderFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
+	return sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true}, nil
+}
+func (f ladderFacts) GetStreamingPlaylist(context.Context, uuid.UUID) (sqlcgen.StreamingPlaylist, error) {
+	return f.playlist, nil
+}
+
+// "complete" is a claim that the tree was enumerated. A destination store that
+// cannot list, or whose listing fails, has enumerated nothing, so the takedown
+// is reported short and the operator is told — never a silent success.
+func TestWithdrawnVideoPathsOnlyClaimsCompleteWhenTheTreeWasListed(t *testing.T) {
+	id := uuid.New()
+	facts := ladderFacts{playlist: sqlcgen.StreamingPlaylist{VideoID: id, MasterKey: media.HLSKeyPrefix(id) + "/master.m3u8"}}
+	seg := media.HLSKeyPrefix(id) + "/720p/seg_0.ts"
+
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	im.destMedia = listingBackend{keys: []string{seg}}
+	w := im.withdrawnVideoPaths(context.Background(), facts, id, true, false)
+	if !w.complete || !slices.Contains(w.paths, mediaroute.HLSChild(id, "720p/seg_0.ts", cdnpurge.HLSCacheVersion(facts.playlist))) {
+		t.Errorf("listed tree: complete=%v paths=%v, want complete with the segment named", w.complete, w.paths)
+	}
+
+	im.destMedia = listingBackend{err: errors.New("bucket unreachable")}
+	if w := im.withdrawnVideoPaths(context.Background(), facts, id, true, false); w.complete {
+		t.Error("a failed listing reported complete")
+	}
+	im.destMedia = nil
+	if w := im.withdrawnVideoPaths(context.Background(), facts, id, true, false); w.complete {
+		t.Error("no destination store reported complete for a video with a ladder")
+	}
+	im.destMedia = struct{ storage.Backend }{} // a backend that cannot list
+	if w := im.withdrawnVideoPaths(context.Background(), facts, id, true, false); w.complete {
+		t.Error("a backend that cannot list reported complete")
 	}
 }

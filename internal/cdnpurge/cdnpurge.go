@@ -883,13 +883,13 @@ type VideoFacts interface {
 // kinds a shared cache can hold and the official downloads.
 //
 // It is for a caller that withdraws a video from the public with no
-// httpapi.Server to ask — the PeerTube importer's re-sync, which also runs as a
-// CLI. The request path's own snapshot (httpapi's videoEdgePurgeSnapshot) names
-// the same URLs through the same builders and then adds the ladder's children
-// from a storage listing; that expansion is NOT made here, so complete is false
-// whenever the video has a ladder. A short set that says so is the honest
-// outcome: the queue carries the flag to the operator instead of a takedown
-// that reads as finished while the segments stay cached.
+// httpapi.Server to ask. The request path's own snapshot (httpapi's
+// videoEdgePurgeSnapshot) names the same URLs through the same builders and then
+// adds the ladder's children from a storage listing; that expansion is NOT made
+// here, so complete is false whenever the video has a ladder — a short set that
+// says so, never a takedown that reads as finished while the segments stay
+// cached. A caller that can list the video's storage uses VideoPathsWithTree,
+// which adds the expansion (hls_tree.go) and so can report complete.
 //
 // The caller applies the public+published fence; this function does not know
 // what the video used to be.
