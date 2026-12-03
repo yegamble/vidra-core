@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -111,6 +112,8 @@ func TestSensitiveGateOffChangesNothing(t *testing.T) {
 	}
 }
 
+var thumbnailVersionField = regexp.MustCompile(`"thumbnail_version":"[^"]*",`)
+
 // TestSensitiveGateRouteTable: with sensitive_anonymous_access=sign_in, a caller
 // without an account gets 401 sign_in_required on EVERY read of a sensitive
 // video — metadata and bytes alike — and nothing else changes: a signed-in
@@ -134,8 +137,14 @@ func TestSensitiveGateRouteTable(t *testing.T) {
 			}
 			continue
 		}
-		if a != before[key] {
-			t.Errorf("%s: the gate changed an answer it should not touch\n was %+v\n now %+v", key, before[key], a)
+		// The one deliberate difference: a gated video stops advertising a
+		// long-lived poster version (it is never edge-cacheable). Nothing else
+		// in the body may move.
+		was := before[key]
+		was.body = thumbnailVersionField.ReplaceAllString(was.body, "")
+		a.body = thumbnailVersionField.ReplaceAllString(a.body, "")
+		if a != was {
+			t.Errorf("%s: the gate changed an answer it should not touch\n was %+v\n now %+v", key, was, a)
 		}
 	}
 }

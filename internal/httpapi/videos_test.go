@@ -94,8 +94,11 @@ type videoFakeRepo struct {
 	remoteSubs []sqlcgen.ListSubscriptionVideosRow
 	// downloadLookups counts batched download-flag reads (podcast feed N+1 fence).
 	downloadLookups int
-	remoteFeed      []sqlcgen.ListPublicVideosSortedRow
-	remoteSearch    []sqlcgen.SearchPublicVideosRow
+	// thumbDigestQueries counts batched newest-poster digest reads; fileByKindCalls
+	// counts single-row GetVideoFileByKind reads (the per-card N+1 fence).
+	thumbDigestQueries, fileByKindCalls int
+	remoteFeed                          []sqlcgen.ListPublicVideosSortedRow
+	remoteSearch                        []sqlcgen.SearchPublicVideosRow
 	// rejections mirrors video_rejections (0130): video ID -> the moderator's
 	// rejection note. Empty means "never rejected", which is what the query's
 	// COALESCE(..., '') returns.
@@ -898,7 +901,26 @@ func (f *videoFakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcg
 	return slices.Clone(f.files[id]), nil
 }
 
+func (f *videoFakeRepo) ListNewestThumbnailSHA256s(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListNewestThumbnailSHA256sRow, error) {
+	f.thumbDigestQueries++
+	var out []sqlcgen.ListNewestThumbnailSHA256sRow
+	for _, id := range ids {
+		var newest sqlcgen.VideoFile
+		found := false
+		for _, vf := range f.files[id] {
+			if vf.Kind == "thumbnail" && (!found || vf.CreatedAt.After(newest.CreatedAt)) {
+				newest, found = vf, true
+			}
+		}
+		if found {
+			out = append(out, sqlcgen.ListNewestThumbnailSHA256sRow{VideoID: id, Sha256: newest.Sha256})
+		}
+	}
+	return out, nil
+}
+
 func (f *videoFakeRepo) GetVideoFileByKind(_ context.Context, a sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
+	f.fileByKindCalls++
 	var newest sqlcgen.VideoFile
 	found := false
 	for _, vf := range f.files[a.VideoID] {

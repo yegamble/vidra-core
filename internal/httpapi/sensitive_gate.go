@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+
 	"github.com/labstack/echo/v5"
 
 	"github.com/vidra/vidra-core/internal/instancesettings"
@@ -54,7 +56,10 @@ func (s *Server) hideSensitiveOnOpenSurfaces() bool {
 // poster route would answer 401. Whether a sensitive video is LISTED at all is
 // still sensitive_content_policy's decision; this only stops a list promising
 // what the caller cannot open.
-func (s *Server) gateCards(anonymous bool, views []videoView) {
+func (s *Server) gateCards(ctx context.Context, anonymous bool, views []videoView) {
+	// Every card list passes through here, so this is the one seam that also
+	// tells clients each poster's version (see attachThumbnailVersions).
+	s.attachThumbnailVersions(ctx, views)
 	if !anonymous || !s.sensitiveGated(true) {
 		return
 	}
