@@ -41,6 +41,7 @@ import (
 	"github.com/vidra/vidra-core/internal/instancedocs"
 	"github.com/vidra/vidra-core/internal/instancemod"
 	"github.com/vidra/vidra-core/internal/instancesettings"
+	"github.com/vidra/vidra-core/internal/jobstatus"
 	"github.com/vidra/vidra-core/internal/live"
 	"github.com/vidra/vidra-core/internal/mediagc"
 	"github.com/vidra/vidra-core/internal/messaging"
@@ -1445,6 +1446,8 @@ func (s *Server) requestLogger() echo.MiddlewareFunc {
 			switch {
 			case v.Status >= 500 && c.Get(federationOffKey) == nil && c.Get(imageBusyKey) == nil:
 				level = slog.LevelError
+			case v.Status == statusClientClosedRequest:
+				// A viewer aborting a request is routine, not a warning.
 			case v.Status >= 400:
 				level = slog.LevelWarn
 			}
@@ -1466,7 +1469,13 @@ func (s *Server) requestLogger() echo.MiddlewareFunc {
 				attrs = append(attrs, "trace_id", sc.TraceID().String(), "span_id", sc.SpanID().String())
 			}
 			if v.Error != nil {
-				attrs = append(attrs, "error", v.Error)
+				if v.Status == statusClientClosedRequest {
+					// A wrapped storage error can carry an object key; redact it
+					// as the 5xx path in the error handler does.
+					attrs = append(attrs, "error", jobstatus.RedactDetail(v.Error.Error()))
+				} else {
+					attrs = append(attrs, "error", v.Error)
+				}
 			}
 			s.logger.Log(c.Request().Context(), level, "request", attrs...)
 			// RED metrics ride this same choke point (gated by METRICS_ENABLED, like
@@ -1542,6 +1551,11 @@ func requestDeadline(d, stream time.Duration) echo.MiddlewareFunc {
 				// exemption exists to prevent.
 				setSocketDeadlines(c, time.Now().Add(stream))
 			}
+			// Remember the CLIENT's context: this middleware's own cancel() fires
+			// on return, i.e. BEFORE the central error handler (which runs in the
+			// request logger, further out), so the derived context always reads
+			// as cancelled by then. See clientCancelled.
+			c.Set(clientContextKey, c.Request().Context())
 			ctx, cancel := context.WithTimeout(c.Request().Context(), timeout)
 			defer cancel()
 			c.SetRequest(c.Request().WithContext(ctx))
