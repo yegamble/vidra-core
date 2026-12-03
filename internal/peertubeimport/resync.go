@@ -647,7 +647,7 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 		return true, err
 	}
 	im.purgeWithdrawn(ctx, r, cur.id, stale)
-	im.purgeClosedDownloads(ctx, cur.id, closed)
+	im.purgeClosedDownloads(ctx, r, cur.id, closed)
 	if desired != cur.dgst {
 		c.Updated++
 	} else {

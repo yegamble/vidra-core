@@ -191,10 +191,10 @@ func (im *Importer) closedDownloadPaths(ctx context.Context, facts cdnpurge.Down
 
 // purgeClosedDownloads purges a committed download closure's URLs. When the set
 // is short (the read that names the per-rendition downloads failed) it warns
-// once, naming the video: the hook's complete flag only reaches the retry queue
+// once, naming the video, and counts it in the report like purgeWithdrawn: the hook's complete flag only reaches the retry queue
 // when the edge refuses something, so without this an unfinished purge would
 // read like a finished one.
-func (im *Importer) purgeClosedDownloads(ctx context.Context, videoID uuid.UUID, w withdrawal) {
+func (im *Importer) purgeClosedDownloads(ctx context.Context, r *Report, videoID uuid.UUID, w withdrawal) {
 	if im.purgeEdge == nil || len(w.paths) == 0 {
 		return
 	}
@@ -204,6 +204,7 @@ func (im *Importer) purgeClosedDownloads(ctx context.Context, videoID uuid.UUID,
 	}
 	im.logger.WarnContext(ctx, "peertube import: downloads were closed on a video but its per-rendition download URLs could not be named, so the CDN edge may still serve them until its cache lifetime ends",
 		"video_id", videoID, "error", w.readErr, "remedy", "purge this video's /download URLs at the CDN")
+	r.noteEdgeCopiesLeft()
 }
 
 // purgeEdgePaths hands a committed change's stale URLs to the purge hook.

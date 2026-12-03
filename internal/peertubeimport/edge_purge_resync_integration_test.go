@@ -46,10 +46,19 @@ func TestPeerTubeImportPurgesTheDownloadRoutesAResyncCloses(t *testing.T) {
 		mu    sync.Mutex
 		calls []edgePurgeCall
 	)
+	// What ANOTHER connection read from the destination when the purge fired: a
+	// purge issued before the change commits would evict the edge copy while the
+	// origin still answers downloads, and the edge would re-cache it.
+	var seenDownload []bool
 	record := func(_ context.Context, paths []string, complete bool) {
+		var enabled bool
+		if err := dest.QueryRow(ctx, `SELECT download_enabled FROM videos WHERE title='First Video'`).Scan(&enabled); err != nil {
+			t.Errorf("read the destination from inside the purge hook: %v", err)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, edgePurgeCall{paths: slices.Clone(paths), complete: complete})
+		seenDownload = append(seenDownload, enabled)
 	}
 	var version int
 	run := func(what string, authoritative bool) []edgePurgeCall {
@@ -119,6 +128,11 @@ func TestPeerTubeImportPurgesTheDownloadRoutesAResyncCloses(t *testing.T) {
 	if !got[0].complete {
 		t.Error("complete = false although every download route is named by rows")
 	}
+	mu.Lock()
+	if len(seenDownload) != 1 || seenDownload[0] {
+		t.Errorf("when the purge fired another connection read download_enabled=%v, want false: the purge must follow the commit", seenDownload)
+	}
+	mu.Unlock()
 
 	// ── closing again, opening, and a private video need no purge ──
 	if got := run("second run", true); len(got) != 0 {
@@ -263,11 +277,30 @@ func TestPeerTubeImportPurgesTheActorImagesAResyncReplaces(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// ── a write that FAILS after the blob landed still purges ──
+	// The object is written before the row, so an error from the row leaves the
+	// origin serving new bytes under the URL the edge holds.
+	mustExec(t, ctx, dest, `CREATE FUNCTION refuse_image() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION 'image row refused'; END $$ LANGUAGE plpgsql`)
+	mustExec(t, ctx, dest, `CREATE TRIGGER refuse_image BEFORE INSERT OR UPDATE ON user_images FOR EACH ROW EXECUTE FUNCTION refuse_image()`)
+	generation.Store(8)
+	mustExec(t, ctx, src, `UPDATE "actorImage" SET id = id + 100 WHERE id = 101`)
+	failedWrite := run("replacement whose row write fails", true)
+	if len(failedWrite) != 1 || !slices.Equal(failedWrite[0].paths, []string{mediaroute.UserImage(aliceID, "avatar")}) {
+		t.Errorf("a replacement whose row write failed purged %v, want exactly one call naming the avatar URL", failedWrite)
+	}
+	mustExec(t, ctx, dest, `DROP TRIGGER refuse_image ON user_images`)
+	mustExec(t, ctx, dest, `DROP FUNCTION refuse_image()`)
+	// The failed row left the ledger untouched, so the next run redoes the
+	// replacement and purges again.
+	if retry := run("retry after the failed write", true); len(retry) != 1 {
+		t.Errorf("the retry purged %v, want exactly one call", retry)
+	}
+
 	// ── nothing changed, nothing purged; and no CDN means no hook and no panic ──
 	if got := run("settled run", true); len(got) != 0 {
 		t.Errorf("a settled re-run asked for %d purges (%v)", len(got), got)
 	}
 	generation.Store(9)
-	mustExec(t, ctx, src, `UPDATE "actorImage" SET id = id + 100 WHERE id = 101`)
+	mustExec(t, ctx, src, `UPDATE "actorImage" SET id = id + 100 WHERE id = 201`)
 	run("replaced without a hook", false)
 }

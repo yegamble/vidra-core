@@ -284,9 +284,13 @@ func TestClosedDownloadPathsFallsBackAndSaysSoWhenTheReadFails(t *testing.T) {
 	if w.complete || !slices.Contains(w.paths, mediaroute.Video(id, "/download/original")) || !slices.Contains(w.paths, mediaroute.Video(id, "/download/audio")) {
 		t.Fatalf("complete=%v paths=%v, want the routes any video may have, flagged incomplete", w.complete, w.paths)
 	}
-	im.purgeClosedDownloads(context.Background(), id, w)
+	r := NewReport(false, PolicySkip, true)
+	im.purgeClosedDownloads(context.Background(), r, id, w)
 	if len(calls) != 1 || strings.Count(logs.String(), "level=WARN") != 1 || !strings.Contains(logs.String(), id.String()) {
 		t.Errorf("calls=%d logs=%q, want one purge and one warning naming the video", len(calls), logs.String())
+	}
+	if len(r.Deferred) != 1 || !strings.HasPrefix(r.Deferred[0], "1 ") {
+		t.Errorf("report lines = %q, want one counted line for the unfinished purge", r.Deferred)
 	}
 }
 
