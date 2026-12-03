@@ -373,6 +373,17 @@ re-derive the object — destroys information, and the only party who can say
 which of the two stores is the stale one is the operator who knows what
 happened.
 
+### Leftover `.vidra-put-*.tmp` files (local storage)
+
+Local storage writes each object to a `.vidra-put-<random>.tmp` file beside its
+destination and renames it into place, so a failed or cancelled write never
+damages the object it was replacing. A write that fails cleans up after itself;
+a process killed mid-write (OOM kill, power loss) cannot, and its temp file
+stays. Nothing sweeps these: listings, media GC and store migrations all skip
+the name on purpose, because a temp file may be a write in flight. With the api
+and workers stopped, any `.vidra-put-*.tmp` under the storage root is safe to
+delete.
+
 ## Moving the media store
 
 Local disk → S3, one bucket → another, one provider → another. A **storage

@@ -167,6 +167,10 @@ func (l *Local) Put(ctx context.Context, key string, r io.Reader) (int64, error)
 // in the destination's directory. Every enumeration of the root skips such
 // names (isPutTemp): otherwise the GC sweep would count a live write as an
 // orphan and a migration would copy it as an object.
+//
+// A process killed mid-Put leaves its temp file behind: nothing sweeps them,
+// and the GC cannot see them because the listings skip them. They are safe to
+// delete by hand once no write is in flight (docs/operations.md).
 const (
 	putTempPrefix = ".vidra-put-"
 	putTempSuffix = ".tmp"
