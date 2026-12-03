@@ -474,8 +474,11 @@ allowed). Passing it means you accept that the mirror keeps the old bytes until
 those images are re-armed some other way.
 
 **Leftover objects.** When an image's extension changes (`.jpg` to `.png`) the
-old object is deleted once the row no longer references it. If that delete
-fails, the old key is logged at warn (`old_key=`), counted in the summary
+old object is deleted once the row no longer references it: the row is
+re-read just before the delete, and an old key the row points back at (the
+user uploaded again in the old format) is live and is kept. If the row cannot
+be re-read, or the delete fails, the old key is logged at warn (`old_key=`),
+counted in the summary
 (`LEFTOVER OBJECTS`) and listed there (first 20). **Nothing sweeps them:**
 media GC only covers web-videos, thumbnails, storyboards, captions, streaming
 playlists and playlist thumbnails; avatars, banners and logos are never
@@ -499,7 +502,9 @@ nothing written; a failed swap never deletes the object at the new key unless
 the row is re-read and provably does not reference it. **Remaining window:**
 the few milliseconds between the re-hash and the object write. There is no
 lock shared with the upload path, so a same-key upload landing exactly then is
-overwritten by the re-encode of the old bytes. Run off-peak.
+overwritten by the re-encode of the old bytes. The same holds for the
+superseded object: an upload in the old format landing in the few milliseconds
+between the row re-read and the delete loses its object. Run off-peak.
 
 Exit code: 0 when the run finished, 1 on an operational failure (unreachable
 database or store, a failed write) or an interruption. Skips never fail the run.

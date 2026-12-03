@@ -542,7 +542,9 @@ func (r *runner) apply(ctx context.Context, src Source, it Item, newKey string, 
 	// A swap must not be abandoned half way by a SIGINT: the object is already
 	// written, and the row is what makes it visible. Interruption is honoured
 	// between images, not inside one.
-	ok, err := it.Swap(context.WithoutCancel(ctx), n)
+	sctx, scancel := r.detached(ctx)
+	ok, err := it.Swap(sctx, n)
+	scancel()
 	if err != nil {
 		r.fail(it, "swap", err)
 		return
@@ -570,12 +572,7 @@ func (r *runner) apply(ctx context.Context, src Source, it Item, newKey string, 
 		if !announced {
 			r.leftover(it, it.Key, errors.New("withheld: announcement failed"))
 		} else {
-			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.OpTimeout)
-			err := r.d.Blobs.Delete(dctx, it.Key)
-			cancel()
-			if err != nil {
-				r.leftover(it, it.Key, err)
-			}
+			r.removeSuperseded(ctx, it)
 		}
 	}
 	r.count(it, func(s *ClassStats) {
@@ -589,6 +586,41 @@ func (r *runner) apply(ctx context.Context, src Source, it Item, newKey string, 
 	})
 	r.d.Log.Info("normalize-images: rewrote image", "image", it.Ref, "repair", repair,
 		"bytes_before", before, "bytes_after", after, "content_type", n.ContentType)
+}
+
+// detached is the context for a step that must not be abandoned half way by a
+// SIGINT or the run deadline, yet must not hang the run on a stuck call either.
+func (r *runner) detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), r.cfg.OpTimeout)
+}
+
+// removeSuperseded deletes the object the row pointed at before a won swap to
+// a different key. The row is re-read first: a user who uploads again between
+// the swap and this delete, with an image that normalises to the OLD
+// extension, has written this very key and pointed the row back at it, and
+// deleting it would destroy a live upload. Only a row that provably references
+// another key lets the delete go ahead; a failed re-read or a vanished row
+// keeps the object and reports it.
+func (r *runner) removeSuperseded(ctx context.Context, it Item) {
+	kctx, kcancel := r.detached(ctx)
+	now, found, err := it.KeyNow(kctx)
+	kcancel()
+	switch {
+	case err != nil:
+		r.leftover(it, it.Key, fmt.Errorf("withheld: row could not be re-read: %w", err))
+		return
+	case !found:
+		r.leftover(it, it.Key, errors.New("withheld: row no longer exists"))
+		return
+	case now == it.Key:
+		r.d.Log.Warn("normalize-images: row points back at the superseded key; it is live again and is kept", "image", it.Ref)
+		return
+	}
+	dctx, cancel := r.detached(ctx)
+	defer cancel()
+	if err := r.d.Blobs.Delete(dctx, it.Key); err != nil {
+		r.leftover(it, it.Key, err)
+	}
 }
 
 func isEager(s Source) bool {
@@ -621,12 +653,14 @@ func (r *runner) cleanAfterLostSwap(ctx context.Context, it Item, newKey string,
 		r.d.Log.Warn("normalize-images: row replaced concurrently after the object was written; re-run to converge", "image", it.Ref)
 		return
 	}
-	now, found, err := it.KeyNow(context.WithoutCancel(ctx))
+	kctx, kcancel := r.detached(ctx)
+	now, found, err := it.KeyNow(kctx)
+	kcancel()
 	if err != nil || !found || now == newKey {
 		r.d.Log.Warn("normalize-images: lost the swap; the new object is left in place (it may be live)", "image", it.Ref, "new_key", newKey, "found", found, "error", err)
 		return
 	}
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.OpTimeout)
+	dctx, cancel := r.detached(ctx)
 	defer cancel()
 	if err := r.d.Blobs.Delete(dctx, newKey); err != nil {
 		r.leftover(it, newKey, err)

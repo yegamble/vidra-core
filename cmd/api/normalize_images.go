@@ -160,6 +160,11 @@ func runNormalizeImages(args []string, stdout, stderr io.Writer) int {
 	if rep.Interrupted {
 		return 1
 	}
+	if n := len(rep.Leftovers); n > 0 {
+		// Not a failure of the run, but an operator reading only the last
+		// lines must not miss objects nothing will ever sweep.
+		fmt.Fprintf(stderr, "normalize-images: %d superseded object(s) were left in the store (listed above); remove them by hand\n", n)
+	}
 	if n := rep.Errors(); n > 0 {
 		fmt.Fprintf(stderr, "normalize-images: %d image(s) hit an operational failure (see the log); re-run to retry them\n", n)
 		return 1

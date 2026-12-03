@@ -81,6 +81,9 @@ type row struct {
 	moved        bool // simulate a user replacing it before our swap
 	swaps        int
 	beforeSwap   func() // runs inside the swap, as a user's upload landing first
+	afterSwap    func() // runs after a won swap, as a user's upload landing next
+	keyNowErr    error  // the re-read of the row fails
+	gone         bool   // the row no longer exists when re-read
 }
 
 type fakeSource struct {
@@ -125,15 +128,18 @@ func (f *fakeSource) Page(_ context.Context, after string, n int) ([]Item, error
 			KeyNow: func(context.Context) (string, bool, error) {
 				f.mu.Lock()
 				defer f.mu.Unlock()
-				return r.key, true, nil
+				if r.keyNowErr != nil {
+					return "", false, r.keyNowErr
+				}
+				return r.key, !r.gone, nil
 			},
 			Swap: func(_ context.Context, n Replacement) (bool, error) {
 				if r.beforeSwap != nil {
 					r.beforeSwap()
 				}
 				f.mu.Lock()
-				defer f.mu.Unlock()
 				if r.moved {
+					f.mu.Unlock()
 					return false, nil
 				}
 				r.key, r.ct, r.size = n.Key, n.ContentType, n.Size
@@ -142,6 +148,10 @@ func (f *fakeSource) Page(_ context.Context, after string, n int) ([]Item, error
 					f.m.mu.Lock()
 					f.m.ops = append(f.m.ops, "swap")
 					f.m.mu.Unlock()
+				}
+				f.mu.Unlock()
+				if r.afterSwap != nil {
+					r.afterSwap()
 				}
 				return true, nil
 			},
@@ -467,6 +477,88 @@ func TestLostSwapRemovesOurOwnOrphanWhenTheRowProvablyMovedElsewhere(t *testing.
 	}
 	if _, ok := m.objs["a1.jpg"]; !ok {
 		t.Fatal("the row's object was deleted")
+	}
+}
+
+// "In any doubt the object stays": a failed re-read and a vanished row are
+// doubt, not proof that the row moved elsewhere.
+func TestLostSwapLeavesTheNewObjectWhenTheRowCannotBeReRead(t *testing.T) {
+	for name, set := range map[string]func(*row){
+		"read error": func(r *row) { r.keyNowErr = errors.New("connection reset") },
+		"row gone":   func(r *row) { r.gone = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, f := newMem(), &fakeSource{}
+			r := m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+			r.beforeSwap = func() { f.mu.Lock(); r.moved = true; set(r); f.mu.Unlock() }
+			run(t, true, m, f, func(_ *Config, d *Deps) { d.Normalize = pngNormalizer(pngBytes(t, 10, 10)) })
+			if _, ok := m.objs["a1.png"]; !ok || len(m.deletes) != 0 {
+				t.Fatalf("deleted on doubt: deletes=%v", m.deletes)
+			}
+		})
+	}
+}
+
+// The mirror image of the lost swap: we WON the swap to a1.png, and before the
+// superseded a1.jpg is removed the user uploads a JPEG again. The row points
+// back at a1.jpg and that object is theirs: it must survive.
+func TestSupersededObjectIsKeptWhenTheRowPointsBackAtIt(t *testing.T) {
+	m, f := newMem(), &fakeSource{}
+	r := m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	users := []byte("the user's fresh upload at the old key")
+	r.afterSwap = func() {
+		m.mu.Lock()
+		m.objs["a1.jpg"] = users
+		m.mu.Unlock()
+		f.mu.Lock()
+		r.key = "a1.jpg"
+		f.mu.Unlock()
+	}
+	rep := run(t, true, m, f, func(_ *Config, d *Deps) { d.Normalize = pngNormalizer(pngBytes(t, 10, 10)) })
+	if !bytes.Equal(m.objs["a1.jpg"], users) || len(m.deletes) != 0 {
+		t.Fatalf("live upload destroyed: deletes=%v", m.deletes)
+	}
+	if len(rep.Leftovers) != 0 {
+		t.Fatalf("a live object is not a leftover: %v", rep.Leftovers)
+	}
+}
+
+// When the row cannot be re-read after a won swap, the superseded object is
+// kept and reported rather than deleted on a guess.
+func TestSupersededObjectIsKeptAndReportedWhenTheRowCannotBeReRead(t *testing.T) {
+	for name, set := range map[string]func(*row){
+		"read error": func(r *row) { r.keyNowErr = errors.New("connection reset") },
+		"row gone":   func(r *row) { r.gone = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, f := newMem(), &fakeSource{}
+			r := m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+			r.afterSwap = func() { f.mu.Lock(); set(r); f.mu.Unlock() }
+			rep := run(t, true, m, f, func(_ *Config, d *Deps) { d.Normalize = pngNormalizer(pngBytes(t, 10, 10)) })
+			if _, ok := m.objs["a1.jpg"]; !ok || len(m.deletes) != 0 || len(rep.Leftovers) != 1 {
+				t.Fatalf("deletes=%v leftovers=%v", m.deletes, rep.Leftovers)
+			}
+		})
+	}
+}
+
+// The pre-write re-hash also guards a replacement that changes the key: the
+// object read is still the one a user may have replaced.
+func TestReplacementBetweenReadAndPutWritesNothingWhenTheKeyChanges(t *testing.T) {
+	m, f := newMem(), &fakeSource{}
+	r := m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	fresh := []byte("a fresh upload at the old key")
+	png := pngBytes(t, 10, 10)
+	rep := run(t, true, m, f, func(_ *Config, d *Deps) {
+		d.Normalize = func(context.Context, imagenorm.Class, []byte) (imagenorm.Result, error) {
+			m.mu.Lock()
+			m.objs["a1.jpg"] = fresh // lands while we decode
+			m.mu.Unlock()
+			return imagenorm.Result{Data: png, Ext: ".png", ContentType: "image/png", Width: 10, Height: 10}, nil
+		}
+	})
+	if rep.Classes[imagenorm.Avatar].Skipped[ReasonRowChanged] != 1 || len(m.puts) != 0 || r.swaps != 0 || len(m.deletes) != 0 {
+		t.Fatalf("wrote despite the replacement: %+v puts=%v deletes=%v", rep.Classes[imagenorm.Avatar], m.puts, m.deletes)
 	}
 }
 
