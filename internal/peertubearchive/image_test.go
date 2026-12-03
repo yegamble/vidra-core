@@ -235,3 +235,109 @@ func TestImageEntryCaseAndDuplicateNames(t *testing.T) {
 		t.Fatalf("case-only duplicate accepted: %v", err)
 	}
 }
+
+func solidPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func dims(t *testing.T, b []byte) (int, int) {
+	t.Helper()
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Width, cfg.Height
+}
+
+func storedBytes(f *fakeImages) []byte {
+	for _, v := range f.set {
+		return v
+	}
+	return nil
+}
+
+func TestImportChannelImagesStoresOversizedAvatarAndBannerDownscaled(t *testing.T) {
+	imgs := &fakeImages{have: map[string]bool{}}
+	sum := imageImport(t, imgs, okScan, chanWith("av.png", "bn.png"),
+		entry{name: "files/av.png", body: string(solidPNG(t, 2000, 1500))},
+		entry{name: "files/bn.png", body: string(solidPNG(t, 4000, 1000))})
+	if sum.ChannelImagesSet != 2 || sum.ChannelImagesSkipped != 0 {
+		t.Fatalf("%+v", sum)
+	}
+	for key, data := range imgs.set {
+		w, h := dims(t, data)
+		limit := 512
+		if strings.HasPrefix(key, "banner:") {
+			limit = 2048
+		}
+		if w > limit || h > limit {
+			t.Fatalf("%s stored at %dx%d, want <= %d", key, w, h, limit)
+		}
+	}
+}
+
+func TestImportChannelImagesUndecodableImageIsStoredAsIsAndEntityStillImported(t *testing.T) {
+	full := solidPNG(t, 64, 64)
+	// The header (all vetImage reads) is intact; the pixel data is cut off, so
+	// the normaliser cannot decode it.
+	broken := full[:len(full)/2]
+	imgs := &fakeImages{have: map[string]bool{}}
+	sum := imageImport(t, imgs, okScan, chanWith("av.png", ""),
+		entry{name: "files/av.png", body: string(broken)})
+	if sum.ChannelImagesSet != 1 || sum.ChannelImagesSkipped != 0 {
+		t.Fatalf("a normalise failure must not skip the image: %+v", sum)
+	}
+	if sum.ChannelImagesNotNormalized != 1 {
+		t.Fatalf("ChannelImagesNotNormalized = %d, want 1: %+v", sum.ChannelImagesNotNormalized, sum)
+	}
+	if got := storedBytes(imgs); !bytes.Equal(got, broken) {
+		t.Fatal("the original bytes must be stored when normalising fails")
+	}
+	if _, ok := imgs.set["avatar:av.png"]; !ok {
+		t.Fatalf("original filename (extension) must be kept: %v", keysOf(imgs.set))
+	}
+}
+
+func TestImportChannelImagesRefusedStoreIsSkippedNotCountedAsNotNormalised(t *testing.T) {
+	full := solidPNG(t, 64, 64)
+	imgs := &fakeImages{have: map[string]bool{}, err: profileimage.ErrUnsupportedMedia}
+	sum := imageImport(t, imgs, okScan, chanWith("av.png", ""),
+		entry{name: "files/av.png", body: string(full[:len(full)/2])})
+	if sum.ChannelImagesSkipped != 1 || sum.ChannelImagesSet != 0 || sum.ChannelImagesNotNormalized != 0 {
+		t.Fatalf("an image the store refused is skipped, never counted as stored-not-normalised: %+v", sum)
+	}
+}
+
+func keysOf(m map[string][]byte) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestImportChannelImagesRerunDoesNotRecopyNormalisedImage(t *testing.T) {
+	imgs := &fakeImages{have: map[string]bool{}}
+	a, _ := Read(buildZip(t, entry{name: "peertube/channels.json", body: `{"channels":[{"name":"my_chan"}]}`},
+		entry{name: "files/a.png", body: string(solidPNG(t, 2000, 2000))}))
+	a.Channels = []Channel{chanWith("a.png", "")}
+	ch := &fakeChannels{byHandle: map[string]sqlcgen.Channel{}}
+	im := &Importer{Channels: ch, Playlists: &fakePlaylists{}, Images: imgs, ScanImage: okScan}
+	if sum, err := im.Import(context.Background(), uuid.New(), a); err != nil || sum.ChannelImagesSet != 1 {
+		t.Fatalf("first: %v %+v", err, sum)
+	}
+	imgs.set = nil
+	sum, err := im.Import(context.Background(), ch.byHandle["my_chan"].OwnerID, a)
+	if err != nil || len(imgs.set) != 0 || sum.ChannelImagesSet != 0 || sum.ChannelImagesSkipped != 0 {
+		t.Fatalf("re-run re-copied or reported drift: %+v %v", sum, imgs.set)
+	}
+}

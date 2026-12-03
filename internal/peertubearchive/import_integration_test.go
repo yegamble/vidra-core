@@ -178,7 +178,9 @@ func TestImportChannelImagesAgainstRealServices(t *testing.T) {
 	}
 	ch, _ := chans.GetByHandle(ctx, handle)
 	img, err := imgs.ChannelImage(ctx, ch.ID, profileimage.KindAvatar)
-	if err != nil || img.ContentType != "image/png" || imgs.HasChannelImage(ctx, ch.ID, profileimage.KindBanner) {
+	// The opaque PNG is re-encoded on the way in, as an upload is, so it is
+	// stored as JPEG.
+	if err != nil || img.ContentType != "image/jpeg" || imgs.HasChannelImage(ctx, ch.ID, profileimage.KindBanner) {
 		t.Fatalf("avatar %+v err %v", img, err)
 	}
 	before := img.UpdatedAt

@@ -109,6 +109,9 @@ type Server struct {
 	remoteViewLimit *ratelimit.Limiter
 	// peertubeImportLimit throttles POST /me/import/peertube PER USER.
 	peertubeImportLimit *ratelimit.Limiter
+	// identityImageLimit throttles identity-image uploads PER USER; nil (off)
+	// when RATE_LIMIT_ENABLED is false.
+	identityImageLimit *ratelimit.Limiter
 	// ptSpool admits PeerTube archive uploads to local disk (process-wide).
 	ptSpool *peertubeSpool
 	// hlsMuxer builds video+audio downloads for split-audio imported HLS on
@@ -1314,6 +1317,9 @@ func New(cfg *config.Config, db, rdb Pinger, opts ...Option) *Server {
 	s.peertubeImportLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), defaultPeerTubeImportRateLimit, defaultPeerTubeImportRateWindow)
 	s.ptSpool = newPeerTubeSpool()
 	s.imageNorm = newIdentityImageNorm()
+	if cfg.RateLimitEnabled {
+		s.identityImageLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), defaultIdentityImageRateLimit, defaultIdentityImageRateWindow)
+	}
 	s.muxSlots = make(chan struct{}, maxConcurrentHLSMuxes)
 	if s.peertubeArchive != nil {
 		// A process killed mid-import leaves its spool file behind; reclaim it.
@@ -1930,14 +1936,14 @@ func (s *Server) routes() {
 	// owner manages the channel's (non-owner → 404); serving is public with the
 	// content type recorded at upload time. Uploads are re-encoded before
 	// storage and capped by identityImageBodyLimit, whatever the general body
-	// limit is set to.
+	// limit is set to; identityImageRateLimit puts them on one per-user budget.
 	if s.imagesvc != nil {
 		for _, kind := range []string{profileimage.KindAvatar, profileimage.KindBanner} {
-			api.POST("/me/"+kind, s.handleSetMyImage(kind), s.requireAuth, s.requireScannerGate, identityImageBodyLimit())
+			api.POST("/me/"+kind, s.handleSetMyImage(kind), s.requireAuth, s.requireScannerGate, s.identityImageRateLimit(), identityImageBodyLimit())
 			api.DELETE("/me/"+kind, s.handleDeleteMyImage(kind), s.requireAuth)
 			mediaGET(api, "/users/:id/"+kind, s.handleGetUserImage(kind))
 			if s.channelsvc != nil {
-				api.POST("/channels/:handle/"+kind, s.handleSetChannelImage(kind), s.requireAuth, s.requireScannerGate, identityImageBodyLimit())
+				api.POST("/channels/:handle/"+kind, s.handleSetChannelImage(kind), s.requireAuth, s.requireScannerGate, s.identityImageRateLimit(), identityImageBodyLimit())
 				api.DELETE("/channels/:handle/"+kind, s.handleDeleteChannelImage(kind), s.requireAuth)
 				mediaGET(api, "/channels/:handle/"+kind, s.handleGetChannelImage(kind))
 			}
@@ -1947,11 +1953,11 @@ func (s *Server) routes() {
 		// instance avatar/banner + the four typed logo slots (mirroring PeerTube's
 		// dedicated asset API — these are not registry keys), plus public serving.
 		// URLs are referenced from the GET /instance branding block.
-		api.POST("/admin/instance-avatar", s.handleSetInstanceImage(profileimage.KindAvatar), s.requireAuth, s.requireRole(admin.RoleAdmin), s.requireScannerGate, identityImageBodyLimit())
+		api.POST("/admin/instance-avatar", s.handleSetInstanceImage(profileimage.KindAvatar), s.requireAuth, s.requireRole(admin.RoleAdmin), s.requireScannerGate, s.identityImageRateLimit(), identityImageBodyLimit())
 		api.DELETE("/admin/instance-avatar", s.handleDeleteInstanceImage(profileimage.KindAvatar), s.requireAuth, s.requireRole(admin.RoleAdmin))
-		api.POST("/admin/instance-banner", s.handleSetInstanceImage(profileimage.KindBanner), s.requireAuth, s.requireRole(admin.RoleAdmin), s.requireScannerGate, identityImageBodyLimit())
+		api.POST("/admin/instance-banner", s.handleSetInstanceImage(profileimage.KindBanner), s.requireAuth, s.requireRole(admin.RoleAdmin), s.requireScannerGate, s.identityImageRateLimit(), identityImageBodyLimit())
 		api.DELETE("/admin/instance-banner", s.handleDeleteInstanceImage(profileimage.KindBanner), s.requireAuth, s.requireRole(admin.RoleAdmin))
-		api.POST("/admin/instance-logo/:type", s.handleSetInstanceLogo, s.requireAuth, s.requireRole(admin.RoleAdmin), s.requireScannerGate, identityImageBodyLimit())
+		api.POST("/admin/instance-logo/:type", s.handleSetInstanceLogo, s.requireAuth, s.requireRole(admin.RoleAdmin), s.requireScannerGate, s.identityImageRateLimit(), identityImageBodyLimit())
 		api.DELETE("/admin/instance-logo/:type", s.handleDeleteInstanceLogo, s.requireAuth, s.requireRole(admin.RoleAdmin))
 		mediaGET(api, "/instance/avatar", s.handleGetInstanceImage(profileimage.KindAvatar))
 		mediaGET(api, "/instance/banner", s.handleGetInstanceImage(profileimage.KindBanner))
