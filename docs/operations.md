@@ -379,10 +379,12 @@ Local storage writes each object to a `.vidra-put-<random>.tmp` file beside its
 destination and renames it into place, so a failed or cancelled write never
 damages the object it was replacing. A write that fails cleans up after itself;
 a process killed mid-write (OOM kill, power loss) cannot, and its temp file
-stays. Nothing sweeps these: listings, media GC and store migrations all skip
-the name on purpose, because a temp file may be a write in flight. With the api
-and workers stopped, any `.vidra-put-*.tmp` under the storage root is safe to
-delete.
+stays. Listings, media GC and store migrations all skip the name on purpose,
+because a temp file may be a write in flight; instead the daily media-GC pass
+(run by the leader) removes any such file that has not been written to for 24
+hours, matching the exact name `.vidra-put-<16 hex>.tmp` and nothing else. With
+the api and workers stopped, any `.vidra-put-*.tmp` under the storage root is
+safe to delete by hand sooner.
 
 ## Shrinking images stored before normalisation — `normalize-images`
 
