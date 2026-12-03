@@ -71,12 +71,19 @@ func TestBackfillAgainstPostgres(t *testing.T) {
 	chanKey := "banners/channels/" + channel.String() + ".jpg"
 	posterKey := media.VideoThumbnailKey(video)
 	coverKey := media.PlaylistThumbnailKey(playlist, "jpg")
-	for _, k := range []string{userKey, chanKey, posterKey, coverKey} {
+	for _, k := range []string{userKey, chanKey, coverKey} {
 		put(k)
+	}
+	// A poster is only rewritten when it is over its 1920 px box (an in-bound
+	// image the encoder wrote is "already fine"), so it needs a bigger fixture
+	// than the 512 px avatar one; the earlier run of this test failed here.
+	hugePoster := jpegBytes(t, 2400, 1500)
+	if _, err := blobs.Put(ctx, posterKey, bytes.NewReader(hugePoster)); err != nil {
+		t.Fatal(err)
 	}
 	exec(`INSERT INTO user_images (user_id, kind, storage_key, content_type, size_bytes) VALUES ($1,'avatar',$2,'image/jpeg',$3)`, user, userKey, len(huge))
 	exec(`INSERT INTO channel_images (channel_id, kind, storage_key, content_type, size_bytes) VALUES ($1,'banner',$2,'image/jpeg',$3)`, channel, chanKey, len(huge))
-	exec(`INSERT INTO video_files (video_id, kind, storage_key, content_type, size_bytes, sha256) VALUES ($1,'thumbnail',$2,'image/jpeg',$3,'old')`, video, posterKey, len(huge))
+	exec(`INSERT INTO video_files (video_id, kind, storage_key, content_type, size_bytes, sha256) VALUES ($1,'thumbnail',$2,'image/jpeg',$3,'old')`, video, posterKey, len(hugePoster))
 	// A reference-mode poster for another video must be left alone.
 	var video2 uuid.UUID
 	scan(&video2, `INSERT INTO videos (channel_id, title, privacy, state) VALUES ($1, 't', 'public', 'published') RETURNING id`, channel)
@@ -111,7 +118,7 @@ func TestBackfillAgainstPostgres(t *testing.T) {
 	if size >= int64(len(huge)) || !updated.After(created) {
 		t.Fatalf("user avatar: size=%d updated=%v created=%v", size, updated, created)
 	}
-	if err := st.Pool.QueryRow(ctx, `SELECT size_bytes, sha256 FROM video_files WHERE video_id=$1`, video).Scan(&size, &sha); err != nil || sha == "old" || len(sha) != 64 || size >= int64(len(huge)) {
+	if err := st.Pool.QueryRow(ctx, `SELECT size_bytes, sha256 FROM video_files WHERE video_id=$1`, video).Scan(&size, &sha); err != nil || sha == "old" || len(sha) != 64 || size >= int64(len(hugePoster)) {
 		t.Fatalf("poster row: size=%d sha=%q err=%v", size, sha, err)
 	}
 	if err := st.Pool.QueryRow(ctx, `SELECT size_bytes FROM video_files WHERE video_id=$1`, video2).Scan(&size); err != nil || size != int64(len(huge)) {
