@@ -3819,8 +3819,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -3831,8 +3831,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:
@@ -3986,8 +3986,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -3998,8 +3998,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:
@@ -4107,8 +4107,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -4119,8 +4119,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:
@@ -4215,8 +4215,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -4227,8 +4227,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:
@@ -18007,8 +18007,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -18019,8 +18019,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:
@@ -18125,8 +18125,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -18137,8 +18137,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:
@@ -18259,8 +18259,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: >-
-            Another image upload for the same account is still being processed.
-            Retry after the Retry-After interval.
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -18271,8 +18271,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           description: >-
-            The server is at its image-processing capacity (or media storage is
-            not configured). Retry after the Retry-After interval when one is sent.
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
           headers:
             Retry-After:
               schema:

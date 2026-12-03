@@ -1865,7 +1865,9 @@ All opt-in and zero-cost when disabled.
   3 s wait, 503 with `Retry-After`), `account_in_flight` (a second upload while
   the same account's first was still being processed, 429 with `Retry-After`)
   or `error`. A sustained `busy` rate means image decoding is the bottleneck on
-  this host. The in-flight limit is per API process, not per deployment. The endpoint is
+  this host — watch this counter for it: `busy` is expected backpressure and is
+  logged at WARN, not ERROR. The in-flight limit is per API process, not per
+  deployment. The endpoint is
   unauthenticated and lives at the root like the health probes — **network-scope
   it** (internal Prometheus scrape only), do not expose it publicly. It is
   intentionally omitted from the public OpenAPI contract (an ops surface).

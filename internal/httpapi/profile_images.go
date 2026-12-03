@@ -233,8 +233,9 @@ func (s *Server) ownedChannel(c *echo.Context) (sqlcgen.Channel, error) {
 }
 
 // imageUploadInput reads the multipart "file" part into an UploadInput, SCANNED
-// and then RE-ENCODED (identity_image_normalize.go). The returned cleanup is a
-// no-op kept for call-site symmetry.
+// and then RE-ENCODED (identity_image_normalize.go). The returned cleanup
+// releases the account's one upload slot; the caller defers it so the slot is
+// held until the image is stored and the old one purged.
 //
 // The part is read fully into memory and scanned before it becomes a reader: an
 // identity image is small, and — unlike the video path, which stores first and
@@ -267,11 +268,11 @@ func (s *Server) imageUploadInput(c *echo.Context, kind string) (profileimage.Up
 	if err := s.scanBeforeStore(c.Request().Context(), kind, data); err != nil {
 		return profileimage.UploadInput{}, nil, err
 	}
-	name, out, err := s.normalizeIdentityImage(c, account, kind, data)
+	name, out, release, err := s.normalizeIdentityImage(c, account, kind, data)
 	if err != nil {
 		return profileimage.UploadInput{}, nil, err
 	}
-	return profileimage.UploadInput{Filename: name, Reader: bytes.NewReader(out)}, func() {}, nil
+	return profileimage.UploadInput{Filename: name, Reader: bytes.NewReader(out)}, release, nil
 }
 
 // maxIdentityImageBytes bounds an avatar/banner/logo upload, for every slot.

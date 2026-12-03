@@ -95,19 +95,35 @@ func identityImageNormClass(kind string) imagenorm.Class {
 	}
 }
 
+// imageBusyKey marks a request refused for a full decode budget, so
+// requestLogger logs the 503 as the expected backpressure it is (WARN) rather
+// than as a server error.
+const imageBusyKey = "image_busy"
+
 // normalizeIdentityImage re-encodes one scanned upload for account. It returns
 // the stored filename (its extension is what the image service derives the
-// object key and content type from) and the bytes to store.
-func (s *Server) normalizeIdentityImage(c *echo.Context, account uuid.UUID, kind string, data []byte) (string, []byte, error) {
+// object key and content type from), the bytes to store, and the release of the
+// account's slot.
+//
+// The caller releases the slot only once the image is STORED, not when the
+// decode returns: the stored key's extension depends on the content, so two
+// overlapping replaces by one account would each start from the same old key
+// and put different new ones, and the loser's object would be referenced by
+// nothing. On an error the slot is already released and release is nil.
+func (s *Server) normalizeIdentityImage(c *echo.Context, account uuid.UUID, kind string, data []byte) (name string, out []byte, release func(), err error) {
 	n := s.imageNorm
-	release, ok := n.admit(account)
+	held, ok := n.admit(account)
 	if !ok {
 		// 429, not 503: the limit is this account's own, as with
 		// too_many_active_uploads; 503 is kept for the server being full.
-		return "", nil, s.refuseIdentityImage(c, "account_in_flight", http.StatusTooManyRequests, true,
-			"an image upload for this account is already being processed; try again in a moment")
+		return "", nil, nil, s.refuseIdentityImage(c, "account_in_flight", &ImageUploadInFlightError{})
 	}
-	defer release()
+	// Every refusal below releases here, so none can lock the account out.
+	defer func() {
+		if err != nil {
+			held()
+		}
+	}()
 
 	reqCtx := c.Request().Context()
 	ctx, cancel := context.WithTimeout(reqCtx, n.wait)
@@ -118,37 +134,39 @@ func (s *Server) normalizeIdentityImage(c *echo.Context, account uuid.UUID, kind
 	switch {
 	case err == nil:
 	case reqCtx.Err() != nil:
-		return "", nil, reqCtx.Err() // the client went away; nothing was refused
+		return "", nil, nil, reqCtx.Err() // the client went away; nothing was refused
 	case errors.Is(err, imagenorm.ErrBusy), errors.Is(err, context.DeadlineExceeded):
-		return "", nil, s.refuseIdentityImage(c, "busy", http.StatusServiceUnavailable, true,
-			"the server is busy processing images; try again shortly")
+		c.Set(imageBusyKey, true)
+		return "", nil, nil, s.refuseIdentityImage(c, "busy", &ImageBusyError{})
 	case errors.Is(err, imagenorm.ErrTooLarge):
-		return "", nil, s.refuseIdentityImage(c, "too_large", http.StatusRequestEntityTooLarge, false,
-			"the image dimensions are too large")
+		return "", nil, nil, s.refuseIdentityImage(c, "too_large",
+			echo.NewHTTPError(http.StatusRequestEntityTooLarge, "the image dimensions are too large"))
 	case errors.Is(err, imagenorm.ErrUnsupported):
-		return "", nil, s.refuseIdentityImage(c, "unsupported", http.StatusUnsupportedMediaType, false,
-			"unsupported media type")
+		return "", nil, nil, s.refuseIdentityImage(c, "unsupported",
+			echo.NewHTTPError(http.StatusUnsupportedMediaType, "unsupported media type"))
 	default:
-		return "", nil, s.refuseIdentityImage(c, "error", http.StatusInternalServerError, false,
-			"the image could not be processed")
+		return "", nil, nil, s.refuseIdentityImage(c, "error", errIdentityImageFailed)
 	}
 	// The image service names the object and its content type from the
 	// extension, so the two must agree with what was actually encoded.
 	if ct, ok := media.ContentTypeForImageExt(res.Ext); !ok || ct != res.ContentType {
-		return "", nil, s.refuseIdentityImage(c, "error", http.StatusInternalServerError, false,
-			"the image could not be processed")
+		return "", nil, nil, s.refuseIdentityImage(c, "error", errIdentityImageFailed)
 	}
-	return "image" + res.Ext, res.Data, nil
+	return "image" + res.Ext, res.Data, held, nil
 }
 
+var errIdentityImageFailed = echo.NewHTTPError(http.StatusInternalServerError, "the image could not be processed")
+
 // refuseIdentityImage counts a refusal (reason is one of a fixed set, never
-// request-derived) and builds its envelope.
-func (s *Server) refuseIdentityImage(c *echo.Context, reason string, status int, retry bool, msg string) error {
+// request-derived) and returns refusal, with Retry-After on the two answers a
+// retry can change.
+func (s *Server) refuseIdentityImage(c *echo.Context, reason string, refusal error) error {
 	if s.metrics != nil {
 		s.metrics.IncImageNormalizeRefused(reason)
 	}
-	if retry {
+	switch refusal.(type) {
+	case *ImageBusyError, *ImageUploadInFlightError:
 		c.Response().Header().Set("Retry-After", strconv.Itoa(identityImageRetryAfter))
 	}
-	return echo.NewHTTPError(status, msg)
+	return refusal
 }
