@@ -29,6 +29,11 @@
 //   - Run it exactly once per stored image and record that you did.
 //   - Federation fetches must reach this seam asynchronously (a worker), never
 //     inline in inbox handling.
+//   - Wait for a slot with a bounded wait and map the timeout to 503 with
+//     Retry-After. Put a separate one-slot gate in front of the shared budget
+//     for WebPs that carry the group term, so they queue among themselves and do
+//     not head-of-line-block JPEG and PNG.
+//   - Apply per-IP limits on the image routes too.
 //   - Count refusals by reason (a metric per sentinel) so abuse is visible.
 //   - Any x/image or toolchain bump must re-run `make test-alloc`: the weight
 //     figures are measured against those decoders.
@@ -62,14 +67,14 @@
 //     image whose weight exceeds the whole budget (for example a large
 //     progressive CMYK JPEG, a 16-bit or interlaced PNG near 25 MP, or the
 //     biggest Banner-class progressive JPEGs) is refused with ErrTooLarge.
-//   - Every WebP that may hold lossless or alpha-compressed data carries ~35.5
-//     MiB of weight for coding structures its bitstream can allocate however
-//     small it is, and a lossless image of 200x200 px or more carries up to
-//     ~250 MiB more for kept groups (96 KiB each, up to 2600). In the default
-//     budget that is about 14 tiny lossless files in flight, and one large one at
-//     a time. The largest lossless or alpha WebP admitted is about 13.9 MP as
-//     Avatar/Logo, 11 MP as Poster/Cover and 6.2 MP as Banner; lossy WebP without
-//     alpha is admitted up to 25 MP.
+//   - Every WebP that may hold lossless or alpha-compressed data carries ~38 MiB
+//     of weight for coding structures its bitstream can allocate however small
+//     it is (the smallest such file weighs ~45 MiB, so about 11 are in flight in
+//     the default budget), plus a kept-group term that grows with its tile count
+//     to ~250 MiB: a lossless or transparent WebP of roughly 200x200 px or more
+//     is therefore processed one at a time. The largest admitted is about
+//     13.7 MP as Avatar/Logo, 10.6 MP as Poster/Cover and 6.1 MP as Banner;
+//     lossy WebP without alpha is admitted up to 25 MP.
 package imagenorm
 
 import (
@@ -284,6 +289,19 @@ func encode(img image.Image) (data []byte, ct, ext string, err error) {
 		err = jpeg.Encode(&b, img, &jpeg.Options{Quality: jpegQ})
 		ct, ext = "image/jpeg", ".jpg"
 	} else {
+		// Anything but 8-bit NRGBA or a palette (16-bit RGBA, gray+alpha, ...) would
+		// be written at its own depth: twice the bytes, a per-pixel interface
+		// conversion, and a buffer that doubles as it grows. 8-bit NRGBA is what
+		// the output promises and what the weight costs.
+		switch img.(type) {
+		case *image.NRGBA, *image.Paletted:
+		default:
+			dst := image.NewNRGBA(img.Bounds())
+			draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
+			img = dst
+		}
+		r := img.Bounds()
+		b.Grow(4*r.Dx()*r.Dy() + r.Dx()*r.Dy()/256 + r.Dy() + 64<<10) // raw size + deflate framing: one allocation
 		err = (&png.Encoder{CompressionLevel: png.BestCompression}).Encode(&b, img)
 		ct, ext = "image/png", ".png"
 	}

@@ -2,12 +2,14 @@ package imagenorm
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
+	"math/rand"
 	"testing"
 )
 
@@ -166,4 +168,60 @@ func webpWithFlags(simple []byte, flags byte, w, h int, extra ...[]byte) []byte 
 	vp8x[7], vp8x[8], vp8x[9] = byte(h-1), byte((h-1)>>8), byte((h-1)>>16)
 	chunks := append([][]byte{riffChunk("VP8X", vp8x)}, extra...)
 	return riffWrap(append(chunks, simple[12:])...)
+}
+
+// rawPNG assembles a PNG from raw sample bytes. The Go encoder writes neither
+// Adam7 nor 16-bit gray+alpha, and a compressible gradient hides output-side
+// cost, so the allocation tests build their noisy fixtures by hand.
+func rawPNG(w, h int, colorType, depth byte, bpp int, interlaced bool, trns []byte, sample func(x, y int) []byte) []byte {
+	var raw bytes.Buffer
+	pass := func(x0, y0, dx, dy int) {
+		for y := y0; y < h; y += dy {
+			if x0 >= w {
+				return
+			}
+			raw.WriteByte(0)
+			for x := x0; x < w; x += dx {
+				raw.Write(sample(x, y)[:bpp])
+			}
+		}
+	}
+	if interlaced {
+		for _, p := range [][4]int{{0, 0, 8, 8}, {4, 0, 8, 8}, {0, 4, 4, 8}, {2, 0, 4, 4}, {0, 2, 2, 4}, {1, 0, 2, 2}, {0, 1, 1, 2}} {
+			pass(p[0], p[1], p[2], p[3])
+		}
+	} else {
+		pass(0, 0, 1, 1)
+	}
+	var z bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&z, zlib.NoCompression)
+	zw.Write(raw.Bytes())
+	zw.Close()
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], uint32(w))
+	binary.BigEndian.PutUint32(ihdr[4:], uint32(h))
+	ihdr[8], ihdr[9] = depth, colorType
+	if interlaced {
+		ihdr[12] = 1
+	}
+	out := append([]byte("\x89PNG\r\n\x1a\n"), pngChunk("IHDR", ihdr)...)
+	if trns != nil {
+		out = append(out, pngChunk("tRNS", trns)...)
+	}
+	out = append(out, pngChunk("IDAT", z.Bytes())...)
+	return append(out, pngChunk("IEND", nil)...)
+}
+
+// noiseSample returns random bytes per pixel; alphaAt >= 0 forces the 16-bit
+// alpha at that offset to be non-opaque.
+func noiseSample(seed int64, bpp, alphaAt int) func(x, y int) []byte {
+	r := rand.New(rand.NewSource(seed))
+	buf := make([]byte, bpp)
+	return func(x, y int) []byte {
+		r.Read(buf)
+		if alphaAt >= 0 && buf[alphaAt] == 0xff && buf[alphaAt+1] == 0xff {
+			buf[alphaAt+1] = 0xfe
+		}
+		return buf
+	}
 }

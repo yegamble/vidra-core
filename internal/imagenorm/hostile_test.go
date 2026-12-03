@@ -198,17 +198,22 @@ func discardedGroupsStream(w, h, groups int) []byte {
 	z.simple0()
 	z.simple0()
 	z.simple0()
-	_ = tw * th      // pixels cost 0 bits
-	zero := func() { // normal code, single CLC symbol 0 (len 1), useLength=0
-		z.clc(map[int]uint32{0: 1})
+	_ = tw * th // pixels cost 0 bits
+	// A normal code over the complete code-length code whose lengths are all zero.
+	zero := func(symbols int) {
+		z.completeCLC()
 		z.put(0, 1)
+		c, n := clcCode(0)
+		for i := 0; i < symbols; i++ {
+			z.code(c, n)
+		}
 	}
 	for i := 0; i < groups-1; i++ {
-		zero()
-		zero()
-		zero()
-		zero()
-		zero()
+		zero(256 + 24 + 1<<11)
+		zero(256)
+		zero(256)
+		zero(256)
+		zero(40)
 	}
 	// kept group: all simple
 	z.simple0()
@@ -220,57 +225,28 @@ func discardedGroupsStream(w, h, groups int) []byte {
 }
 
 // lens writes a normal code-length list with run-length codes.
-func (z *lw) lens(ls []uint32) {
-	// distinct non-zero lengths + 16
-	set := map[uint32]bool{}
-	for _, l := range ls {
-		set[l] = true
+// clcCode is a complete prefix code over all 19 code-length symbols (13 of
+// length 4, 6 of length 5): the largest code-length table the decoder builds.
+func clcCode(sym int) (code uint32, n uint) {
+	if sym < 13 {
+		return uint32(sym), 4
 	}
-	syms := []int{16}
-	for l := range set {
-		syms = append(syms, int(l))
-	}
-	clens := map[int]uint32{}
-	codes := map[int][2]uint32{} // code,len
-	switch len(syms) {
-	case 2:
-		clens[syms[0]], clens[syms[1]] = 1, 1
-	case 3:
-		clens[syms[0]], clens[syms[1]], clens[syms[2]] = 1, 2, 2
-	default:
-		panic("syms")
-	}
-	// canonical codes over symbol order 0..18
-	next := map[uint32]uint32{}
-	bl := map[uint32]int{}
-	for _, l := range clens {
-		bl[l]++
-	}
-	code := uint32(0)
-	for l := uint32(1); l <= 7; l++ {
-		code = (code + uint32(bl[l-1])) << 1
-		if l == 1 {
-			code = 0
-		}
-		next[l] = code
-	}
-	// recompute properly: standard
-	code = 0
-	bl0 := 0
-	for l := uint32(1); l <= 7; l++ {
-		code = (code + uint32(bl0)) << 1
-		next[l] = code
-		bl0 = bl[l]
-	}
+	return uint32(26 + sym - 13), 5
+}
+
+func (z *lw) completeCLC() {
+	lens := map[int]uint32{}
 	for s := 0; s < 19; s++ {
-		if l, ok := clens[s]; ok {
-			codes[s] = [2]uint32{next[l], l}
-			next[l]++
-		}
+		_, n := clcCode(s)
+		lens[s] = uint32(n)
 	}
-	z.clc(clens)
+	z.clc(lens)
+}
+
+func (z *lw) lens(ls []uint32) {
+	z.completeCLC()
 	z.put(0, 1) // useLength=0
-	emit := func(s int) { c := codes[s]; z.code(c[0], uint(c[1])) }
+	emit := func(s int) { c, n := clcCode(s); z.code(c, n) }
 	for i := 0; i < len(ls); {
 		emit(int(ls[i]))
 		j := i + 1

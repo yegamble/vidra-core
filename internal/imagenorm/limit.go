@@ -68,7 +68,7 @@ func decodeBPP(f format, b []byte, cfg image.Config) int64 {
 const (
 	maxHuffGroups       = 2600
 	keptGroupBytes      = 96 << 10
-	discardedGroupBytes = 14 << 10
+	discardedGroupBytes = 15 << 10
 )
 
 // huffGroupCost is what a lossless WebP's Huffman groups can cost, however few
@@ -76,15 +76,16 @@ const (
 // bitstream's own coding metadata.
 //   - KEPT groups (those a 4x4-pixel tile references) number at most
 //     min(2600, tiles); one with all five trees at full symbol count measured
-//     ~80.7 KiB, so 96 KiB each.
+//     ~82 KiB, so 96 KiB each.
 //   - The decoder also DECODES every group up to the highest index any tile
 //     references and discards the unreferenced ones, and a discarded group still
-//     allocates its code-length arrays (~12.8 KiB measured, 14 KiB used). A
+//     allocates its code-length arrays and tables (~14.4 KiB measured with a complete
+//     code-length code at the largest alphabet, 15 KiB used). A
 //     group can be encoded in tens of BITS, so no input-size bound is sound: a
 //     one-pixel file can cost all 2600 of them. The charge is flat.
 //
 // The consequence is deliberate: every WebP that may hold lossless or
-// alpha-compressed data carries 2600 x 14 KiB (~35.5 MiB) of weight, so about 14
+// alpha-compressed data carries 2600 x 15 KiB (~38 MiB) of weight, so about 11
 // of them are in flight at once in the default 512 MiB budget.
 func huffGroupCost(w, h int64) int64 {
 	kept := min(maxHuffGroups, (w+3)/4*((h+3)/4)) * keptGroupBytes

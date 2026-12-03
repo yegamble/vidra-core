@@ -49,10 +49,10 @@ test-race: ## Run tests with the race detector
 # plain; `make ci` includes it so the strict bound is enforced, not just written.
 .PHONY: test-alloc
 test-alloc: ## Run the imagenorm allocation-vs-weight checks (must NOT use -race; fails if they did not run)
-	@out=$$(go test -count=1 -v -run '^(TestAllocWithinWeight|TestConcurrentThinInputs)$$' ./internal/imagenorm/ 2>&1); st=$$?; \
+	@out=$$(go test -count=1 -v -run '^(TestAllocWithinWeight|TestConcurrentThinInputs|TestHuffGroupConstantsCoverDecoder)$$' ./internal/imagenorm/ 2>&1); st=$$?; \
 	echo "$$out" | grep -v 'allocated .* ratio' | tail -n 30; \
 	[ $$st -eq 0 ] || { echo "test-alloc: go test failed" >&2; exit 1; }; \
-	for t in TestAllocWithinWeight TestConcurrentThinInputs; do \
+	for t in TestAllocWithinWeight TestConcurrentThinInputs TestHuffGroupConstantsCoverDecoder; do \
 		echo "$$out" | grep -q -- "--- PASS: $$t " || { echo "test-alloc: $$t did not run and pass (renamed, tagged out, or skipped?)" >&2; exit 1; }; \
 	done
 

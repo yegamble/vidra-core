@@ -11,7 +11,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -76,6 +78,29 @@ func TestAllocWithinWeight(t *testing.T) {
 	for _, d := range [][2]int{{1, 1}, {16, 8}, {1, 8192}, {8192, 1}} {
 		srcs[fmt.Sprintf("gen-png-alpha-%dx%d", d[0], d[1])] = encPNG(t, quadrant(d[0], d[1], 100))
 	}
+	// Output-side shapes: noise defeats compression, so a re-encode of a non-resized
+	// image shows its real cost. 16-bit alpha in RGBA, gray+alpha and gray+tRNS
+	// forms, Adam7, plus 8-bit alpha and 16-bit opaque noise.
+	for _, d := range [][2]int{{2048, 2048}, {1280, 720}, {1400, 1400}, {512, 512}, {300, 300}} {
+		srcs[fmt.Sprintf("gen-png16-rgba-noise-%dx%d", d[0], d[1])] = rawPNG(d[0], d[1], 6, 16, 8, false, nil, noiseSample(1, 8, 6))
+	}
+	srcs["gen-png16-graya-noise"] = rawPNG(800, 600, 4, 16, 4, false, nil, noiseSample(2, 4, 2))
+	srcs["gen-png16-gray-trns-noise"] = rawPNG(800, 600, 0, 16, 2, false, []byte{0x12, 0x34}, func() func(x, y int) []byte {
+		n := noiseSample(3, 2, -1)
+		return func(x, y int) []byte {
+			b := n(x, y)
+			if (x+y)%4 == 0 {
+				b[0], b[1] = 0x12, 0x34
+			}
+			return b
+		}
+	}())
+	srcs["gen-png16-rgba-adam7-noise"] = rawPNG(700, 700, 6, 16, 8, true, nil, noiseSample(4, 8, 6))
+	srcs["gen-png16-rgb-noise"] = rawPNG(900, 600, 2, 16, 6, false, nil, noiseSample(5, 6, -1))
+	n8 := image.NewNRGBA(image.Rect(0, 0, 900, 600))
+	rand.New(rand.NewSource(6)).Read(n8.Pix)
+	n8.Pix[3] = 7
+	srcs["gen-png8-rgba-noise"] = encPNG(t, n8)
 	// Ordinary maximum inputs: 25 MP must fit the default budget as every class.
 	var pb bytes.Buffer
 	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pb, quadrant(5000, 5000, 255)); err != nil {
