@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/searchclient"
 	"github.com/vidra/vidra-core/internal/searchevents"
 	"github.com/vidra/vidra-core/internal/store"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -42,6 +43,13 @@ import (
 // leased would therefore hold back this test's rows, so the pending queue is
 // cleared on entry and again on exit. Delivered/dead rows are history and are
 // left alone.
+//
+// That DELETE is unscoped on purpose and would destroy real undelivered events
+// on a database that mattered: like every test in this package, these run only
+// against the disposable integration database (the CI service container, or a
+// throwaway local one), never a shared or production one. Scoping it to this
+// test's own rows is not possible -- the property under test is that FOREIGN
+// pending rows ahead in the queue hold these back.
 func orderStore(t *testing.T) *store.Store {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
@@ -213,21 +221,30 @@ func TestSearchOutboxConcurrentDrainersDeliverInEnqueueOrder(t *testing.T) {
 		}
 	}
 	sender := &orderSender{delay: 15 * time.Millisecond}
+	pending := func() int {
+		var n int
+		if err := st.Pool.QueryRow(ctx, `SELECT count(*) FROM search_outbox WHERE event_type = $1 AND state = 'pending'`, marker).Scan(&n); err != nil {
+			t.Errorf("count pending: %v", err)
+			return 0
+		}
+		return n
+	}
+	// Each drainer runs until the queue is EMPTY, not for a fixed number of
+	// passes: a slow runner must not end the test early with rows undelivered.
+	deadline := time.Now().Add(60 * time.Second)
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			d := searchevents.NewDrainer(drainRepo(st), sender, nil)
-			for range 200 {
-				if _, err := d.Drain(ctx, 5); err != nil {
-					t.Errorf("drain: %v", err)
+			for pending() > 0 {
+				if time.Now().After(deadline) {
+					t.Errorf("queue not empty after 60 s: %d pending", pending())
 					return
 				}
-				sender.mu.Lock()
-				done := len(sender.delivered) >= total
-				sender.mu.Unlock()
-				if done {
+				if _, err := d.Drain(ctx, 5); err != nil {
+					t.Errorf("drain: %v", err)
 					return
 				}
 				time.Sleep(time.Millisecond)
@@ -322,4 +339,50 @@ func TestSearchOutboxHeadOfLineReleasesOnDeadLetterAndRejection(t *testing.T) {
 	if got := claim(); !slices.Equal(got, []int64{tail}) {
 		t.Fatalf("claimed %v, want [%d]: a dead-lettered head must release the queue", got, tail)
 	}
+}
+
+// TestSearchOutboxRejectedRequestDoesNotHoldTheQueue: the receiver ANSWERED and
+// refused a whole request (a lone reconcile.page over its body limit -> 413).
+// That is deterministic; holding the queue behind it would stop every later
+// event until it dead-letters hours later. Uses the real client error type, so
+// it also pins searchclient.HTTPError to the interface the drainer reads.
+func TestSearchOutboxRejectedRequestDoesNotHoldTheQueue(t *testing.T) {
+	st := orderStore(t)
+	q := st.Queries()
+	ctx := context.Background()
+
+	marker := "rejected-" + uuid.NewString()
+	for i := range 2 {
+		if err := q.EnqueueSearchEvent(ctx, sqlcgen.EnqueueSearchEventParams{
+			EventType: marker, Payload: []byte(fmt.Sprintf(`{"seq":%d}`, i)),
+		}); err != nil {
+			t.Fatalf("enqueue: %v", err)
+		}
+	}
+	sender := &statusOnceSender{status: 413, next: &orderSender{}}
+	d := searchevents.NewDrainer(drainRepo(st), sender, nil)
+	if _, err := d.Drain(ctx, 1); err == nil {
+		t.Fatal("the 413 must surface")
+	}
+	if _, err := d.Drain(ctx, 200); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	got := sender.next.delivered
+	if len(got) != 1 || string(got[0].Payload) != `{"seq": 1}` && string(got[0].Payload) != `{"seq":1}` {
+		t.Fatalf("delivered %+v, want only the event behind the rejected one", got)
+	}
+}
+
+type statusOnceSender struct {
+	status int
+	used   bool
+	next   *orderSender
+}
+
+func (s *statusOnceSender) SendEvents(ctx context.Context, b searchevents.EventBatch) (searchevents.EventBatchResult, error) {
+	if !s.used {
+		s.used = true
+		return searchevents.EventBatchResult{}, &searchclient.HTTPError{Status: s.status}
+	}
+	return s.next.SendEvents(ctx, b)
 }

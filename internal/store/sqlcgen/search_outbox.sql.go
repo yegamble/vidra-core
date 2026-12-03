@@ -400,9 +400,14 @@ func (q *Queries) PruneSearchOutbox(ctx context.Context, arg PruneSearchOutboxPa
 
 const purgeUserSearchOutbox = `-- name: PurgeUserSearchOutbox :execrows
 DELETE FROM search_outbox
-WHERE payload->>'user_id' = $1::text
-  AND event_type <> 'user.suppress'
-  AND event_type <> 'user.history_deleted'
+WHERE id IN (
+    SELECT o.id FROM search_outbox o
+    WHERE o.payload->>'user_id' = $1::text
+      AND o.event_type <> 'user.suppress'
+      AND o.event_type <> 'user.history_deleted'
+    ORDER BY o.id
+    FOR UPDATE
+)
 `
 
 // Erase one user's own search data from core's PRIMARY database (migration 0123).
@@ -443,6 +448,12 @@ WHERE payload->>'user_id' = $1::text
 // via search_outbox_user_purge_idx and runs a handful of times a day. One
 // statement also makes an erasure atomic: a partially applied erasure that
 // reported success is worse than one that failed and can be retried.
+//
+// The rows are locked in id ORDER first. The drainer's claim locks pending rows
+// in id order too (plain FOR UPDATE, since 0197), and a DELETE locks in
+// whatever order its plan visits rows -- so the two could invert lock order and
+// deadlock, and the loser could be a user's erasure request. Same order, no
+// cycle.
 func (q *Queries) PurgeUserSearchOutbox(ctx context.Context, userID string) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeUserSearchOutbox, userID)
 	if err != nil {
@@ -515,6 +526,54 @@ func (q *Queries) SearchOutboxDepth(ctx context.Context) ([]SearchOutboxDepthRow
 	for rows.Next() {
 		var i SearchOutboxDepthRow
 		if err := rows.Scan(&i.State, &i.Depth); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchOutboxHead = `-- name: SearchOutboxHead :many
+SELECT o.id, o.event_type, o.attempts, o.next_attempt_at, o.holds_order,
+       (SELECT count(*) FROM search_outbox p WHERE p.state = 'pending')::bigint AS pending
+FROM search_outbox o
+WHERE o.state = 'pending'
+ORDER BY o.id
+LIMIT 1
+`
+
+type SearchOutboxHeadRow struct {
+	ID            int64     `json:"id"`
+	EventType     string    `json:"event_type"`
+	Attempts      int32     `json:"attempts"`
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	HoldsOrder    bool      `json:"holds_order"`
+	Pending       int64     `json:"pending"`
+}
+
+// The lowest-id pending row plus the pending count, for the drainer's "queue is
+// held" log when a claim comes back empty. Zero or one row; rides
+// search_outbox_pending_id_idx.
+func (q *Queries) SearchOutboxHead(ctx context.Context) ([]SearchOutboxHeadRow, error) {
+	rows, err := q.db.Query(ctx, searchOutboxHead)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchOutboxHeadRow
+	for rows.Next() {
+		var i SearchOutboxHeadRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventType,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.HoldsOrder,
+			&i.Pending,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

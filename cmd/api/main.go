@@ -3500,14 +3500,27 @@ func runSearchOutboxWorker(ctx context.Context, logger *slog.Logger, drainer *se
 	const (
 		interval = 5 * time.Second
 		batch    = 200
+		budget   = 4 * time.Second
 	)
 	jobloop.Loop{
 		Interval: interval,
 		Jitter:   true,
 		Passes: []jobloop.Pass{{
 			FailMsg: "search outbox drain failed",
+			// Keep taking batches while they come back full, within a budget
+			// under the interval. Claims are single-flight across instances
+			// (head-of-line, vidra-core#267), so extra replicas no longer add
+			// drain throughput; draining a backlog within one tick is what
+			// keeps a burst from taking minutes to reach search.
 			Run: func(ctx context.Context, _ time.Time) (int, error) {
-				return drainer.Drain(ctx, batch)
+				start, total := time.Now(), 0
+				for {
+					n, err := drainer.Drain(ctx, batch)
+					total += n
+					if err != nil || n < batch || time.Since(start) > budget {
+						return total, err
+					}
+				}
 			},
 		}},
 	}.Run(ctx, logger)

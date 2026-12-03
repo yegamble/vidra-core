@@ -82,6 +82,11 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string { return "searchclient: status " + strconv.Itoa(e.Status) }
 
+// HTTPStatus exposes the status to callers that cannot import this package (the
+// search outbox drainer, which this package imports): a 4xx tells it the
+// receiver answered and refused, so the rows must not hold its queue.
+func (e *HTTPError) HTTPStatus() int { return e.Status }
+
 // Client talks to the vidra-search internal API.
 type Client struct {
 	baseURL  string

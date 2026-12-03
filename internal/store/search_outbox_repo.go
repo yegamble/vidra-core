@@ -28,9 +28,12 @@ func (s *Store) SearchOutboxRepository() *SearchOutboxRepo {
 // would be stepped over, and the rows after it sent while it is in flight.
 // Taking the lock in its own statement first means the claim, a SEPARATE
 // statement, gets a fresh snapshot that includes the previous holder's leases,
-// so the ordering does not rest on row-lock re-evaluation alone. The lock is
-// held only for the claim itself, never across delivery; the leases are what
-// keep a second drainer off the in-flight rows.
+// so the ordering does not rest on row-lock re-evaluation alone. This is
+// DEFENCE IN DEPTH and NO TEST PINS IT: removing the lock turns no test red,
+// because the claim's own FOR UPDATE re-check already orders claimers that
+// collide on a row, and the stale-snapshot case above could not be made
+// deterministic. The lock is held only for the claim itself, never across
+// delivery; the leases are what keep a second drainer off the in-flight rows.
 func (r *SearchOutboxRepo) ClaimDueSearchEvents(ctx context.Context, arg sqlcgen.ClaimDueSearchEventsParams) ([]sqlcgen.ClaimDueSearchEventsRow, error) {
 	tx, err := r.s.Pool.Begin(ctx)
 	if err != nil {

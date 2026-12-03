@@ -80,6 +80,17 @@ UPDATE search_outbox
 SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3, holds_order = $4
 WHERE id = $1;
 
+-- name: SearchOutboxHead :many
+-- The lowest-id pending row plus the pending count, for the drainer's "queue is
+-- held" log when a claim comes back empty. Zero or one row; rides
+-- search_outbox_pending_id_idx.
+SELECT o.id, o.event_type, o.attempts, o.next_attempt_at, o.holds_order,
+       (SELECT count(*) FROM search_outbox p WHERE p.state = 'pending')::bigint AS pending
+FROM search_outbox o
+WHERE o.state = 'pending'
+ORDER BY o.id
+LIMIT 1;
+
 -- name: ReleaseSearchEvents :exec
 -- Hands back the lease on claimed rows that were never SENT, because an earlier
 -- request in the same drain failed and sending them would deliver them ahead of
@@ -227,7 +238,18 @@ WHERE id IN (
 -- via search_outbox_user_purge_idx and runs a handful of times a day. One
 -- statement also makes an erasure atomic: a partially applied erasure that
 -- reported success is worse than one that failed and can be retried.
+--
+-- The rows are locked in id ORDER first. The drainer's claim locks pending rows
+-- in id order too (plain FOR UPDATE, since 0197), and a DELETE locks in
+-- whatever order its plan visits rows -- so the two could invert lock order and
+-- deadlock, and the loser could be a user's erasure request. Same order, no
+-- cycle.
 DELETE FROM search_outbox
-WHERE payload->>'user_id' = sqlc.arg('user_id')::text
-  AND event_type <> 'user.suppress'
-  AND event_type <> 'user.history_deleted';
+WHERE id IN (
+    SELECT o.id FROM search_outbox o
+    WHERE o.payload->>'user_id' = sqlc.arg('user_id')::text
+      AND o.event_type <> 'user.suppress'
+      AND o.event_type <> 'user.history_deleted'
+    ORDER BY o.id
+    FOR UPDATE
+);

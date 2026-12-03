@@ -192,9 +192,13 @@ func TestPurgeUserSearchOutboxUsesTheUserIndex(t *testing.T) {
 	}
 	rows, err := tx.Query(ctx,
 		`EXPLAIN DELETE FROM search_outbox
-		 WHERE payload->>'user_id' = $1
-		   AND event_type <> 'user.suppress'
-		   AND event_type <> 'user.history_deleted'`, uuid.NewString())
+		 WHERE id IN (
+		   SELECT o.id FROM search_outbox o
+		   WHERE o.payload->>'user_id' = $1
+		     AND o.event_type <> 'user.suppress'
+		     AND o.event_type <> 'user.history_deleted'
+		   ORDER BY o.id
+		   FOR UPDATE)`, uuid.NewString())
 	if err != nil {
 		t.Fatalf("explain: %v", err)
 	}
