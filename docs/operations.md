@@ -384,6 +384,76 @@ the name on purpose, because a temp file may be a write in flight. With the api
 and workers stopped, any `.vidra-put-*.tmp` under the storage root is safe to
 delete.
 
+## Shrinking images stored before normalisation — `normalize-images`
+
+Every image stored since upload-time normalisation landed is decoded, bounded
+and re-encoded as a clean JPEG or PNG. Images stored **before** that are still
+whatever was uploaded: multi-megabyte avatars, 3000 px posters, EXIF (GPS
+included) still inside. `normalize-images` is the one-time pass that brings
+those into line. It is a subcommand of the api binary, like `verify-blobs`, and
+needs the same environment (database and the whole `STORAGE_*` set):
+
+```
+docker compose run --rm api normalize-images                      # dry run: reports, changes nothing
+docker compose run --rm api normalize-images --apply --limit 100  # write, a bounded batch first
+```
+
+**Run the dry run first.** It is the default; nothing is written without
+`--apply`. It does decode every candidate (that is how it can estimate), so it
+costs the same CPU as the real run, but it writes no object and no row. The
+report counts, per class (avatar, banner, logo, poster, cover): candidates
+examined, would-shrink, already-fine, repaired, errors, bytes saved, and every
+skip by reason.
+
+What it covers: user and channel avatars/banners, the instance's own avatar,
+banner and logo slots, video posters, playlist covers. It never touches video,
+audio, captions, storyboards, or anything that is not a still image.
+
+Flags: `--apply`, `--limit N`, `--class avatar,banner,logo,poster,cover`,
+`--concurrency 1-4` (default 1; every decode shares one process memory budget,
+so more workers mostly queue), `--timeout` (default 6h).
+
+**What "already fine" means.** A JPEG or PNG within its class bound whose
+container holds nothing but pixel data (no EXIF/APPn/COM segment, no ancillary
+PNG chunk, nothing after the end marker) is what this server's own encoder
+writes. It is skipped, so a second run does nothing to finished images and
+no ledger table is needed. An in-bound JPEG that still carries metadata, and
+any WebP, is re-encoded.
+
+**What it will not do — each is counted as a skip, with the original left
+exactly as it was:** an image it cannot decode, an animated WebP, one over the
+decode budget or the 128 MiB read ceiling, one whose re-encode would not be
+smaller (an image is never made bigger unless it was over its bound), a row
+whose object is missing (run `verify-blobs`), a row a user replaced while the
+run worked, and any row whose storage key is not the slot's own deterministic
+key (a reference-mode import points into an archive; rewriting that object
+would rewrite the archive). It never deletes an object until the row no longer
+references it.
+
+**Caches.** User/channel/instance rows get a new `updated_at`; a poster row gets
+a new `sha256`, which is its `?v=` cache version, so clients and edges ask
+again. Instance branding is announced to the other api replicas through the
+settings version. The bare, unversioned URLs refresh as their (short) cache
+lifetime expires. **No CDN purge is issued and the IPFS mirror is not told**:
+purge the affected paths by hand if you need the old bytes gone at once, and
+expect the mirror's reconciliation to re-pin changed objects.
+
+**Crash and interruption.** `SIGINT`/`SIGTERM` stop it between images: the one
+in flight finishes, a summary prints, the exit code is 1, and re-running
+continues. Order per image is: re-check the row, write the object, compare-and-swap the
+row, delete the superseded object (only when the extension changed). A crash
+after the write with an unchanged key leaves new bytes under the old size/hash:
+the next run recognises a clean image whose row disagrees and repairs the row
+(`repaired` in the report). A crash after the write with a changed key leaves
+an unreferenced object, and a crash after the swap leaves the old object
+orphaned. Neither affects what viewers see. Remaining window: a user replacing
+the very same image during the few hundred milliseconds between the re-check
+and the object write can have their new upload overwritten by the re-encode of
+the old one (same key); run it off-peak, and `--limit` a first batch.
+
+Exit code: 0 when the run finished, 1 on an operational failure (unreachable
+database or store, a failed write) or an interruption. Skips never fail the run.
+
 ## Moving the media store
 
 Local disk → S3, one bucket → another, one provider → another. A **storage
