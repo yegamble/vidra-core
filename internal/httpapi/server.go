@@ -280,6 +280,8 @@ type Server struct {
 	referencePlayback *referencePlayback
 	metrics           *observability.Metrics
 	media             storage.Backend
+	// pinnedPosters bounds and remembers poster verification (thumbnail_version.go).
+	pinnedPosters pinnedPosterVerifier
 	// mediaPresigner is the RAW primary storage backend when it can mint signed
 	// URLs, and nil otherwise — including, deliberately, whenever a storage
 	// migration is in flight (see WithDeliveryPresigner). It is NOT `media`:

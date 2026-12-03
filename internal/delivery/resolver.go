@@ -244,8 +244,9 @@ func (c *chain) Resolve(ctx context.Context, req Request) []Source {
 	// policy that governs what the edge does with the answer.
 	if req.FromEdge {
 		return []Source{{
-			Kind:         SourceAPIProxy,
-			CacheControl: responseCacheControl(req, c.sharedCache(req)),
+			Kind:             SourceAPIProxy,
+			CacheControl:     responseCacheControl(req, c.sharedCache(req)),
+			EdgeCacheControl: edgeCacheControl(req, c.sharedCache(req)),
 		}}
 	}
 	sources := make([]Source, 0, 4)
@@ -275,6 +276,17 @@ func responseCacheControl(req Request, shared bool) string {
 		return CacheSharedShortLived
 	}
 	return CacheShortLived
+}
+
+// edgeCacheControl is the lifetime addressed to the edge alone, for the one
+// response that has one: a versioned poster the edge may hold at all. It is
+// granted on exactly the conditions the shared Cache-Control is, so the two
+// headers can never disagree about whether the response is storable.
+func edgeCacheControl(req Request, shared bool) string {
+	if req.Class != ClassThumbnail || responseCacheControl(req, shared) != CacheSharedVersionedPoster {
+		return ""
+	}
+	return CacheEdgeVersionedPoster
 }
 
 // sharedCache decides whether THIS response may be stored by a shared cache.

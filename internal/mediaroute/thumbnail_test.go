@@ -38,6 +38,15 @@ func TestThumbnailVersion(t *testing.T) {
 	}
 }
 
+// The token keys a long-lived cache entry, so its width is a decision and not
+// an accident: 128 bits, so that two different posters of one video cannot be
+// made to share one.
+func TestThumbnailVersionIs128Bits(t *testing.T) {
+	if got := ThumbnailVersion(strings.Repeat("0123456789abcdef", 4)); len(got) != 32 {
+		t.Errorf("ThumbnailVersion = %q (%d hex), want 32", got, len(got))
+	}
+}
+
 func TestVideoThumbnailPaths(t *testing.T) {
 	id := uuid.MustParse("00000000-0000-0000-0000-0000000000aa")
 	bare := "/api/v1/videos/" + id.String() + "/thumbnail"
