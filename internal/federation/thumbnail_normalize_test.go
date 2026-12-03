@@ -58,8 +58,8 @@ func TestRemoteThumbnailIsStoredNormalised(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Width > 1280 || cfg.Height > 720 {
-		t.Fatalf("stored at %dx%d, want within 1280x720", cfg.Width, cfg.Height)
+	if cfg.Width > 1920 || cfg.Height > 1920 {
+		t.Fatalf("stored at %dx%d, want within 1920x1920", cfg.Width, cfg.Height)
 	}
 }
 

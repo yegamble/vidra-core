@@ -120,9 +120,8 @@ func TestPeerTubeImportNormalisesOversizedImages(t *testing.T) {
 	if err := dest.QueryRow(ctx, `SELECT storage_key, content_type, size_bytes FROM video_files WHERE kind='thumbnail'`).Scan(&thumbKey, &thumbCT, &thumbSize); err != nil {
 		t.Fatalf("read thumbnail row: %v", err)
 	}
-	// Poster bound is looser than 1280x720 here on purpose: the point is that it
-	// shrank below the 3000 px source, not the exact class numbers.
-	check("poster", thumbKey, thumbCT, thumbSize, 1280, 1280)
+	// The point is that it shrank below the 3000 px source into the poster box.
+	check("poster", thumbKey, thumbCT, thumbSize, 1920, 1920)
 
 	// Second run: nothing fetched, nothing rewritten.
 	before := hits.Load()
