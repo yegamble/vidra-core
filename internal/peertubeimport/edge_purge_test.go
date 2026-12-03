@@ -285,3 +285,102 @@ func TestWithdrawnVideoPathsOnlyClaimsCompleteWhenTheTreeWasListed(t *testing.T)
 		t.Error("a backend that cannot list reported complete")
 	}
 }
+
+type downloadFacts struct {
+	facts sqlcgen.ListVideoDownloadFactsRow
+	err   error
+}
+
+func (d downloadFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
+	return d.facts, d.err
+}
+
+// Only closing downloads on a video that STAYS served has copies gone wrong:
+// opening, an unchanged flag, a video that was never served and one that leaves
+// (the withdrawal's wider set covers it) all name nothing — and none reads rows.
+func TestClosedDownloadPathsFences(t *testing.T) {
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	boom := downloadFacts{err: errors.New("must not be read")}
+	for _, c := range []struct{ stays, wasOpen, nowOpen bool }{
+		{true, false, false}, {true, false, true}, {true, true, true}, {false, true, false},
+	} {
+		if w := im.closedDownloadPaths(context.Background(), boom, uuid.New(), c.stays, c.wasOpen, c.nowOpen); len(w.paths) != 0 {
+			t.Errorf("%+v named %v, want nothing", c, w.paths)
+		}
+	}
+	im.purgeEdge = nil
+	if w := im.closedDownloadPaths(context.Background(), boom, uuid.New(), true, true, false); len(w.paths) != 0 {
+		t.Errorf("no CDN named %v, want nothing", w.paths)
+	}
+}
+
+func TestClosedDownloadPathsNamesOnlyDownloadRoutes(t *testing.T) {
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	id := uuid.New()
+	w := im.closedDownloadPaths(context.Background(), downloadFacts{facts: sqlcgen.ListVideoDownloadFactsRow{
+		HasOriginal: true, HasPlaylist: true, RenditionHeights: []int32{720},
+	}}, id, true, true, false)
+	want := []string{
+		mediaroute.Video(id, "/download/original"),
+		mediaroute.Video(id, "/download/audio"),
+		mediaroute.RenditionDownload(id, 720, true),
+		mediaroute.RenditionDownload(id, 720, false),
+	}
+	if !w.complete || len(w.paths) != len(want) {
+		t.Fatalf("complete=%v paths=%v, want %v", w.complete, w.paths, want)
+	}
+	for _, p := range want {
+		if !slices.Contains(w.paths, p) {
+			t.Errorf("missing %s", p)
+		}
+	}
+}
+
+// A takedown-style rule: a failed read must not stop the purge, and must say it
+// is short rather than read as finished.
+func TestClosedDownloadPathsFallsBackAndSaysSoWhenTheReadFails(t *testing.T) {
+	var calls [][]string
+	im, logs := edgePurgeTestImporter(&calls)
+	id := uuid.New()
+	w := im.closedDownloadPaths(context.Background(), downloadFacts{err: errors.New("connection reset")}, id, true, true, false)
+	if w.complete || !slices.Contains(w.paths, mediaroute.Video(id, "/download/original")) || !slices.Contains(w.paths, mediaroute.Video(id, "/download/audio")) {
+		t.Fatalf("complete=%v paths=%v, want the routes any video may have, flagged incomplete", w.complete, w.paths)
+	}
+	r := NewReport(false, PolicySkip, true)
+	im.purgeClosedDownloads(context.Background(), r, id, w)
+	if len(calls) != 1 || strings.Count(logs.String(), "level=WARN") != 1 || !strings.Contains(logs.String(), id.String()) {
+		t.Errorf("calls=%d logs=%q, want one purge and one warning naming the video", len(calls), logs.String())
+	}
+	if len(r.Deferred) != 1 || !strings.HasPrefix(r.Deferred[0], "1 ") {
+		t.Errorf("report lines = %q, want one counted line for the unfinished purge", r.Deferred)
+	}
+}
+
+func TestReplacedActorImagePath(t *testing.T) {
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	user, channel := uuid.New(), uuid.New()
+
+	if p, err := im.replacedActorImagePath(context.Background(), actorImageTarget{userID: user, imageKind: "avatar", action: actorImageReplace}); err != nil || p != mediaroute.UserImage(user, "avatar") {
+		t.Errorf("replace a user avatar: %q, %v", p, err)
+	}
+	// An empty slot answers a private 404, which no shared cache holds.
+	for _, a := range []actorImageAction{actorImageWrite, actorImageUpToDate, actorImageOperatorOwned, actorImageCleared} {
+		if p, err := im.replacedActorImagePath(context.Background(), actorImageTarget{userID: user, imageKind: "avatar", action: a}); err != nil || p != "" {
+			t.Errorf("action %v named %q (%v), want nothing", a, p, err)
+		}
+	}
+	// A channel is addressed by handle; a failed read stops the replacement
+	// rather than overwriting the image with its edge copy unnamed.
+	boom := errors.New("connection reset")
+	im.q = sqlcgen.New(failingDB{err: boom})
+	if _, err := im.replacedActorImagePath(context.Background(), actorImageTarget{channelID: channel, imageKind: "banner", action: actorImageReplace}); !errors.Is(err, boom) {
+		t.Errorf("channel handle read failure = %v, want it returned", err)
+	}
+	im.purgeEdge = nil
+	if p, err := im.replacedActorImagePath(context.Background(), actorImageTarget{channelID: channel, imageKind: "banner", action: actorImageReplace}); err != nil || p != "" {
+		t.Errorf("no CDN read the channel: %q, %v", p, err)
+	}
+}

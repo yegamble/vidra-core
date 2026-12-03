@@ -591,8 +591,11 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 	}
 	// Read BEFORE the write, purged after it commits. A failed read does not
 	// stop the flip — see withdrawnVideoPaths.
-	stale := im.withdrawnVideoPaths(ctx, im.q, cur.id, cur.edgeServable,
-		edgeServable(mapPrivacy(v.Privacy), mapVideoState(v.State)))
+	servedAfter := edgeServable(mapPrivacy(v.Privacy), mapVideoState(v.State))
+	stale := im.withdrawnVideoPaths(ctx, im.q, cur.id, cur.edgeServable, servedAfter)
+	// Downloads closed on a video that stays public: the download routes are
+	// edge-cacheable and the request path purges them for the same flip.
+	closed := im.closedDownloadPaths(ctx, im.q, cur.id, cur.edgeServable && servedAfter, cur.downloadEnabled, downloadEnabled)
 	if err := im.withTx(ctx, func(q *sqlcgen.Queries) error {
 		if desired != cur.dgst {
 			if err := q.ImportUpdateVideo(ctx, sqlcgen.ImportUpdateVideoParams{
@@ -644,6 +647,7 @@ func (im *Importer) resyncOneVideo(ctx context.Context, v SourceVideo, r *Report
 		return true, err
 	}
 	im.purgeWithdrawn(ctx, r, cur.id, stale)
+	im.purgeClosedDownloads(ctx, r, cur.id, closed)
 	if desired != cur.dgst {
 		c.Updated++
 	} else {
