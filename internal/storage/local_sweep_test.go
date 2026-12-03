@@ -74,7 +74,7 @@ func TestSweepPutTempsSkipsSymlinks(t *testing.T) {
 	}
 	link := filepath.Join(b.root, ".vidra-put-0123456789abcdef.tmp")
 	if err := os.Symlink(target, link); err != nil {
-		t.Skip("symlinks unavailable: " + err.Error())
+		t.Fatalf("symlink: %v", err)
 	}
 	n, err := b.SweepPutTemps(context.Background(), time.Nanosecond)
 	if err != nil || n != 0 {
