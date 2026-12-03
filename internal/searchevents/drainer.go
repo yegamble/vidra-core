@@ -55,6 +55,7 @@ type DrainRepository interface {
 	MarkSearchEventDelivered(ctx context.Context, id int64) error
 	RescheduleSearchEvent(ctx context.Context, arg sqlcgen.RescheduleSearchEventParams) error
 	DeadLetterSearchEvent(ctx context.Context, arg sqlcgen.DeadLetterSearchEventParams) error
+	ReleaseSearchEvents(ctx context.Context, ids []int64) error
 }
 
 // Sender delivers a batched envelope to the search service. searchclient.Client
@@ -109,6 +110,13 @@ func NewDrainer(repo DrainRepository, sender Sender, logger *slog.Logger, opts .
 // of magnitude larger than the same number of video.upsert events, and an
 // unbounded request is rejected outright by the receiver's body limit. See
 // maxRequestPayloadBytes.
+//
+// Requests go out in id order and the drain STOPS at the first transport
+// failure: the failed rows now back off, and sending the requests after them
+// would deliver later events ahead of earlier ones -- the overtaking the
+// head-of-line claim exists to prevent (vidra-core#267). The unsent rows'
+// leases are handed back so they follow the failed rows as soon as those are
+// delivered, rather than sitting out the whole lease.
 func (d *Drainer) Drain(ctx context.Context, limit int32) (int, error) {
 	rows, err := d.repo.ClaimDueSearchEvents(ctx, sqlcgen.ClaimDueSearchEventsParams{
 		BatchSize:    limit,
@@ -122,15 +130,34 @@ func (d *Drainer) Drain(ctx context.Context, limit int32) (int, error) {
 	}
 
 	delivered := 0
-	var firstErr error
-	for _, chunk := range chunkByPayload(rows, maxRequestPayloadBytes) {
+	chunks := chunkByPayload(rows, maxRequestPayloadBytes)
+	for i, chunk := range chunks {
 		n, sendErr := d.sendChunk(ctx, chunk)
 		delivered += n
-		if sendErr != nil && firstErr == nil {
-			firstErr = sendErr
+		if sendErr != nil {
+			d.release(ctx, chunks[i+1:])
+			return delivered, sendErr
 		}
 	}
-	return delivered, firstErr
+	return delivered, nil
+}
+
+// release hands back the lease on claimed rows that were never sent.
+// Best-effort: if it fails, the rows simply wait out their lease, still in
+// order behind the rows that failed.
+func (d *Drainer) release(ctx context.Context, unsent [][]sqlcgen.ClaimDueSearchEventsRow) {
+	var ids []int64
+	for _, chunk := range unsent {
+		for _, r := range chunk {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if err := d.repo.ReleaseSearchEvents(ctx, ids); err != nil {
+		d.logger.WarnContext(ctx, "search event lease release failed", "rows", len(ids), "error", err)
+	}
 }
 
 // sendChunk delivers one payload-bounded group and records each row's outcome.
@@ -143,8 +170,9 @@ func (d *Drainer) sendChunk(ctx context.Context, rows []sqlcgen.ClaimDueSearchEv
 	result, sendErr := d.sender.SendEvents(ctx, batch)
 	if sendErr != nil {
 		msg := sendErr.Error()
+		// Nothing was received: these rows hold the queue until they are.
 		for _, r := range rows {
-			d.recordFailure(ctx, r, msg)
+			d.recordFailure(ctx, r, msg, true)
 		}
 		return 0, sendErr
 	}
@@ -156,7 +184,10 @@ func (d *Drainer) sendChunk(ctx context.Context, rows []sqlcgen.ClaimDueSearchEv
 	delivered := 0
 	for _, r := range rows {
 		if f, bad := failed[r.EventID]; bad {
-			d.recordFailure(ctx, r, f.Code+": "+f.Message)
+			// Rejected individually: the receiver applied the rest of this
+			// request regardless, and holding the queue behind a deterministic
+			// rejection would stall every later event until it dead-letters.
+			d.recordFailure(ctx, r, f.Code+": "+f.Message, false)
 			continue
 		}
 		if err := d.repo.MarkSearchEventDelivered(ctx, r.ID); err != nil {
@@ -208,7 +239,9 @@ func chunkByPayload(rows []sqlcgen.ClaimDueSearchEventsRow, budget int) [][]sqlc
 }
 
 // recordFailure reschedules with backoff, or dead-letters after the cap.
-func (d *Drainer) recordFailure(ctx context.Context, row sqlcgen.ClaimDueSearchEventsRow, msg string) {
+// holdsOrder says whether later events must wait for this one (see the
+// ClaimDueSearchEvents query): true when the receiver never got it.
+func (d *Drainer) recordFailure(ctx context.Context, row sqlcgen.ClaimDueSearchEventsRow, msg string, holdsOrder bool) {
 	if len(msg) > maxLastErrorLen {
 		msg = msg[:maxLastErrorLen]
 	}
@@ -230,6 +263,7 @@ func (d *Drainer) recordFailure(ctx context.Context, row sqlcgen.ClaimDueSearchE
 		ID:            row.ID,
 		NextAttemptAt: time.Now().UTC().Add(drainBackoff(attempts)),
 		LastError:     msg,
+		HoldsOrder:    holdsOrder,
 	})
 }
 

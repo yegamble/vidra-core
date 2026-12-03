@@ -12,32 +12,16 @@ package store_test
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/vidra/vidra-core/internal/store"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
-func connectOutbox(t *testing.T) *sqlcgen.Queries {
-	t.Helper()
-	dsn := os.Getenv("DATABASE_URL")
-	if dsn == "" {
-		t.Skip("DATABASE_URL not set; skipping integration test")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	st, err := store.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(st.Close)
-	return st.Queries()
-}
-
 func TestSearchOutboxRoundTrip(t *testing.T) {
-	q := connectOutbox(t)
+	// orderStore empties the pending queue: the claim is head-of-line, so a
+	// row another test left leased or backing off would hold these back.
+	q := orderStore(t).Queries()
 	ctx := context.Background()
 
 	// Enqueue three pending events.

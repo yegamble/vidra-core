@@ -37,6 +37,7 @@ type fakeOutbox struct {
 	delivered       []int64
 	rescheduled     map[int64]sqlcgen.RescheduleSearchEventParams
 	deadLettered    map[int64]string
+	released        []int64
 
 	purgeCalls []string
 	purgeErr   error
@@ -157,6 +158,11 @@ func (f *fakeOutbox) RescheduleSearchEvent(_ context.Context, a sqlcgen.Reschedu
 
 func (f *fakeOutbox) DeadLetterSearchEvent(_ context.Context, a sqlcgen.DeadLetterSearchEventParams) error {
 	f.deadLettered[a.ID] = a.LastError
+	return nil
+}
+
+func (f *fakeOutbox) ReleaseSearchEvents(_ context.Context, ids []int64) error {
+	f.released = append(f.released, ids...)
 	return nil
 }
 
@@ -513,6 +519,11 @@ func TestDrainPerEventFailureRetriesOnlyThatOne(t *testing.T) {
 	if _, ok := repo.rescheduled[2]; !ok {
 		t.Errorf("row 2 should be rescheduled, got %v", repo.rescheduled)
 	}
+	// The receiver applied rows 1 and 3 regardless, and a deterministic
+	// rejection must not stall every later event until it dead-letters.
+	if repo.rescheduled[2].HoldsOrder {
+		t.Error("an individually rejected event must not hold the queue")
+	}
 }
 
 func TestDrainTransportFailureReschedulesWholeBatch(t *testing.T) {
@@ -526,6 +537,44 @@ func TestDrainTransportFailureReschedulesWholeBatch(t *testing.T) {
 	}
 	if len(repo.rescheduled) != 2 {
 		t.Errorf("rescheduled = %d, want 2", len(repo.rescheduled))
+	}
+	for id, r := range repo.rescheduled {
+		if !r.HoldsOrder {
+			t.Errorf("row %d was never received; it must hold every later event behind it", id)
+		}
+	}
+}
+
+// TestDrainStopsAtTheFirstTransportFailure: one claim split across several
+// requests. When the first request fails, its rows back off -- and sending the
+// later requests anyway would deliver later events ahead of them, the exact
+// overtaking vidra-core#267 is about. The unsent rows are released, not
+// rescheduled: they were never attempted.
+func TestDrainStopsAtTheFirstTransportFailure(t *testing.T) {
+	repo := newFakeOutbox()
+	repo.due = dueRows(8)
+	for i := range repo.due {
+		repo.due[i].Payload, _ = json.Marshal(strings.Repeat("x", 300<<10))
+	}
+	sender := &fakeSender{err: errors.New("connection refused")}
+	n, err := NewDrainer(repo, sender, testLogger()).Drain(context.Background(), 200)
+	if err == nil || n != 0 {
+		t.Fatalf("drain = %d, %v; want 0, err", n, err)
+	}
+	if sender.calls != 1 {
+		t.Fatalf("sent %d requests after the first failed; later events would overtake the failed ones", sender.calls)
+	}
+	sent := len(sender.sent[0].Events)
+	if len(repo.rescheduled) != sent {
+		t.Errorf("rescheduled %d rows, want the %d that were sent", len(repo.rescheduled), sent)
+	}
+	if len(repo.released) != len(repo.due)-sent {
+		t.Errorf("released %v, want the %d unsent rows", repo.released, len(repo.due)-sent)
+	}
+	for _, id := range repo.released {
+		if _, ok := repo.rescheduled[id]; ok || id <= int64(sent) {
+			t.Errorf("row %d was both sent and released", id)
+		}
 	}
 }
 

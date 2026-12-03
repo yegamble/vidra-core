@@ -422,7 +422,7 @@ func run() error {
 				return 0
 			})
 		}
-		searchDrainer = searchevents.NewDrainer(db.Queries(), searchClient, logger, drainOpts...)
+		searchDrainer = searchevents.NewDrainer(db.SearchOutboxRepository(), searchClient, logger, drainOpts...)
 		// video.watch_progress throttle: one event per (user,video) per 30s window.
 		searchThrottle := cache.NewDeduper(rdb.Client)
 		opts = append(opts,

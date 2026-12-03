@@ -10,34 +10,59 @@ INSERT INTO search_outbox (event_type, payload)
 VALUES ($1, $2);
 
 -- name: ClaimDueSearchEvents :many
--- LEASES due, still-pending events oldest first, building the batched
--- /internal/v1/events envelope.
+-- LEASES the leading run of due pending events, oldest first, building the
+-- batched /internal/v1/events envelope.
 --
--- Previously a bare SELECT: two nodes would build two envelopes from the same
--- rows and both POST them. The search service dedupes on event_id so the index
--- stays correct, which is why this is the least harmful of the three -- but it is
--- still double the requests and double the payload for no benefit.
--- The lease is next_attempt_at pushed forward: a claimed row stops being due for
--- lease_seconds, so a second worker's claim skips it and a CRASHED worker's row
--- becomes due again by itself. FOR UPDATE SKIP LOCKED makes concurrent claimers
--- take disjoint rows without blocking each other.
--- search_outbox has no updated_at column, so only the lease is written.
--- The claim is wrapped in a CTE with an OUTER ORDER BY because UPDATE ...
--- RETURNING does not preserve the order of the subquery that chose the rows --
--- PostgreSQL returns them in whatever order it updated them. The "oldest first"
--- contract is real: these rows carry ordered side effects (an index mutation
--- applied out of order leaves the index stale; activities delivered out of order
--- are visible to the remote server), so the ordering has to be restated here.
-WITH claimed AS (
+-- HEAD-OF-LINE (migration 0197, vidra-core#267). The "oldest first" contract is
+-- real: these rows carry ordered side effects (an index mutation applied out of
+-- order leaves the index stale), and it has to survive the RETRY path, not just
+-- the first attempt. Ordering only among DUE rows did not: a drain that failed
+-- rescheduled reconcile.begin/page/end 30 s out, a video.upsert enqueued a
+-- moment later was due at once, and it was delivered first. So the claim walks
+-- pending rows in id order and stops at the first one that is not due and
+-- holds_order -- a row that was never received (a transport failure, or a live
+-- lease: another drainer has it in flight). Everything behind it waits, which
+-- is exactly the order the rows were enqueued in. A row the receiver REJECTED
+-- individually is rescheduled with holds_order = false and stepped over (the
+-- receiver already applied the rest of its batch; see 0197), and a dead row is
+-- not pending at all, so neither can stall the queue.
+--
+-- The lease is next_attempt_at pushed forward (and holds_order set: the row is
+-- now in flight), so a crashed worker's rows become due again by themselves.
+--
+-- CONCURRENCY. `head` takes plain FOR UPDATE, not SKIP LOCKED: skipping a
+-- locked row would step over a possible head of line. A claimer that collides
+-- with another's rows waits, re-evaluates each against the version the other
+-- committed, finds it leased (not due, holds_order) and stops there -- so
+-- claims stay disjoint AND a second claimer cannot take the rows after an
+-- in-flight batch. What row locks cannot cover is a row this statement's
+-- snapshot FILTERS OUT without ever locking it (a rejected row that another
+-- drainer has just re-leased reads here as not-due, not-holding), so
+-- production claims through store.SearchOutboxRepo, which serialises every
+-- claim behind one transaction advisory lock and so gives each a snapshot
+-- that already contains the previous claimer's leases.
+--
+-- UPDATE ... RETURNING does not preserve the subquery's order, hence the outer
+-- ORDER BY.
+WITH head AS (
+    SELECT o.id, o.next_attempt_at <= now() AS due
+    FROM search_outbox o
+    WHERE o.state = 'pending'
+      AND (o.holds_order OR o.next_attempt_at <= now())
+    ORDER BY o.id
+    LIMIT sqlc.arg(batch_size)
+    FOR UPDATE
+), prefix AS (
+    SELECT h.id FROM head h
+    WHERE h.due
+      AND NOT EXISTS (SELECT 1 FROM head b WHERE NOT b.due AND b.id < h.id)
+), claimed AS (
     UPDATE search_outbox
-    SET next_attempt_at = now() + (sqlc.arg(lease_seconds)::int * interval '1 second')
-    WHERE id IN (
-        SELECT id FROM search_outbox
-        WHERE state = 'pending' AND next_attempt_at <= now()
-        ORDER BY id
-        LIMIT sqlc.arg(batch_size)
-        FOR UPDATE SKIP LOCKED
-    )
+    SET next_attempt_at = now() + (sqlc.arg(lease_seconds)::int * interval '1 second'),
+        holds_order = true
+    WHERE id IN (SELECT id FROM prefix)
+      AND state = 'pending'
+      AND next_attempt_at <= now()
     RETURNING id, event_id, event_type, payload, attempts, created_at
 )
 SELECT id, event_id, event_type, payload, attempts, created_at
@@ -48,9 +73,22 @@ ORDER BY id;
 UPDATE search_outbox SET state = 'delivered' WHERE id = $1;
 
 -- name: RescheduleSearchEvent :exec
+-- holds_order: true when the receiver never got the row (transport failure) --
+-- everything behind it waits; false when the receiver rejected it individually
+-- -- it retries on its own backoff without holding the queue. See 0197.
 UPDATE search_outbox
-SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3
+SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3, holds_order = $4
 WHERE id = $1;
+
+-- name: ReleaseSearchEvents :exec
+-- Hands back the lease on claimed rows that were never SENT, because an earlier
+-- request in the same drain failed and sending them would deliver them ahead of
+-- the rows now backing off. They become due at once but stay behind those rows
+-- (head-of-line), so they go out right after them instead of waiting out the
+-- whole lease. Not an attempt: attempts and last_error are untouched.
+UPDATE search_outbox
+SET next_attempt_at = now()
+WHERE id = ANY(sqlc.arg(ids)::bigint[]) AND state = 'pending';
 
 -- name: DeadLetterSearchEvent :exec
 UPDATE search_outbox
