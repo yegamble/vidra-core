@@ -2,18 +2,39 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/video"
 )
 
+// passthroughImageNorm stands the decoder in for the many media-plumbing tests
+// whose fixtures are placeholder strings ("poster-bytes") and which assert those
+// exact bytes round-trip through storage and delivery. It keeps the one verdict
+// those tests rely on (a non-image filename is refused, 415) and hands the
+// bytes back unchanged; the real re-encoding is proven by
+// poster_normalize_test.go, which does not use these helpers.
+func passthroughImageNorm(srv *Server, filename string) {
+	srv.imageNorm.normalize = func(_ context.Context, _ imagenorm.Class, src []byte) (imagenorm.Result, error) {
+		ct, ok := media.ContentTypeForImageExt(filename)
+		if !ok {
+			return imagenorm.Result{}, imagenorm.ErrUnsupported
+		}
+		return imagenorm.Result{Data: src, ContentType: ct, Ext: strings.ToLower(filepath.Ext(filename))}, nil
+	}
+}
+
 // uploadThumbnail posts a multipart "file" image to the set-thumbnail endpoint.
 func uploadThumbnail(srv *Server, id, filename, contentType, content, token string) *httptest.ResponseRecorder {
+	passthroughImageNorm(srv, filename)
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	hdr := make(map[string][]string)

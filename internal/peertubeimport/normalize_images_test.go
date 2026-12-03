@@ -32,7 +32,7 @@ func TestNormalizeImportedDownscalesAvatarBannerAndPoster(t *testing.T) {
 	}{
 		{name: "avatar", class: actorImageNormClass(profileimage.KindAvatar), srcW: 2000, srcH: 2000, maxW: 512, maxH: 512},
 		{name: "banner", class: actorImageNormClass(profileimage.KindBanner), srcW: 4000, srcH: 1000, maxW: 2048, maxH: 2048},
-		{name: "poster", class: imagenorm.Poster, srcW: 3000, srcH: 2000, maxW: 1280, maxH: 720},
+		{name: "poster", class: imagenorm.Poster, srcW: 3000, srcH: 2000, maxW: 1920, maxH: 1920},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

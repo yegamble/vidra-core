@@ -72,8 +72,10 @@ func TestFitPerClass(t *testing.T) {
 		{Logo, 1000, 500, 512, 256},
 		{Banner, 2400, 800, 2048, 683},
 		{Banner, 600, 2200, 559, 2048},
-		{Poster, 1920, 1080, 1280, 720},
-		{Cover, 1423, 800, 1280, 720},
+		{Poster, 3840, 2160, 1920, 1080},
+		{Poster, 1080, 1920, 1080, 1920},
+		{Poster, 2160, 3840, 1080, 1920},
+		{Cover, 2561, 1440, 1920, 1080},
 	}
 	for _, c := range cases {
 		r := mustNormalize(t, c.class, encPNG(t, quadrant(c.w, c.h, 255)))
@@ -688,8 +690,8 @@ func TestWebPGroupTermSurvivesInsertedChunks(t *testing.T) {
 // come out of the resized path with its colour and alpha intact (within the
 // rounding a premultiplied 8-bit step costs).
 func TestResizeKeepsSemiTransparentColour(t *testing.T) {
-	r := mustNormalize(t, Poster, encPNG(t, quadrant(2000, 1200, 100)))
-	if r.ContentType != "image/png" || r.Width != 1200 || r.Height != 720 {
+	r := mustNormalize(t, Poster, encPNG(t, quadrant(3000, 1800, 100)))
+	if r.ContentType != "image/png" || r.Width != 1920 || r.Height != 1152 {
 		t.Fatalf("%s %dx%d", r.ContentType, r.Width, r.Height)
 	}
 	img := decodeDims(t, r)
@@ -700,6 +702,6 @@ func TestResizeKeepsSemiTransparentColour(t *testing.T) {
 			t.Errorf("(%d,%d) = %+v, want about %+v", x, y, got, want)
 		}
 	}
-	near(20, 20, color.NRGBA{255, 0, 0, 100})   // the red block
-	near(900, 500, color.NRGBA{0, 0, 255, 100}) // the blue field
+	near(20, 20, color.NRGBA{255, 0, 0, 100})    // the red block
+	near(1440, 800, color.NRGBA{0, 0, 255, 100}) // the blue field
 }

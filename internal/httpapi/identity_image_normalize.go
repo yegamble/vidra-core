@@ -125,6 +125,16 @@ const imageBusyKey = "image_busy"
 // and put different new ones, and the loser's object would be referenced by
 // nothing. On an error the slot is already released and release is nil.
 func (s *Server) normalizeIdentityImage(c *echo.Context, account uuid.UUID, kind string, data []byte) (name string, out []byte, release func(), err error) {
+	return s.normalizeUploadedImage(c, account, identityImageNormClass(kind), data)
+}
+
+// normalizeUploadedImage is the one re-encode seam every image upload goes
+// through (identity images, creator-uploaded video posters, playlist covers):
+// the per-account slot, the bounded wait, the refusal codes and the metric are
+// decided here once. class picks the size bound. The release contract is
+// normalizeIdentityImage's: nil on error, otherwise the caller releases it only
+// once the image is stored.
+func (s *Server) normalizeUploadedImage(c *echo.Context, account uuid.UUID, class imagenorm.Class, data []byte) (name string, out []byte, release func(), err error) {
 	n := s.imageNorm
 	held, ok := n.admit(account)
 	if !ok {
@@ -155,7 +165,7 @@ func (s *Server) normalizeIdentityImage(c *echo.Context, account uuid.UUID, kind
 	reqCtx := c.Request().Context()
 	ctx, cancel := context.WithTimeout(reqCtx, n.wait)
 	defer cancel()
-	res, err := n.normalize(ctx, identityImageNormClass(kind), data)
+	res, err := n.normalize(ctx, class, data)
 	// The messages below are fixed: the decoder's error text describes the
 	// upload's internals and is never sent to the client.
 	switch {
