@@ -144,9 +144,13 @@ func main() {
 			os.Exit(runOwnerRecovery(os.Args[2:], os.Stdout, os.Stderr, openOwnerRecovery))
 		case "recover-scan-upload":
 			os.Exit(runRetainedUpload(os.Args[2:], os.Stdout, os.Stderr))
+		case "normalize-images":
+			// One-time backfill of images stored before upload-time
+			// normalisation; a dry run unless --apply. See normalize_images.go.
+			os.Exit(runNormalizeImages(os.Args[2:], os.Stdout, os.Stderr))
 		default:
 			slog.Error("unknown subcommand", "argv", os.Args[1],
-				"usage", "api ["+migrateUsage+"|"+verifyBlobsUsage+"|"+ownerRecoveryUsage+"|"+retainedUsage+"] (no arguments runs the server)")
+				"usage", "api ["+migrateUsage+"|"+verifyBlobsUsage+"|"+ownerRecoveryUsage+"|"+retainedUsage+"|"+normalizeImagesUsage+"] (no arguments runs the server)")
 			os.Exit(1)
 		}
 	}
