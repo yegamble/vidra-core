@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,15 +133,19 @@ func (s *Server) normalizeIdentityImage(c *echo.Context, account uuid.UUID, kind
 		return "", nil, nil, s.refuseIdentityImage(c, "account_in_flight", &ImageUploadInFlightError{})
 	}
 	// Every refusal below releases here, so none can lock the account out. A
-	// panic in the codec (or anything else before the slot is handed back to
-	// the caller) also releases it and becomes the generic could-not-process
-	// answer: without this the slot outlived the request and the account was
-	// refused as "in flight" until the process restarted. The panic value is
-	// never logged or returned; it can quote the upload's bytes.
+	// panic before the slot is handed back to the caller (imagenorm recovers its
+	// own decoder panics; this is defence in depth for anything outside that
+	// recover) also releases it and becomes the generic could-not-process
+	// answer. Because it is recovered here, Echo's Recover middleware never sees
+	// it, so it is logged once at ERROR with the panic value's TYPE and a stack,
+	// and counted under its own reason. The value is never logged or returned:
+	// it can quote the upload's bytes.
 	defer func() {
 		if r := recover(); r != nil {
 			name, out, release = "", nil, nil
-			err = s.refuseIdentityImage(c, "error", errIdentityImageFailed)
+			s.logger.ErrorContext(c.Request().Context(), "image normalise panicked",
+				"panic_type", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
+			err = s.refuseIdentityImage(c, "panic", errIdentityImageFailed)
 		}
 		if err != nil {
 			held()

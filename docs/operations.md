@@ -1863,8 +1863,10 @@ All opt-in and zero-cost when disabled.
   (pixel dimensions, 413), `unsupported` (not a JPEG, PNG or still WebP, or
   undecodable, 415), `busy` (the shared decode-memory budget stayed full for the
   3 s wait, 503 with `Retry-After`), `account_in_flight` (a second upload while
-  the same account's first was still being processed, 429 with `Retry-After`)
-  or `error`. A sustained `busy` rate means image decoding is the bottleneck on
+  the same account's first was still being processed, 429 with `Retry-After`),
+  `error`, or `panic` (an unexpected panic while re-encoding, recovered and
+  logged at ERROR with its type and a stack; any non-zero rate is a bug to
+  report). A sustained `busy` rate means image decoding is the bottleneck on
   this host — watch this counter for it: `busy` is expected backpressure and is
   logged at WARN, not ERROR. The in-flight limit is per API process, not per
   deployment. The endpoint is
