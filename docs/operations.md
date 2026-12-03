@@ -373,6 +373,17 @@ re-derive the object — destroys information, and the only party who can say
 which of the two stores is the stale one is the operator who knows what
 happened.
 
+### Leftover `.vidra-put-*.tmp` files (local storage)
+
+Local storage writes each object to a `.vidra-put-<random>.tmp` file beside its
+destination and renames it into place, so a failed or cancelled write never
+damages the object it was replacing. A write that fails cleans up after itself;
+a process killed mid-write (OOM kill, power loss) cannot, and its temp file
+stays. Nothing sweeps these: listings, media GC and store migrations all skip
+the name on purpose, because a temp file may be a write in flight. With the api
+and workers stopped, any `.vidra-put-*.tmp` under the storage root is safe to
+delete.
+
 ## Moving the media store
 
 Local disk → S3, one bucket → another, one provider → another. A **storage
@@ -1863,8 +1874,10 @@ All opt-in and zero-cost when disabled.
   (pixel dimensions, 413), `unsupported` (not a JPEG, PNG or still WebP, or
   undecodable, 415), `busy` (the shared decode-memory budget stayed full for the
   3 s wait, 503 with `Retry-After`), `account_in_flight` (a second upload while
-  the same account's first was still being processed, 429 with `Retry-After`)
-  or `error`. A sustained `busy` rate means image decoding is the bottleneck on
+  the same account's first was still being processed, 429 with `Retry-After`),
+  `error`, or `panic` (an unexpected panic while re-encoding, recovered and
+  logged at ERROR with its type and a stack; any non-zero rate is a bug to
+  report). A sustained `busy` rate means image decoding is the bottleneck on
   this host — watch this counter for it: `busy` is expected backpressure and is
   logged at WARN, not ERROR. The in-flight limit is per API process, not per
   deployment. The endpoint is

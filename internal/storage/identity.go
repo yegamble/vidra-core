@@ -89,7 +89,7 @@ func (l *Local) ListAllKeys(_ context.Context) ([]string, error) {
 			}
 			return werr
 		}
-		if d.IsDir() {
+		if d.IsDir() || isPutTemp(d.Name()) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(l.root, p)
@@ -158,7 +158,7 @@ func (l *Local) ListAllObjects(_ context.Context) ([]ObjectStat, error) {
 			}
 			return werr
 		}
-		if d.IsDir() {
+		if d.IsDir() || isPutTemp(d.Name()) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(l.root, p)

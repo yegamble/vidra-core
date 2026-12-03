@@ -455,7 +455,12 @@ func (s *Sink) put(w http.ResponseWriter, r *http.Request, key string) {
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
-	n, err := s.backend.Put(r.Context(), key, body)
+	// WHY not r.Context(): FFmpeg hangs up as soon as it has sent a segment,
+	// without waiting for the answer, and the server cancels the request
+	// context the moment it sees that. A backend that honours cancellation
+	// right up to the commit would then throw away a segment that arrived
+	// whole. A body cut short still fails: the read itself returns an error.
+	n, err := s.backend.Put(context.WithoutCancel(r.Context()), key, body)
 	if err != nil {
 		s.fail(w, key, err)
 		return
