@@ -925,6 +925,31 @@ func VideoPaths(ctx context.Context, q VideoFacts, videoID uuid.UUID) (paths []s
 	return dedupe(append(paths, downloadPaths(videoID, facts)...)), !facts.HasPlaylist, nil
 }
 
+// DownloadFacts is the one read DownloadPaths needs. *sqlcgen.Queries satisfies
+// it.
+type DownloadFacts interface {
+	ListVideoDownloadFacts(ctx context.Context, videoID uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error)
+}
+
+// DownloadPaths names every official-download URL one video exposes — the
+// strictly smaller set the download gates control, so it is what a purge needs
+// when downloads close on a video that stays public and watchable. Every path
+// is a /download route: /original and /webm are playback routes the gate does
+// not touch, and purging them would cold-start every viewer to enforce a gate
+// that does not apply to them.
+//
+// It is the same builder VideoPaths and the queue use (downloadPaths), so the
+// URLs cannot drift from the routes. For a caller with no httpapi.Server — the
+// PeerTube importer's re-sync — that closes downloads from outside every
+// handler. The caller applies the public+published fence.
+func DownloadPaths(ctx context.Context, q DownloadFacts, videoID uuid.UUID) ([]string, error) {
+	facts, err := q.ListVideoDownloadFacts(ctx, videoID)
+	if err != nil {
+		return nil, err
+	}
+	return dedupe(downloadPaths(videoID, facts)), nil
+}
+
 // DerivedFacts is the two reads a derived-asset purge needs. *sqlcgen.Queries
 // satisfies it.
 type DerivedFacts interface {

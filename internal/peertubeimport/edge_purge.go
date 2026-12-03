@@ -133,6 +133,79 @@ func (im *Importer) withdrawnVideoPaths(ctx context.Context, facts cdnpurge.Vide
 	return w
 }
 
+// replacedActorImagePath names the one URL a CDN edge could be holding for the
+// avatar or banner the run is about to replace in place, or "" when there is
+// nothing to invalidate. Read it BEFORE the write and purge AFTER it, as for a
+// poster.
+//
+// Only a REPLACE has anything cached: the route answers a 200 that a shared
+// cache may hold (identity images are served with unconditional eligibility), but
+// an unset slot answers a PRIVATE 404 (unsetIdentityImage), which no shared cache
+// stores — so filling an empty slot, and every decision that writes no image,
+// names nothing. The URL is the stable one: the object key is derived from the
+// owner and the extension, so the new bytes land behind the URL the edge holds.
+//
+// A channel is addressed by HANDLE, which has to be read. A failed read is
+// returned, like replacedImagePaths: the image waits a run rather than being
+// overwritten with its old URL's edge copy still unnamed.
+func (im *Importer) replacedActorImagePath(ctx context.Context, t actorImageTarget) (string, error) {
+	if im.purgeEdge == nil || t.action != actorImageReplace {
+		return "", nil
+	}
+	if t.userID != uuid.Nil {
+		return mediaroute.UserImage(t.userID, t.imageKind), nil
+	}
+	ch, err := im.q.GetChannelByID(ctx, t.channelID)
+	if err != nil {
+		return "", err
+	}
+	return mediaroute.ChannelImage(ch.Handle, t.imageKind), nil
+}
+
+// closedDownloadPaths names the download routes the edge could be holding for a
+// video a re-sync is about to close downloads on while it STAYS public and
+// published: stays is that fence before AND after, wasOpen/nowOpen the video's
+// download_enabled before and after. Anything else returns nothing — a video
+// that was not served had nothing cached, one that leaves is covered by the
+// withdrawal's wider set, and opening downloads makes no cached copy wrong.
+//
+// The set is cdnpurge.DownloadPaths, the builder the request path and the queue
+// use for the same flip, so the URLs cannot drift from the routes. Like
+// withdrawnVideoPaths it never fails: a read that fails is answered with the
+// three download routes any video may have, flagged incomplete, and the error
+// rides along for the warning.
+func (im *Importer) closedDownloadPaths(ctx context.Context, facts cdnpurge.DownloadFacts, videoID uuid.UUID, stays, wasOpen, nowOpen bool) withdrawal {
+	if im.purgeEdge == nil || !stays || !wasOpen || nowOpen {
+		return withdrawal{complete: true}
+	}
+	paths, err := cdnpurge.DownloadPaths(ctx, facts, videoID)
+	if err == nil {
+		return withdrawal{paths: paths, complete: true}
+	}
+	return withdrawal{readErr: err, paths: []string{
+		mediaroute.Video(videoID, "/download/original"),
+		mediaroute.Video(videoID, "/download/webm"),
+		mediaroute.Video(videoID, "/download/audio"),
+	}}
+}
+
+// purgeClosedDownloads purges a committed download closure's URLs. When the set
+// is short (the read that names the per-rendition downloads failed) it warns
+// once, naming the video: the hook's complete flag only reaches the retry queue
+// when the edge refuses something, so without this an unfinished purge would
+// read like a finished one.
+func (im *Importer) purgeClosedDownloads(ctx context.Context, videoID uuid.UUID, w withdrawal) {
+	if im.purgeEdge == nil || len(w.paths) == 0 {
+		return
+	}
+	im.purgeEdge(ctx, w.paths, w.complete)
+	if w.complete {
+		return
+	}
+	im.logger.WarnContext(ctx, "peertube import: downloads were closed on a video but its per-rendition download URLs could not be named, so the CDN edge may still serve them until its cache lifetime ends",
+		"video_id", videoID, "error", w.readErr, "remedy", "purge this video's /download URLs at the CDN")
+}
+
 // purgeEdgePaths hands a committed change's stale URLs to the purge hook.
 func (im *Importer) purgeEdgePaths(ctx context.Context, paths []string, complete bool) {
 	if im.purgeEdge != nil && len(paths) > 0 {
