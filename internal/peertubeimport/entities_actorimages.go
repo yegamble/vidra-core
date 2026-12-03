@@ -601,11 +601,23 @@ func (im *Importer) importOneActorImage(
 			"source_id", t.sourceID, "kind", t.imageKind)
 	}
 	in := profileimage.UploadInput{Filename: "import" + ext, Reader: bytes.NewReader(body)}
+	// Named BEFORE the write (see replacedActorImagePath), purged after it.
+	stale, err := im.replacedActorImagePath(ctx, t)
+	if err != nil {
+		return err
+	}
 	var stored profileimage.Image
 	if t.userID != uuid.Nil {
 		stored, err = svc.SetUserImage(ctx, t.userID, t.imageKind, in)
 	} else {
 		stored, err = svc.SetChannelImage(ctx, t.channelID, t.imageKind, in)
+	}
+	// Purged whether or not the write returned an error: the object is written
+	// before the row, so a failure after the blob landed still leaves the origin
+	// serving new bytes under the URL the edge holds. A purge for a write that
+	// never reached the object store is one harmless call.
+	if stale != "" {
+		im.purgeEdgePaths(ctx, []string{stale}, true)
 	}
 	if err != nil {
 		return err
