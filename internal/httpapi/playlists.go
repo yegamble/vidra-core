@@ -588,8 +588,12 @@ func (s *Server) handleMovePlaylistItem(c *echo.Context) error {
 
 // handleSetPlaylistThumbnail stores an owner-uploaded cover image (multipart
 // form field "file") for a playlist, replacing any previous cover. Behind
-// requireAuth; non-owner/unknown → 404; a non-image extension → 415. The 8M
-// global body limit bounds the upload.
+// requireAuth; non-owner/unknown → 404, decided BEFORE the body is read so a
+// caller who may not upload costs nothing. The upload is accepted by CONTENT, not
+// filename: it is re-encoded to a bounded JPEG/PNG (not a still JPEG/PNG/WebP →
+// 415, over the size or pixel limits → 413, a second upload in flight for the
+// account → 429, a full decode budget → 503). identityImageBodyLimit caps the
+// body before it is parsed.
 func (s *Server) handleSetPlaylistThumbnail(c *echo.Context) error {
 	userID, _, err := mustPrincipal(c)
 	if err != nil {
@@ -598,6 +602,17 @@ func (s *Server) handleSetPlaylistThumbnail(c *echo.Context) error {
 	id, err := pathUUID(c, "id", "playlist not found")
 	if err != nil {
 		return err
+	}
+	ctx := c.Request().Context()
+	// Existence and ownership first, as the video poster route does: the body is
+	// read, scanned and decoded only for a caller who may replace this cover. A
+	// non-owner and an unknown id get the same 404. SetThumbnail re-checks.
+	pre, err := s.playlistsvc.GetByID(ctx, id)
+	if err != nil {
+		return playlistError(err)
+	}
+	if pre.OwnerID != userID {
+		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 	}
 	fh, err := c.FormFile("file")
 	if err != nil {
@@ -609,7 +624,6 @@ func (s *Server) handleSetPlaylistThumbnail(c *echo.Context) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	ctx := c.Request().Context()
 	// Scanned before it is stored (A28: playlist covers were ingested
 	// unscanned). Read into memory first — the cover is body-limit bounded, and
 	// a refused file should never reach the object store.

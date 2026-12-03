@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/vidra/vidra-core/internal/imagenorm"
+	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/observability"
+	"github.com/vidra/vidra-core/internal/video"
 )
 
 // Creator-uploaded video posters and playlist covers go through the same
@@ -48,14 +50,15 @@ func TestVideoPosterIsNormalisedBeforeStorage(t *testing.T) {
 	id := createVideo(t, srv, tok, "ada", `{"title":"Poster","privacy":"public"}`)
 	post, get := "/api/v1/videos/"+id+"/thumbnail", "/api/v1/videos/"+id+"/thumbnail"
 
-	// Oversized: downscaled to the poster bound, aspect kept, smaller on disk.
+	// Oversized: downscaled to the poster bound (longest edge 1920), aspect
+	// kept, smaller on disk.
 	big := testJPEG(3840, 2160, "big")
 	if rec := uploadImageBytes(srv, post, "p.jpg", big, tok); rec.Code != http.StatusCreated {
 		t.Fatalf("upload = %d; body=%s", rec.Code, rec.Body.String())
 	}
 	w, h, body := storedDims(t, srv, get, tok)
-	if w != 1280 || h != 720 {
-		t.Errorf("stored %dx%d, want 1280x720", w, h)
+	if w != 1920 || h != 1080 {
+		t.Errorf("stored %dx%d, want 1920x1080", w, h)
 	}
 	if len(body) >= len(big) {
 		t.Errorf("stored %d bytes from a %d byte upload; want smaller", len(body), len(big))
@@ -71,6 +74,22 @@ func TestVideoPosterIsNormalisedBeforeStorage(t *testing.T) {
 	if ct := http.DetectContentType(body); ct != "image/jpeg" {
 		t.Errorf("stored type = %s, want image/jpeg", ct)
 	}
+
+	// Portrait: a 1080x1920 poster is already inside the box and keeps its size
+	// (it must not shrink below the server's own auto-generated frame); a 4K
+	// portrait halves to it.
+	if rec := uploadImageBytes(srv, post, "p.jpg", testJPEG(1080, 1920, "portrait"), tok); rec.Code != http.StatusCreated {
+		t.Fatalf("portrait upload = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if w, h, _ = storedDims(t, srv, get, tok); w != 1080 || h != 1920 {
+		t.Errorf("portrait poster stored %dx%d, want 1080x1920", w, h)
+	}
+	if rec := uploadImageBytes(srv, post, "p.jpg", testJPEG(2160, 3840, "portrait4k"), tok); rec.Code != http.StatusCreated {
+		t.Fatalf("4k portrait upload = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if w, h, _ = storedDims(t, srv, get, tok); w != 1080 || h != 1920 {
+		t.Errorf("4k portrait poster stored %dx%d, want 1080x1920", w, h)
+	}
 }
 
 func TestPlaylistCoverIsNormalisedBeforeStorage(t *testing.T) {
@@ -82,8 +101,8 @@ func TestPlaylistCoverIsNormalisedBeforeStorage(t *testing.T) {
 	if rec := uploadImageBytes(srv, path, "c.png", big, tok); rec.Code != http.StatusCreated {
 		t.Fatalf("upload = %d; body=%s", rec.Code, rec.Body.String())
 	}
-	if w, h, body := storedDims(t, srv, path, tok); w != 1280 || h != 720 || len(body) >= len(big) {
-		t.Errorf("stored %dx%d (%d bytes from %d), want 1280x720 and smaller", w, h, len(body), len(big))
+	if w, h, body := storedDims(t, srv, path, tok); w != 1920 || h != 1080 || len(body) >= len(big) {
+		t.Errorf("stored %dx%d (%d bytes from %d), want 1920x1080 and smaller", w, h, len(body), len(big))
 	}
 	if rec := uploadImageBytes(srv, path, "c.png", testPNG(200, 100, "s"), tok); rec.Code != http.StatusCreated {
 		t.Fatalf("small upload = %d", rec.Code)
@@ -203,5 +222,80 @@ func TestPosterSlotReleasedOnEveryPath(t *testing.T) {
 	}
 	if held() != 0 {
 		t.Error("slot held after the first finished")
+	}
+}
+
+// A non-owner's cover upload is refused with the 404 an unknown playlist gets,
+// BEFORE the body is read, scanned or decoded: the work is the owner's to ask for.
+func TestPlaylistCoverOwnershipCheckedBeforeDecode(t *testing.T) {
+	srv := videoServer(t)
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	other := registerAndToken(t, srv, `{"username":"bob","email":"bob@example.test","password":"supersecret"}`)
+	pl := createPlaylist(t, srv, tok, `{"title":"Faves","visibility":"public"}`)
+	var calls atomic.Int32
+	srv.imageNorm.normalize = func(context.Context, imagenorm.Class, []byte) (imagenorm.Result, error) {
+		calls.Add(1)
+		return imagenorm.Result{}, errors.New("must not be reached")
+	}
+	path := "/api/v1/playlists/" + pl.ID + "/thumbnail"
+	for name, p := range map[string]string{
+		"non-owner": path,
+		"unknown":   "/api/v1/playlists/00000000-0000-0000-0000-000000000000/thumbnail",
+	} {
+		tk := other
+		if name == "unknown" {
+			tk = tok
+		}
+		rec := uploadImageBytes(srv, p, "c.jpg", testJPEG(32, 32, "x"), tk)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s = %d, want 404", name, rec.Code)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Errorf("normaliser invoked %d times for an upload the caller may not make", calls.Load())
+	}
+}
+
+// Both poster/cover routes cap the body before the multipart parser reads it,
+// and the JSON frame-pick variant of the poster route still works under that cap.
+func TestPosterAndCoverBodyCap(t *testing.T) {
+	cfg := testConfig()
+	cfg.HTTPBodyLimit = "1G" // an operator who raised the general limit
+	srv := videoServerCfg(t, cfg,
+		video.WithProber(fakeProber{md: media.Metadata{DurationSeconds: 10, Width: 320, Height: 240}}),
+		video.WithThumbnailer(fakeThumbnailer{jpg: []byte("\xff\xd8\xff\xe0framejpeg")}),
+	)
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Clip","privacy":"public"}`)
+	pl := createPlaylist(t, srv, tok, `{"title":"Faves","visibility":"public"}`)
+	var calls atomic.Int32
+	srv.imageNorm.normalize = func(context.Context, imagenorm.Class, []byte) (imagenorm.Result, error) {
+		calls.Add(1)
+		return imagenorm.Result{}, errors.New("must not be reached")
+	}
+	for name, path := range map[string]string{
+		"poster": "/api/v1/videos/" + id + "/thumbnail",
+		"cover":  "/api/v1/playlists/" + pl.ID + "/thumbnail",
+	} {
+		// Declared too large: refused from the header, the body never read.
+		unread := &countingReader{}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, unread)
+		req.ContentLength = maxIdentityImageBytes + identityImageFormOverhead + 1
+		req.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+		req.Header.Set("authorization", "Bearer "+tok)
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s declared oversize = %d, want 413", name, rec.Code)
+		}
+		if unread.n != 0 {
+			t.Errorf("%s: read %d body bytes of a request refused by its declared length", name, unread.n)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Errorf("an oversized body reached the normaliser %d times", calls.Load())
+	}
+	if rec := frameThumbnail(srv, id, `{"at_seconds":5}`, tok); rec.Code != http.StatusCreated {
+		t.Errorf("frame-pick under the body cap = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
 }

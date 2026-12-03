@@ -1628,8 +1628,11 @@ type thumbnailFrameRequest struct {
 // non-owner/unknown → 404). It dispatches on Content-Type: an application/json
 // body {at_seconds} extracts that exact frame from the processed original
 // server-side (frame-pick); otherwise a multipart form field "file" stores a
-// creator-supplied image, replacing any previous or auto-generated thumbnail (a
-// non-image extension → 415). The 8M global body limit bounds the upload.
+// creator-supplied image, replacing any previous or auto-generated thumbnail.
+// The upload is accepted by CONTENT, not filename: it is re-encoded to a bounded
+// JPEG/PNG (anything that is not a still JPEG/PNG/WebP → 415, over the size or
+// pixel limits → 413, a second upload in flight for the account → 429, a full
+// decode budget → 503). identityImageBodyLimit caps the body before it is parsed.
 func (s *Server) handleSetVideoThumbnail(c *echo.Context) error {
 	userID, _, err := mustPrincipal(c)
 	if err != nil {
