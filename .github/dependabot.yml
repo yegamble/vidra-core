@@ -28,6 +28,14 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
+      # A PostgreSQL major is not a drop-in image bump: the data volume of an
+      # existing install was initialised by the old major and the new major's
+      # image refuses to start on it, so the database crash-loops during the
+      # deploy (#610 did exactly this). Minor/patch updates still flow; a
+      # major move is a deliberate change with a documented dump/restore or
+      # pg_upgrade procedure.
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
       # otel publishes per-architecture tags (0.162.0-386 is the i386 image).
       # Dependabot reads the "-386" suffix as a newer version than 0.162.0 and
       # proposed it in #435, which would run a 32-bit x86 collector. Ignore
