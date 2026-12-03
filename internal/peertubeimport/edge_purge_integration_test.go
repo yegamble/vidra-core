@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/storage"
 )
@@ -186,16 +188,24 @@ func TestPeerTubeImportPurgesTheEdgeCopyAResyncReplaces(t *testing.T) {
 	}
 
 	// ── the source takes the video private ──
-	// With a real ladder row, so "the set is short" below is about a video that
-	// actually has stream segments the importer cannot name.
-	// (The import may already have carried one; either way one must exist.)
+	// With a REAL ladder: the master row plus the objects the destination store
+	// actually holds, because the purge set is only complete if it was built by
+	// listing that store.
+	masterKey := media.HLSKeyPrefix(vidID) + "/master.m3u8"
 	mustExec(t, ctx, dest, `INSERT INTO streaming_playlists(video_id, master_key, state)
-		VALUES ($1, 'streaming-playlists/fixture/master.m3u8', 'ready') ON CONFLICT (video_id) DO NOTHING`, vidID)
-	var ladders int
-	if err := dest.QueryRow(ctx,
-		`SELECT count(*) FROM streaming_playlists WHERE video_id=$1 AND master_key <> ''`, vidID).Scan(&ladders); err != nil || ladders != 1 {
-		t.Fatalf("ladder rows = %d (%v), want 1", ladders, err)
+		VALUES ($1, $2, 'ready') ON CONFLICT (video_id) DO UPDATE SET master_key = EXCLUDED.master_key, state = 'ready'`, vidID, masterKey)
+	for _, rel := range []string{"master.m3u8", "720p/playlist.m3u8", "720p/seg_0.ts", "720p/seg_1.ts", "480p/seg_0.ts"} {
+		if _, err := destMedia.Put(ctx, media.HLSKeyPrefix(vidID)+"/"+rel, strings.NewReader("x")); err != nil {
+			t.Fatalf("seed %s: %v", rel, err)
+		}
 	}
+	var ladderUpdated time.Time
+	if err := dest.QueryRow(ctx, `SELECT updated_at FROM streaming_playlists WHERE video_id=$1`, vidID).Scan(&ladderUpdated); err != nil {
+		t.Fatalf("read ladder: %v", err)
+	}
+	// The ?v= tag the route and its cache entries carry (hlsCacheVersion), spelt
+	// out here so the test does not borrow the answer from the code it checks.
+	ladderVersion := strconv.FormatInt(ladderUpdated.UnixNano(), 36)
 	mustExec(t, ctx, src, `UPDATE "video" SET privacy = 3 WHERE id = 1`)
 	got = run("privacy re-sync", true, true)
 	if len(got) != 1 {
@@ -223,26 +233,32 @@ func TestPeerTubeImportPurgesTheEdgeCopyAResyncReplaces(t *testing.T) {
 			t.Errorf("the privacy flip purged %s, which is not this video's", p)
 		}
 	}
-	// The ladder's children have no rows; a set that cannot name them must say
-	// it is short rather than read as a finished takedown — to the hook, in the
-	// log, and in the report the operator reads.
-	if got[0].complete {
-		t.Error("complete = true for a video with a ladder; the HLS children are not enumerated here")
+	// The ladder's children have no rows; they are named by listing the
+	// destination store, and the set is then COMPLETE — to the hook, in the log
+	// and in the report.
+	for _, rel := range []string{"720p/seg_0.ts", "720p/seg_1.ts", "480p/seg_0.ts"} {
+		if want := mediaroute.HLSChild(vidID, rel, ladderVersion); !slices.Contains(got[0].paths, want) {
+			t.Errorf("the privacy flip did not purge the segment URL %s", want)
+		}
+	}
+	for _, p := range got[0].paths {
+		if strings.Contains(p, "playlist.m3u8") || strings.Contains(p, "master.m3u8") {
+			t.Errorf("purged %s; playlists are never at the edge", p)
+		}
+	}
+	if !got[0].complete {
+		t.Error("complete = false although the ladder's tree was listed from the destination store")
 	}
 	if !slices.Contains(got[0].paths, mediaroute.Video(vidID, "/download/audio")) {
 		t.Error("the ladder-derived /download/audio was not purged; the seeded ladder row was not seen")
 	}
-	if out := logs.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "NOT purged") || !strings.Contains(out, vidID.String()) {
-		t.Errorf("no warning named the video whose stream segments stayed at the edge: %q", out)
+	if out := logs.String(); strings.Contains(out, "NOT purged") {
+		t.Errorf("a complete takedown warned that copies were left: %q", out)
 	}
-	var edgeLines []string
 	for _, d := range report.Deferred {
 		if strings.Contains(d, "CDN edge") {
-			edgeLines = append(edgeLines, d)
+			t.Errorf("a complete takedown put a CDN line in the report: %q", d)
 		}
-	}
-	if len(edgeLines) != 1 || !strings.HasPrefix(edgeLines[0], "1 ") {
-		t.Errorf("report lines about the edge = %q, want one line counting 1 withdrawn video", edgeLines)
 	}
 
 	// ── a video that is no longer public has nothing at the edge ──

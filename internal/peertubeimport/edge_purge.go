@@ -9,6 +9,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/cdnpurge"
 	"github.com/vidra/vidra-core/internal/mediaroute"
+	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
@@ -118,11 +119,16 @@ type withdrawal struct {
 // edge-cacheable kind (purging one the video never had is harmless), and the
 // error rides along so purgeWithdrawn can say what was lost: the poster's ?v=
 // URL and the downloads derived from the ladder.
-func (im *Importer) withdrawnVideoPaths(ctx context.Context, facts cdnpurge.VideoFacts, videoID uuid.UUID, was, now bool) withdrawal {
+func (im *Importer) withdrawnVideoPaths(ctx context.Context, facts cdnpurge.VideoTreeFacts, videoID uuid.UUID, was, now bool) withdrawal {
 	if im.purgeEdge == nil || !was || now {
 		return withdrawal{complete: true}
 	}
-	paths, complete, err := cdnpurge.VideoPaths(ctx, facts, videoID)
+	// The ladder's children are named by listing the destination media store —
+	// the same expansion the request path makes (cdnpurge.AddHLSTreePaths). A
+	// store that cannot list leaves lister nil, and the set is then reported
+	// short rather than complete.
+	lister, _ := im.destMedia.(storage.ObjectLister)
+	paths, complete, err := cdnpurge.VideoPathsWithTree(ctx, facts, lister, videoID)
 	if err == nil {
 		return withdrawal{paths: paths, complete: complete}
 	}
@@ -154,19 +160,19 @@ func (im *Importer) purgeWithdrawn(ctx context.Context, r *Report, videoID uuid.
 	if w.complete {
 		return
 	}
-	notNamed := "stream segments and variant playlists"
+	// The ladder is listed from the destination media store, so what is left
+	// unnamed is a tree that could not be listed in full: the store cannot
+	// list, the listing failed or hit the cap, or an older generation's
+	// children (whose ?v= tag is no longer recorded) are still in the store.
+	notNamed := "stream segments the destination media store could not list in full (or whose generation tag is no longer recorded)"
 	attrs := []any{"video_id", videoID}
 	if w.readErr != nil {
 		notNamed += ", the versioned poster URL and the downloads derived from the ladder (the read that names them failed)"
 		attrs = append(attrs, "error", w.readErr)
 	}
 	attrs = append(attrs, "not_named", notNamed,
-		"remedy", "purge this video's URLs at the CDN, or re-run the import once "+edgeFollowUp+" lands")
+		"remedy", "purge this video's URLs at the CDN")
 	im.logger.WarnContext(ctx, "peertube import: a withdrawn video's copies were NOT purged from the CDN edge in full; what this run cannot name stays served until the edge's cache lifetime ends",
 		attrs...)
 	r.noteEdgeCopiesLeft()
 }
-
-// edgeFollowUp is the tracked work that lets the importer enumerate a video's
-// stream segments; until then the operator is told to purge by hand.
-const edgeFollowUp = "vidra-core#669"
