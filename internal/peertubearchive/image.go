@@ -181,15 +181,18 @@ func (im *Importer) importChannelImages(ctx context.Context, userID uuid.UUID, a
 			// succeeded before this must still succeed.
 			ct, _ := media.ContentTypeForImageExt(name)
 			stored := imagenorm.BestEffort(ctx, importImageClass(one.kind), data, path.Ext(name), ct)
-			if !stored.Normalized {
-				sum.ChannelImagesNotNormalized++
-			} else {
+			if stored.Normalized {
 				name = "image" + stored.Ext
 			}
 			_, err = im.Images.SetChannelImage(ctx, id, one.kind, profileimage.UploadInput{Filename: name, Reader: bytes.NewReader(stored.Data)})
 			switch {
 			case err == nil:
 				sum.ChannelImagesSet++
+				// Counted only once stored: the contract says these are a
+				// subset of channel_images_set.
+				if !stored.Normalized {
+					sum.ChannelImagesNotNormalized++
+				}
 			case errors.Is(err, profileimage.ErrUnsupportedMedia), errors.Is(err, profileimage.ErrStorageUnavailable):
 				sum.ChannelImagesSkipped++
 			default:

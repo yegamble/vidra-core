@@ -307,6 +307,16 @@ func TestImportChannelImagesUndecodableImageIsStoredAsIsAndEntityStillImported(t
 	}
 }
 
+func TestImportChannelImagesRefusedStoreIsSkippedNotCountedAsNotNormalised(t *testing.T) {
+	full := solidPNG(t, 64, 64)
+	imgs := &fakeImages{have: map[string]bool{}, err: profileimage.ErrUnsupportedMedia}
+	sum := imageImport(t, imgs, okScan, chanWith("av.png", ""),
+		entry{name: "files/av.png", body: string(full[:len(full)/2])})
+	if sum.ChannelImagesSkipped != 1 || sum.ChannelImagesSet != 0 || sum.ChannelImagesNotNormalized != 0 {
+		t.Fatalf("an image the store refused is skipped, never counted as stored-not-normalised: %+v", sum)
+	}
+}
+
 func keysOf(m map[string][]byte) []string {
 	var out []string
 	for k := range m {
