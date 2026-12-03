@@ -26922,6 +26922,9 @@ components:
         channel_images_skipped:
           type: integer
           description: "Avatars/banners the export names but that were refused (not a usable files/ image entry, wrong or mismatched type, over 8 MiB, out-of-bounds dimensions, scan policy, no storage)."
+        channel_images_not_normalized:
+          type: integer
+          description: "Applied avatars/banners (already counted in channel_images_set) stored exactly as the export had them because re-encoding them was not possible."
         settings_applied: {type: integer}
         skipped_sections:
           type: object
