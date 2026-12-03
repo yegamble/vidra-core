@@ -45,13 +45,14 @@ func TestUnsetIdentityImageIsBrieflyCacheable(t *testing.T) {
 
 	// An unknown channel is not "this channel has no avatar": the handle may be
 	// claimed a moment later, and nothing bounds how many of them can be asked
-	// for. It stays uncached.
+	// for. It stays uncached — and says so, rather than leaving the lifetime to
+	// whichever cache is asked (unstorableErrors).
 	rec := getPath(srv, "/api/v1/channels/nobody/avatar")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown channel = %d, want 404", rec.Code)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "" {
-		t.Errorf("unknown channel: Cache-Control = %q, want none", got)
+	if got := rec.Header().Get("Cache-Control"); got != delivery.CacheNoStore {
+		t.Errorf("unknown channel: Cache-Control = %q, want %q", got, delivery.CacheNoStore)
 	}
 }
 
@@ -77,8 +78,10 @@ func TestFailedIdentityImageLookupIsNotRemembered(t *testing.T) {
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s = %d, want 500", path, rec.Code)
 		}
-		if got := rec.Header().Get("Cache-Control"); got != "" {
-			t.Errorf("%s: a failed lookup carried Cache-Control %q", path, got)
+		// Not merely unstated: a 500 with no Cache-Control leaves the choice to
+		// the cache, and unstorableErrors now makes it for every error shape.
+		if got := rec.Header().Get("Cache-Control"); got != delivery.CacheNoStore {
+			t.Errorf("%s: a failed lookup carried Cache-Control %q, want %q", path, got, delivery.CacheNoStore)
 		}
 	}
 }

@@ -1337,6 +1337,19 @@ func run() error {
 		}
 	}
 	tcopts = append(tcopts, transcode.WithCompletionHook(composeTranscodeCompletion(releaseHold, mirrorSync, fedUpdate)))
+	// CDN invalidation of the derived routes (the per-rendition and audio
+	// downloads, the WebM alternate): unversioned URLs over objects every
+	// transcode regenerates. Bound HERE, on the transcode service and in every
+	// role, because the writes happen in the worker — a split deployment's
+	// worker process builds no HTTP server to hang a purge on. It is its own
+	// two-phase hook rather than part of the completion chain above: that
+	// chain fires once per finished job, and Invalidate finishes none.
+	// cdnPurgeSvc is assigned further down and stays nil without a CDN;
+	// DerivedChange is nil-safe and then makes no read at all.
+	tcopts = append(tcopts, transcode.WithDerivedChangeHook(
+		func(ctx context.Context, videoID uuid.UUID) func(context.Context) {
+			return cdnPurgeSvc.DerivedChange(ctx, db.Queries(), videoID)
+		}))
 	// Terminal-failure hook (per dead-lettered job): release a publish-after-
 	// transcode hold so a video whose transcode permanently failed still publishes
 	// from its (playable) original rather than staying hidden forever (0098).

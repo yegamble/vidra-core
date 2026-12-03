@@ -910,3 +910,217 @@ func TestPurgeJobOutcomeIsAudited(t *testing.T) {
 		}
 	})
 }
+
+// derivedFacts is a DerivedFacts whose download facts change between the two
+// halves of a bracket, the way a transcode's writes change the rows. A nil
+// entry in facts is a read that fails.
+type derivedFacts struct {
+	video sqlcgen.GetVideoByIDRow
+	err   error
+	facts []*sqlcgen.ListVideoDownloadFactsRow
+}
+
+func (d *derivedFacts) GetVideoByID(context.Context, uuid.UUID) (sqlcgen.GetVideoByIDRow, error) {
+	return d.video, d.err
+}
+
+func (d *derivedFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
+	f := d.facts[0]
+	if len(d.facts) > 1 {
+		d.facts = d.facts[1:]
+	}
+	if f == nil {
+		return sqlcgen.ListVideoDownloadFactsRow{}, errors.New("connection reset")
+	}
+	return *f, nil
+}
+
+// queuedDerived runs one bracket and returns the single job it queued, or nil.
+func queuedDerived(t *testing.T, q *derivedFacts, id uuid.UUID) *jobRow {
+	t.Helper()
+	clock := time.Now()
+	repo := newFakeRepo(func() time.Time { return clock })
+	svc := NewService(repo, func(context.Context, string) error {
+		t.Error("the edge was called inline; a derived change must be queued")
+		return nil
+	})
+	svc.DerivedChange(context.Background(), q, id)(context.Background())
+	if len(repo.order) > 1 {
+		t.Fatalf("queued %d jobs, want at most one", len(repo.order))
+	}
+	if len(repo.order) == 0 {
+		return nil
+	}
+	return repo.rows[repo.order[0]]
+}
+
+// TestDerivedPathsNameTheUnionAcrossAChange: a re-encode that drops a rung and
+// the WebM must still name them — their rows are gone, the edge's copies are
+// not — and must never name the original, which a transcode does not touch.
+func TestDerivedPathsNameTheUnionAcrossAChange(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000de")
+	base := "/api/v1/videos/" + id.String()
+	before := sqlcgen.ListVideoDownloadFactsRow{HasOriginal: true, HasWebm: true, HasPlaylist: true, RenditionHeights: []int32{240, 480}}
+	after := sqlcgen.ListVideoDownloadFactsRow{HasOriginal: true, HasPlaylist: true, RenditionHeights: []int32{480}}
+	want := []string{
+		base + "/webm", base + "/download/webm", base + "/download/audio",
+		base + "/download/hls/240", base + "/download/hls/240?audio=false",
+		base + "/download/hls/480", base + "/download/hls/480?audio=false",
+	}
+	if got := DerivedPaths(id, before, after); !slices.Equal(got, want) {
+		t.Fatalf("DerivedPaths =\n %v\nwant\n %v", got, want)
+	}
+	// An invalidated ladder: nothing after, everything before.
+	if got := DerivedPaths(id, before, sqlcgen.ListVideoDownloadFactsRow{HasOriginal: true}); !slices.Equal(got, want) {
+		t.Fatalf("DerivedPaths across an invalidation =\n %v\nwant\n %v", got, want)
+	}
+}
+
+// TestDerivedChangeIsFencedOnTheRowAfterTheWrite: the fence is read in the
+// after-half, so a video that is not public and published THEN is left alone,
+// and one whose row cannot be read is purged rather than skipped. The purge is
+// QUEUED, due at once: the caller is a transcode worker that may be shutting
+// down, and a goroutine it starts is not a promise.
+func TestDerivedChangeIsFencedOnTheRowAfterTheWrite(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000df")
+	ladder := &sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true, RenditionHeights: []int32{240}}
+	for _, tc := range []struct {
+		name  string
+		video sqlcgen.GetVideoByIDRow
+		err   error
+		want  int
+	}{
+		{"public and published", sqlcgen.GetVideoByIDRow{Privacy: "public", State: "published"}, nil, 3},
+		{"private", sqlcgen.GetVideoByIDRow{Privacy: "private", State: "published"}, nil, 0},
+		{"unlisted", sqlcgen.GetVideoByIDRow{Privacy: "unlisted", State: "published"}, nil, 0},
+		{"held for its transcode", sqlcgen.GetVideoByIDRow{Privacy: "public", State: "transcoding"}, nil, 0},
+		{"scheduled", sqlcgen.GetVideoByIDRow{Privacy: "public", State: "scheduled"}, nil, 0},
+		{"processing", sqlcgen.GetVideoByIDRow{Privacy: "public", State: "processing"}, nil, 0},
+		{"deleted meanwhile", sqlcgen.GetVideoByIDRow{}, pgx.ErrNoRows, 0},
+		{"row unreadable", sqlcgen.GetVideoByIDRow{}, errors.New("connection reset"), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := queuedDerived(t, &derivedFacts{video: tc.video, err: tc.err, facts: []*sqlcgen.ListVideoDownloadFactsRow{ladder}}, id)
+			if tc.want == 0 {
+				if job != nil {
+					t.Fatalf("queued %v, want nothing", job.urls)
+				}
+				return
+			}
+			if job == nil || len(job.urls) != tc.want || !job.urlSetComplete || job.attempts != 0 || job.nextAttemptAt.After(time.Now()) {
+				t.Fatalf("queued %+v, want %d URLs, complete, due now", job, tc.want)
+			}
+		})
+	}
+	// No CDN: no service, and not a single read.
+	var none *Service
+	none.DerivedChange(context.Background(), nil, id)(context.Background())
+}
+
+// TestDerivedChangeThatCannotReadTheFactsPurgesTheWorstCase: a failed read must
+// not become a silent no-op. What cannot be enumerated is replaced by the
+// routes every video could have had, and the job says its set is incomplete.
+func TestDerivedChangeThatCannotReadTheFactsPurgesTheWorstCase(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000e0")
+	base := "/api/v1/videos/" + id.String()
+	public := sqlcgen.GetVideoByIDRow{Privacy: "public", State: "published"}
+	ladder := &sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true, RenditionHeights: []int32{240}}
+	worst := []string{base + "/webm", base + "/download/webm", base + "/download/audio"}
+	rung := []string{base + "/download/hls/240", base + "/download/hls/240?audio=false"}
+	for _, tc := range []struct {
+		name  string
+		facts []*sqlcgen.ListVideoDownloadFactsRow
+		want  []string
+	}{
+		{"both reads fail", []*sqlcgen.ListVideoDownloadFactsRow{nil, nil}, worst},
+		{"the after read fails", []*sqlcgen.ListVideoDownloadFactsRow{ladder, nil}, append(slices.Clone(worst), rung...)},
+		{"the before read fails", []*sqlcgen.ListVideoDownloadFactsRow{nil, ladder}, append([]string{base + "/download/audio"}, rung...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			defer slog.SetDefault(prev)
+			job := queuedDerived(t, &derivedFacts{video: public, facts: tc.facts}, id)
+			if job == nil {
+				t.Fatal("queued nothing: a failed read silently skipped the purge")
+			}
+			got, want := slices.Sorted(slices.Values(job.urls)), slices.Sorted(slices.Values(tc.want))
+			if !slices.Equal(got, want) || job.urlSetComplete {
+				t.Fatalf("queued %v (complete=%v)\nwant   %v (complete=false)", got, job.urlSetComplete, want)
+			}
+			if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), id.String()) {
+				t.Fatalf("no warning naming the video for a failed read; log:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// TestDerivedChangeWithoutAnInvalidationPathQueuesNothing: a CDN base URL with
+// no purge endpoint is a supported install. A row queued there can only climb
+// the retry ladder and end as an ERROR line and a failure in the audit trail,
+// once per transcode, for a purge nobody could ever have made.
+func TestDerivedChangeWithoutAnInvalidationPathQueuesNothing(t *testing.T) {
+	clock := time.Now()
+	repo := newFakeRepo(func() time.Time { return clock })
+	svc := newTestService(t, repo, &recordingEdge{}, func() time.Time { return clock }, WithEdgeAvailable(func() bool { return false }))
+	// The gate comes before any read: this reader has no facts to give and
+	// would panic if it were asked.
+	svc.DerivedChange(context.Background(), &derivedFacts{}, uuid.New())(context.Background())
+	if len(repo.order) != 0 {
+		t.Fatalf("queued %d jobs with no way to invalidate, want none", len(repo.order))
+	}
+}
+
+// TestDerivedChangeJobsAreAuditedOnlyWhenTheyAreNews: a derived-change job is
+// the FIRST pass of its purge, merely made by the queue instead of a request,
+// and a first pass that succeeds is not an audit event — every transcode on the
+// instance would otherwise write one. It is labelled as what it is, and it is
+// still audited the moment it stops being routine: a success that needed a
+// retry, and a dead letter.
+func TestDerivedChangeJobsAreAuditedOnlyWhenTheyAreNews(t *testing.T) {
+	clock := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000e1")
+	facts := func() *derivedFacts {
+		return &derivedFacts{video: sqlcgen.GetVideoByIDRow{Privacy: "public", State: "published"},
+			facts: []*sqlcgen.ListVideoDownloadFactsRow{{HasPlaylist: true, RenditionHeights: []int32{240}}}}
+	}
+	const audio = "/api/v1/videos/00000000-0000-0000-0000-0000000000e1/download/audio"
+
+	t.Run("a first-pass success is silent", func(t *testing.T) {
+		repo, trail := newFakeRepo(now), &fakeAuditRepo{}
+		svc := newTestService(t, repo, &recordingEdge{}, now, WithAuditor(audit.NewService(trail)))
+		svc.DerivedChange(context.Background(), facts(), id)(context.Background())
+		if got := repo.rows[repo.order[0]].reason; got != "derived_change" {
+			t.Fatalf("job reason = %q, want derived_change", got)
+		}
+		if n, err := svc.DrainOnce(context.Background(), 10); n != 1 || err != nil {
+			t.Fatalf("DrainOnce = (%d, %v), want (1, nil)", n, err)
+		}
+		if len(trail.rows) != 0 {
+			t.Fatalf("audit rows = %d for a routine first pass, want 0", len(trail.rows))
+		}
+	})
+
+	t.Run("a success that needed a retry is recorded", func(t *testing.T) {
+		repo, trail := newFakeRepo(now), &fakeAuditRepo{}
+		edge := &recordingEdge{reject: map[string]bool{audio: true}}
+		svc := newTestService(t, repo, edge, now, WithAuditor(audit.NewService(trail)))
+		svc.DerivedChange(context.Background(), facts(), id)(context.Background())
+		if _, err := svc.DrainOnce(context.Background(), 10); err != nil {
+			t.Fatalf("DrainOnce: %v", err)
+		}
+		edge.reject = nil
+		clock = clock.Add(24 * time.Hour)
+		if n, err := svc.DrainOnce(context.Background(), 10); n != 1 || err != nil {
+			t.Fatalf("second DrainOnce = (%d, %v), want (1, nil)", n, err)
+		}
+		if len(trail.rows) != 1 {
+			t.Fatalf("audit rows = %d, want the one success that took a retry", len(trail.rows))
+		}
+		if got := trail.metadata(t, 0)["reason_code"]; got != "derived_change" {
+			t.Fatalf("audit reason_code = %q, want derived_change", got)
+		}
+	})
+}

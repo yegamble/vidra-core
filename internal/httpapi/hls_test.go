@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,10 @@ type transcodeFakeRepo struct {
 	playlists   map[uuid.UUID]sqlcgen.StreamingPlaylist
 	renditions  map[uuid.UUID][]sqlcgen.VideoRendition
 	generations map[uuid.UUID]int32
+	// files is video_files as the transcode service writes it (the WebM
+	// alternate and the web-video renditions), so a test can ask what a run
+	// left behind.
+	files map[uuid.UUID][]sqlcgen.VideoFile
 }
 
 func newTranscodeFakeRepo() *transcodeFakeRepo {
@@ -36,6 +41,7 @@ func newTranscodeFakeRepo() *transcodeFakeRepo {
 		playlists:   map[uuid.UUID]sqlcgen.StreamingPlaylist{},
 		renditions:  map[uuid.UUID][]sqlcgen.VideoRendition{},
 		generations: map[uuid.UUID]int32{},
+		files:       map[uuid.UUID][]sqlcgen.VideoFile{},
 	}
 }
 
@@ -191,14 +197,17 @@ func (f *transcodeFakeRepo) ListVideoRenditions(_ context.Context, videoID uuid.
 }
 
 func (f *transcodeFakeRepo) CreateVideoFile(_ context.Context, a sqlcgen.CreateVideoFileParams) (sqlcgen.VideoFile, error) {
-	return sqlcgen.VideoFile{
+	vf := sqlcgen.VideoFile{
 		ID: uuid.New(), VideoID: a.VideoID, Kind: a.Kind, StorageKey: a.StorageKey,
 		ContentType: a.ContentType, OriginalName: a.OriginalName, SizeBytes: a.SizeBytes,
 		Sha256: a.Sha256,
-	}, nil
+	}
+	f.files[a.VideoID] = append(f.files[a.VideoID], vf)
+	return vf, nil
 }
 
-func (f *transcodeFakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, _ sqlcgen.DeleteVideoFilesByVideoAndKindParams) error {
+func (f *transcodeFakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlcgen.DeleteVideoFilesByVideoAndKindParams) error {
+	f.files[a.VideoID] = slices.DeleteFunc(f.files[a.VideoID], func(vf sqlcgen.VideoFile) bool { return vf.Kind == a.Kind })
 	return nil
 }
 
