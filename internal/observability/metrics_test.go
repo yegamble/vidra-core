@@ -162,3 +162,19 @@ func TestInboundActorFetchRefusedCounter(t *testing.T) {
 		t.Errorf("expected the refusal counter = 2\n%s", out)
 	}
 }
+
+func TestImageNormalizeRefusedCounter(t *testing.T) {
+	m := NewMetrics()
+	m.IncImageNormalizeRefused("busy")
+	m.IncImageNormalizeRefused("busy")
+	m.IncImageNormalizeRefused("too_large")
+	out := scrape(t, m)
+	for _, want := range []string{
+		`vidra_image_normalize_refused_total{reason="busy"} 2`,
+		`vidra_image_normalize_refused_total{reason="too_large"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}

@@ -36,9 +36,9 @@ func newProfileImageView(img profileimage.Image) profileImageView {
 }
 
 // handleSetMyImage stores the caller's own avatar/banner (multipart form field
-// "file", JPEG/PNG/WebP by extension → otherwise 415), replacing any previous
-// one. Behind requireAuth. The global HTTP body limit bounds the upload (same
-// cap as the custom video thumbnail).
+// "file"; a JPEG, PNG or still WebP by content → otherwise 415), re-encoded
+// before it is stored and replacing any previous one. Behind requireAuth and
+// identityImageBodyLimit.
 func (s *Server) handleSetMyImage(kind string) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		userID, _, err := mustPrincipal(c)
@@ -232,16 +232,26 @@ func (s *Server) ownedChannel(c *echo.Context) (sqlcgen.Channel, error) {
 	return ch, nil
 }
 
-// imageUploadInput reads the multipart "file" part into an UploadInput, SCANNED.
-// The returned cleanup is a no-op kept for call-site symmetry.
+// imageUploadInput reads the multipart "file" part into an UploadInput, SCANNED
+// and then RE-ENCODED (identity_image_normalize.go). The returned cleanup is a
+// no-op kept for call-site symmetry.
 //
 // The part is read fully into memory and scanned before it becomes a reader: an
-// identity image is bounded by the global body limit, it is small, and — unlike
-// the video path, which stores first and deletes a rejected original afterwards
-// — there is no reason to let a refused avatar touch the object store at all.
-// A28 found every one of these routes storing unscanned.
+// identity image is small, and — unlike the video path, which stores first and
+// deletes a rejected original afterwards — there is no reason to let a refused
+// avatar touch the object store at all. A28 found every one of these routes
+// storing unscanned. The scan sees the bytes as uploaded; only the re-encoded
+// image is stored, and its filename (hence object key and content type) comes
+// from the encoder, not from the upload.
 func (s *Server) imageUploadInput(c *echo.Context, kind string) (profileimage.UploadInput, func(), error) {
+	account, _, err := mustPrincipal(c)
+	if err != nil {
+		return profileimage.UploadInput{}, nil, err
+	}
 	fh, err := c.FormFile("file")
+	if errors.Is(err, echo.ErrStatusRequestEntityTooLarge) {
+		return profileimage.UploadInput{}, nil, echo.ErrStatusRequestEntityTooLarge // identityImageBodyLimit, mid-read
+	}
 	if err != nil {
 		return profileimage.UploadInput{}, nil, echo.NewHTTPError(http.StatusBadRequest, `multipart form field "file" is required`)
 	}
@@ -257,13 +267,17 @@ func (s *Server) imageUploadInput(c *echo.Context, kind string) (profileimage.Up
 	if err := s.scanBeforeStore(c.Request().Context(), kind, data); err != nil {
 		return profileimage.UploadInput{}, nil, err
 	}
-	return profileimage.UploadInput{Filename: fh.Filename, Reader: bytes.NewReader(data)}, func() {}, nil
+	name, out, err := s.normalizeIdentityImage(c, account, kind, data)
+	if err != nil {
+		return profileimage.UploadInput{}, nil, err
+	}
+	return profileimage.UploadInput{Filename: name, Reader: bytes.NewReader(out)}, func() {}, nil
 }
 
-// maxIdentityImageBytes bounds an avatar/banner/logo part read into memory for
-// scanning. The global body limit is the real gate; this is the belt that keeps
-// a hostile multipart from being buffered whole regardless of what that limit
-// is set to.
+// maxIdentityImageBytes bounds an avatar/banner/logo upload, for every slot.
+// identityImageBodyLimit applies it (plus multipart framing) to the request
+// body before the form is parsed; the per-part check in imageUploadInput is the
+// exact figure.
 const maxIdentityImageBytes = 8 << 20 // 8 MiB
 
 // profileImageError maps profile-image service sentinels to HTTP error

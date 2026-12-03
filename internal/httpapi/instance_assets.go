@@ -28,8 +28,8 @@ func instanceLogoKind(c *echo.Context) (string, error) {
 }
 
 // handleSetInstanceImage stores an instance avatar/banner (multipart form
-// field "file", JPEG/PNG/WebP by extension → otherwise 415 — the same gate as
-// user/channel avatars), replacing any previous one. Behind
+// field "file"; decoded and re-encoded exactly as user/channel avatars are, so
+// anything that is not a JPEG, PNG or still WebP is 415), replacing any previous one. Behind
 // requireRole(admin); audited with the asset kind.
 func (s *Server) handleSetInstanceImage(kind string) echo.HandlerFunc {
 	return func(c *echo.Context) error {

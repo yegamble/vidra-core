@@ -1857,7 +1857,15 @@ All opt-in and zero-cost when disabled.
   because the verifier reports every signature it could not verify as one
   refusal. A steady `host_budget` or
   `global_cap` rate is expected under abuse. A rise while a peer you follow
-  reports delivery failures is worth a look. The endpoint is
+  reports delivery failures is worth a look.
+  `vidra_image_normalize_refused_total{reason}` counts avatar, banner and logo
+  uploads that were refused instead of being re-encoded for storage: `too_large`
+  (pixel dimensions, 413), `unsupported` (not a JPEG, PNG or still WebP, or
+  undecodable, 415), `busy` (the shared decode-memory budget stayed full for the
+  3 s wait, 503 with `Retry-After`), `account_in_flight` (a second upload while
+  the same account's first was still being processed, 429 with `Retry-After`)
+  or `error`. A sustained `busy` rate means image decoding is the bottleneck on
+  this host. The in-flight limit is per API process, not per deployment. The endpoint is
   unauthenticated and lives at the root like the health probes — **network-scope
   it** (internal Prometheus scrape only), do not expose it publicly. It is
   intentionally omitted from the public OpenAPI contract (an ops surface).
