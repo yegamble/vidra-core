@@ -2,6 +2,9 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,7 +34,7 @@ func (l *Local) ListObjects(ctx context.Context, prefix string) ([]ObjectInfo, e
 			}
 			return werr
 		}
-		if d.IsDir() {
+		if d.IsDir() || isPutTemp(d.Name()) {
 			return nil
 		}
 		info, err := d.Info()
@@ -98,28 +101,115 @@ func (l *Local) Path(key string) (string, error) {
 // an S3 credential that can read but not write — and a full disk is ENOSPC. Both
 // used to arrive at the uploader as a bare 500 with the cause in the server log
 // only.
-func (l *Local) Put(_ context.Context, key string, r io.Reader) (int64, error) {
+func (l *Local) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+	// A caller that has already given up (request gone, job cancelled) gets
+	// nothing written, and an object already at key is left alone.
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("storage: put: %w", err)
+	}
 	full, err := l.resolve(key)
 	if err != nil {
 		return 0, err
 	}
-	if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+	dir := filepath.Dir(full)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return 0, classifyLocal("put", err)
 	}
-	f, err := os.OpenFile(full, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o640)
+	// Write beside the destination and rename over it. WHY: stable keys
+	// (avatars, captions, playlist covers) are REPLACED while a database row
+	// still points at the old object; truncating the final path first meant a
+	// cancelled or failed copy destroyed it. Same directory, so the rename
+	// stays on one filesystem and is atomic: readers see the old object or the
+	// new one, never a partial one.
+	f, tmp, err := createPutTemp(dir)
 	if err != nil {
 		return 0, classifyLocal("put", err)
 	}
-	n, copyErr := io.Copy(f, r)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmp) // only the temp; an existing object is never touched
+		}
+	}()
+	// WHY the conditional wrapper: a per-chunk ctx check hides *os.File from
+	// io.Copy, which loses the kernel file-to-file copy path that file-backed
+	// callers (the HLS packager) rely on. A file source is a bounded local read
+	// that finishes on its own, so it is covered by the checks before and after
+	// the copy; any other reader (a request body, a network stream) can block or
+	// run long, so it is wrapped to stop at the next chunk.
+	src := r
+	if _, isFile := r.(*os.File); !isFile {
+		src = ctxReader{ctx: ctx, r: r}
+	}
+	n, copyErr := io.Copy(f, src)
 	closeErr := f.Close()
 	if copyErr != nil {
-		_ = os.Remove(full) // don't leave a partial object
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(copyErr, ctxErr) {
+			return 0, fmt.Errorf("storage: put: %w", ctxErr) // the caller's doing, not a storage fault
+		}
 		return 0, classifyLocal("put", copyErr)
 	}
 	if closeErr != nil {
 		return 0, classifyLocal("put", closeErr)
 	}
+	// Last chance to honour a cancellation before the old object is replaced.
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("storage: put: %w", err)
+	}
+	if err := os.Rename(tmp, full); err != nil {
+		return 0, classifyLocal("put", err)
+	}
+	committed = true
 	return n, nil
+}
+
+// An in-flight Put's temp file is named putTempPrefix + random + putTempSuffix
+// in the destination's directory. Every enumeration of the root skips such
+// names (isPutTemp): otherwise the GC sweep would count a live write as an
+// orphan and a migration would copy it as an object.
+//
+// A process killed mid-Put leaves its temp file behind: nothing sweeps them,
+// and the GC cannot see them because the listings skip them. They are safe to
+// delete by hand once no write is in flight (docs/operations.md).
+const (
+	putTempPrefix = ".vidra-put-"
+	putTempSuffix = ".tmp"
+)
+
+// createPutTemp opens a fresh exclusive temp file in dir with the mode objects
+// have always had (0640, subject to umask — os.CreateTemp would force 0600).
+func createPutTemp(dir string) (*os.File, string, error) {
+	for range 10 {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return nil, "", err
+		}
+		name := filepath.Join(dir, putTempPrefix+hex.EncodeToString(b[:])+putTempSuffix)
+		f, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return f, name, err
+	}
+	return nil, "", fmt.Errorf("storage: could not create a unique temp file in %s", dir)
+}
+
+func isPutTemp(name string) bool {
+	return strings.HasPrefix(name, putTempPrefix) && strings.HasSuffix(name, putTempSuffix)
+}
+
+// ctxReader fails the next Read once ctx is done, so a long copy stops at the
+// next chunk boundary instead of running to the end of its source.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // Open returns a reader for the object at key, or ErrNotFound.
@@ -179,7 +269,7 @@ func (l *Local) ListKeys(_ context.Context, prefix string) ([]string, error) {
 			}
 			return werr
 		}
-		if d.IsDir() {
+		if d.IsDir() || isPutTemp(d.Name()) {
 			return nil
 		}
 		rel, rerr := filepath.Rel(l.root, p)

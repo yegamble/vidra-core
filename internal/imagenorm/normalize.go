@@ -27,8 +27,13 @@
 //   - Decode is uninterruptible. Call from a worker, or with a bounded wait, and
 //     map ErrBusy to a retryable response.
 //   - Run it exactly once per stored image and record that you did.
-//   - Federation fetches must reach this seam asynchronously (a worker), never
-//     inline in inbox handling.
+//   - Federation fetches are NOT moved to a worker today: the remote-poster
+//     cache normalises inline on the delivery's goroutine. That is bounded
+//     instead, via BestEffortWith: a small dedicated Gate (non-blocking; a full
+//     gate stores the original) and a short wait for the shared budget, so
+//     remote deliveries cannot occupy the budget interactive uploads share.
+//     Importers use BestEffort (long wait, their own worker limit). Any new
+//     inline caller driven by remote input must do the same, or use a worker.
 //   - Wait for a slot with a bounded wait and map the timeout to 503 with
 //     Retry-After. Put a separate one-slot gate in front of the shared budget
 //     for WebPs that carry the group term, so they queue among themselves and do

@@ -3820,7 +3820,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -3987,7 +3990,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -4108,7 +4114,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -4216,7 +4225,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -18084,7 +18096,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -18202,7 +18217,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -18336,7 +18354,10 @@ paths:
         "429":
           description: >-
             Another image upload for the same account is still being processed
-            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+            (code `image_upload_in_flight`), or the account has used its
+            per-user image-upload allowance for the current minute (code
+            `rate_limited`, which also carries X-RateLimit-* headers). Retry
+            after the Retry-After interval.
           headers:
             Retry-After:
               schema:
@@ -26977,6 +26998,9 @@ components:
         channel_images_skipped:
           type: integer
           description: "Avatars/banners the export names but that were refused (not a usable files/ image entry, wrong or mismatched type, over 8 MiB, out-of-bounds dimensions, scan policy, no storage)."
+        channel_images_not_normalized:
+          type: integer
+          description: "Applied avatars/banners (already counted in channel_images_set) stored exactly as the export had them because re-encoding them was not possible."
         settings_applied: {type: integer}
         skipped_sections:
           type: object

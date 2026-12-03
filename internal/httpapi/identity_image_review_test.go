@@ -72,6 +72,7 @@ func TestIdentityImageSlotHeldUntilStored(t *testing.T) {
 // the account locked out.
 func TestIdentityImageSlotReleasedOnEveryRefusal(t *testing.T) {
 	srv := profileImageServer(t)
+	srv.identityImageLimit = nil // a dozen uploads; the per-user budget is not under test here
 	tok, _ := registerUser(t, srv, `{"username":"ada","email":"ada@example.test","password":"supersecret"}`)
 	for _, e := range []error{imagenorm.ErrBusy, imagenorm.ErrTooLarge, imagenorm.ErrUnsupported, io.ErrUnexpectedEOF} {
 		srv.imageNorm.normalize = func(context.Context, imagenorm.Class, []byte) (imagenorm.Result, error) {

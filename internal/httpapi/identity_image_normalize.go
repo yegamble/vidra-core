@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,28 +47,40 @@ type identityImageNorm struct {
 	// decoder's verdicts.
 	normalize func(ctx context.Context, class imagenorm.Class, src []byte) (imagenorm.Result, error)
 	wait      time.Duration
-	// busy holds the accounts with a decode in flight (one each); mu guards it.
-	// Per process: with several API replicas an account can hold one per replica.
+	// busy holds the accounts with a decode in flight (one each), mapped to the
+	// holder's token; mu guards it. Per process: with several API replicas an
+	// account can hold one per replica.
 	mu   sync.Mutex
-	busy map[uuid.UUID]struct{}
+	busy map[uuid.UUID]*slotHolder
 }
+
+// slotHolder identifies one admission, so a release frees only its own slot.
+type slotHolder struct{ once sync.Once }
 
 func newIdentityImageNorm() *identityImageNorm {
-	return &identityImageNorm{normalize: imagenorm.Normalize, wait: identityImageWait, busy: map[uuid.UUID]struct{}{}}
+	return &identityImageNorm{normalize: imagenorm.Normalize, wait: identityImageWait, busy: map[uuid.UUID]*slotHolder{}}
 }
 
-// admit takes the account's single slot; the returned func releases it.
+// admit takes the account's single slot; the returned func releases it. The
+// release is idempotent and frees only the slot it was issued for: calling it
+// again, even after the account has been admitted anew, is a no-op rather than
+// an over-free that would let a second upload run beside the current one.
 func (n *identityImageNorm) admit(account uuid.UUID) (release func(), ok bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, held := n.busy[account]; held {
 		return nil, false
 	}
-	n.busy[account] = struct{}{}
+	h := &slotHolder{}
+	n.busy[account] = h
 	return func() {
-		n.mu.Lock()
-		delete(n.busy, account)
-		n.mu.Unlock()
+		h.once.Do(func() {
+			n.mu.Lock()
+			if n.busy[account] == h {
+				delete(n.busy, account)
+			}
+			n.mu.Unlock()
+		})
 	}, true
 }
 
@@ -128,8 +142,21 @@ func (s *Server) normalizeUploadedImage(c *echo.Context, account uuid.UUID, clas
 		// too_many_active_uploads; 503 is kept for the server being full.
 		return "", nil, nil, s.refuseIdentityImage(c, "account_in_flight", &ImageUploadInFlightError{})
 	}
-	// Every refusal below releases here, so none can lock the account out.
+	// Every refusal below releases here, so none can lock the account out. A
+	// panic before the slot is handed back to the caller (imagenorm recovers its
+	// own decoder panics; this is defence in depth for anything outside that
+	// recover) also releases it and becomes the generic could-not-process
+	// answer. Because it is recovered here, Echo's Recover middleware never sees
+	// it, so it is logged once at ERROR with the panic value's TYPE and a stack,
+	// and counted under its own reason. The value is never logged or returned:
+	// it can quote the upload's bytes.
 	defer func() {
+		if r := recover(); r != nil {
+			name, out, release = "", nil, nil
+			s.logger.ErrorContext(c.Request().Context(), "image normalise panicked",
+				"panic_type", fmt.Sprintf("%T", r), "stack", string(debug.Stack()))
+			err = s.refuseIdentityImage(c, "panic", errIdentityImageFailed)
+		}
 		if err != nil {
 			held()
 		}

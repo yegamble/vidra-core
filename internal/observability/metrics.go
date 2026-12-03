@@ -49,7 +49,7 @@ type Metrics struct {
 	// seven-member reason; no host or actor ever becomes a label.
 	inboundActorFetchRefused *prometheus.CounterVec
 	// imageNormalizeRefused counts uploaded images refused instead of being
-	// re-encoded. The label is a fixed five-member reason; nothing about the
+	// re-encoded. The label is a fixed six-member reason; nothing about the
 	// upload or the uploader ever becomes a label.
 	imageNormalizeRefused *prometheus.CounterVec
 }
@@ -467,7 +467,7 @@ func (m *Metrics) IncInboundActorFetchRefused(reason string) {
 
 // IncImageNormalizeRefused counts one uploaded image refused instead of being
 // re-encoded, by reason (too_large | unsupported | busy | account_in_flight |
-// error — a fixed set). A sustained "busy" means the decode budget is the
+// error | panic — a fixed set). A sustained "busy" means the decode budget is the
 // bottleneck; "account_in_flight" is one account uploading in parallel.
 func (m *Metrics) IncImageNormalizeRefused(reason string) {
 	m.imageNormalizeRefused.WithLabelValues(reason).Inc()

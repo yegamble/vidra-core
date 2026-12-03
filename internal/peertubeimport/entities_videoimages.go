@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -496,6 +497,18 @@ func (im *Importer) importOneThumbnail(ctx context.Context, fetcher *lazyStaticF
 	// The key is always .jpg even for a PNG or WebP poster: that is Vidra's own
 	// convention (media.VideoThumbnailKey), and the real format travels on
 	// content_type exactly as it does for an uploaded poster.
+	//
+	// Re-encode the poster to the Poster class bound (imagenorm). This is the
+	// importer's own normalise: uploaded video posters are not normalised by
+	// this change and are handled separately. If it cannot be re-encoded the
+	// original is stored, as before; the size and hash recorded below are those
+	// of whatever was stored, so the fingerprint stays true to the slot.
+	var normalized bool
+	body, ext, normalized = normalizeImported(ctx, imagenorm.Poster, body, ext)
+	if !normalized {
+		im.logger.WarnContext(ctx, "peertube import: poster stored as the source had it (could not be re-encoded)",
+			"source_id", t.sourceID)
+	}
 	key := media.VideoThumbnailKey(t.videoID)
 	size, sum, err := storage.PutSizedHashed(ctx, im.destMedia, key, bytes.NewReader(body), int64(len(body)))
 	if err != nil {
