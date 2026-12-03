@@ -44,3 +44,32 @@ func TestNormalizeImagesFlagValidation(t *testing.T) {
 		t.Fatalf("bad flags exit %d", code)
 	}
 }
+
+// The IPFS mirror is not told about rewritten images (Service.Reconcile only
+// re-arms FAILED pins), so --apply must refuse while it is on, unless the
+// operator says they accept that.
+func TestNormalizeImagesRefusesApplyWhileTheIPFSMirrorIsOn(t *testing.T) {
+	ack, _ := parseNormalizeImagesFlags([]string{"--apply", "--ipfs-mirror-acknowledged"}, io.Discard)
+	plain, _ := parseNormalizeImagesFlags([]string{"--apply"}, io.Discard)
+	dry, _ := parseNormalizeImagesFlags(nil, io.Discard)
+	for name, tc := range map[string]struct {
+		o       normalizeImagesOptions
+		public  bool
+		private bool
+		refuse  bool
+	}{
+		"apply, mirror off":     {plain, false, false, false},
+		"apply, public mirror":  {plain, true, false, true},
+		"apply, private mirror": {plain, false, true, true},
+		"apply, acknowledged":   {ack, true, true, false},
+		"dry run, mirror on":    {dry, true, true, false},
+	} {
+		err := checkIPFSMirror(tc.o, tc.public, tc.private)
+		if (err != nil) != tc.refuse {
+			t.Errorf("%s: err=%v, want refuse=%v", name, err, tc.refuse)
+		}
+		if err != nil && !strings.Contains(err.Error(), "--ipfs-mirror-acknowledged") {
+			t.Errorf("%s: message does not name the flag: %v", name, err)
+		}
+	}
+}

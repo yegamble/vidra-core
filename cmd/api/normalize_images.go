@@ -33,7 +33,7 @@ import (
 //	0  the run finished (skipped images are reported, not failures)
 //	1  an operational failure: bad flags/config, database or store unreachable,
 //	   a write failed, or the run was interrupted
-const normalizeImagesUsage = "normalize-images [--apply] [--limit N] [--class avatar,banner,logo,poster,cover] [--concurrency 1-4] [--timeout <duration>]"
+const normalizeImagesUsage = "normalize-images [--apply] [--limit N] [--class avatar,banner,logo,poster,cover] [--concurrency 1-4] [--timeout <duration>] [--ipfs-mirror-acknowledged]"
 
 type normalizeImagesOptions struct {
 	apply       bool
@@ -41,6 +41,7 @@ type normalizeImagesOptions struct {
 	concurrency int
 	timeout     time.Duration
 	classes     map[imagenorm.Class]bool
+	ipfsAck     bool
 }
 
 func parseNormalizeImagesFlags(args []string, stderr io.Writer) (normalizeImagesOptions, error) {
@@ -56,6 +57,7 @@ func parseNormalizeImagesFlags(args []string, stderr io.Writer) (normalizeImages
 		limit       = fs.Int("limit", 0, "examine at most this many images (0 = all)")
 		class       = fs.String("class", "", "only these classes, comma-separated: avatar, banner, logo, poster, cover")
 		concurrency = fs.Int("concurrency", 1, fmt.Sprintf("images processed at once (1-%d); every decode shares one memory budget", imagebackfill.MaxConcurrency))
+		ipfsAck     = fs.Bool("ipfs-mirror-acknowledged", false, "allow --apply while the IPFS mirror is enabled: the mirror is NOT told about rewritten images and keeps pinning the old bytes")
 		timeout     = fs.Duration("timeout", 6*time.Hour, "abandon the run after this long")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -73,7 +75,7 @@ func parseNormalizeImagesFlags(args []string, stderr io.Writer) (normalizeImages
 	case *timeout <= 0:
 		return normalizeImagesOptions{}, errors.New("--timeout must be positive")
 	}
-	o := normalizeImagesOptions{apply: *apply, limit: *limit, concurrency: *concurrency, timeout: *timeout}
+	o := normalizeImagesOptions{apply: *apply, limit: *limit, concurrency: *concurrency, timeout: *timeout, ipfsAck: *ipfsAck}
 	if strings.TrimSpace(*class) != "" {
 		o.classes = map[imagenorm.Class]bool{}
 		for _, name := range strings.Split(*class, ",") {
@@ -85,6 +87,20 @@ func parseNormalizeImagesFlags(args []string, stderr io.Writer) (normalizeImages
 		}
 	}
 	return o, nil
+}
+
+// checkIPFSMirror refuses --apply while the IPFS mirror is on. The upload path
+// tells the mirror about a replaced image (ipfsmirror's replaced-image hooks);
+// this command cannot without the whole server, and Service.Reconcile only
+// re-arms FAILED pins, so a rewritten image would stay pinned under its old
+// bytes and CID. Silent divergence is worse than a refusal, so the operator
+// must say they accept it.
+func checkIPFSMirror(o normalizeImagesOptions, ipfsEnabled, ipfsPrivate bool) error {
+	if !o.apply || o.ipfsAck || (!ipfsEnabled && !ipfsPrivate) {
+		return nil
+	}
+	return errors.New("the IPFS mirror is enabled and this command does not tell it about rewritten images " +
+		"(it would keep pinning the old bytes); re-run with --ipfs-mirror-acknowledged to accept that, or disable the mirror for the run")
 }
 
 // runNormalizeImages executes the subcommand and returns the process exit code.
@@ -110,6 +126,10 @@ func runNormalizeImages(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "normalize-images: configuration is not usable: %v\n", err)
 		return 1
 	}
+	if err := checkIPFSMirror(o, cfg.IPFSEnabled, cfg.IPFSMirrorPrivate); err != nil {
+		fmt.Fprintf(stderr, "normalize-images: %v\n", err)
+		return 1
+	}
 	db, err := store.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		fmt.Fprintf(stderr, "normalize-images: the database is unreachable: %v\n", err)
@@ -126,6 +146,7 @@ func runNormalizeImages(args []string, stdout, stderr io.Writer) int {
 
 	rep, err := imagebackfill.Run(ctx, imagebackfill.Config{
 		Apply: o.apply, Concurrency: o.concurrency, Limit: o.limit, Classes: o.classes,
+		OpTimeout: 2 * time.Minute,
 	}, imagebackfill.Deps{
 		Blobs:   blobs,
 		Sources: imagebackfill.Sources(db.Queries(), settingsversion.BumpFunc(db.Queries())),
