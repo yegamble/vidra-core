@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -98,7 +99,13 @@ func (l *Local) Path(key string) (string, error) {
 // an S3 credential that can read but not write — and a full disk is ENOSPC. Both
 // used to arrive at the uploader as a bare 500 with the cause in the server log
 // only.
-func (l *Local) Put(_ context.Context, key string, r io.Reader) (int64, error) {
+func (l *Local) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+	// A caller that has already given up (request gone, job cancelled) gets
+	// nothing written; during the copy the context is checked between chunks,
+	// and a cancelled copy is cleaned up like any other failed one.
+	if err := ctx.Err(); err != nil {
+		return 0, fmt.Errorf("storage: put: %w", err)
+	}
 	full, err := l.resolve(key)
 	if err != nil {
 		return 0, err
@@ -110,16 +117,33 @@ func (l *Local) Put(_ context.Context, key string, r io.Reader) (int64, error) {
 	if err != nil {
 		return 0, classifyLocal("put", err)
 	}
-	n, copyErr := io.Copy(f, r)
+	n, copyErr := io.Copy(f, ctxReader{ctx: ctx, r: r})
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(full) // don't leave a partial object
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(copyErr, ctxErr) {
+			return 0, fmt.Errorf("storage: put: %w", ctxErr) // the caller's doing, not a storage fault
+		}
 		return 0, classifyLocal("put", copyErr)
 	}
 	if closeErr != nil {
 		return 0, classifyLocal("put", closeErr)
 	}
 	return n, nil
+}
+
+// ctxReader fails the next Read once ctx is done, so a long copy stops at the
+// next chunk boundary instead of running to the end of its source.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // Open returns a reader for the object at key, or ErrNotFound.
