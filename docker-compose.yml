@@ -780,7 +780,14 @@ x-api-env: &api-env
 
 services:
   postgres:
-    image: postgres:19-alpine
+    # The MAJOR is pinned on purpose. A data directory is initialised by one
+    # PostgreSQL major and a newer major's image refuses to start on it
+    # ("upgrading the Docker image without upgrading the underlying database
+    # using pg_upgrade") — an existing install would crash-loop the database
+    # during its deploy. Moving to another major needs a documented dump/restore
+    # or pg_upgrade procedure and a deliberate edit of bundledPostgresMajor in
+    # internal/setup/postgres_major_pin_test.go; never an automated image bump.
+    image: postgres:18-alpine
     profiles: ["core"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-vidra}
