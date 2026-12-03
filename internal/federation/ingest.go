@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/video"
 )
@@ -417,6 +418,10 @@ func (s *Service) cacheRemoteThumbnail(ctx context.Context, videoID uuid.UUID, t
 	if err != nil || len(data) == 0 || len(data) > maxThumbnailBytes {
 		return
 	}
+	// Bound the stored poster the way an uploaded one is. A normalise failure
+	// stores the bytes as fetched: it must never cost the video its preview.
+	// The key and the served content type are unchanged.
+	data = imagenorm.BestEffort(ctx, imagenorm.Poster, data, ".jpg", "image/jpeg").Data
 	key := "remote-thumbnails/" + videoID.String() + ".jpg"
 	if _, err := s.media.Put(ctx, key, bytes.NewReader(data)); err != nil {
 		return

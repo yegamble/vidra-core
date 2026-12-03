@@ -592,6 +592,14 @@ func (im *Importer) importOneActorImage(
 	// The filename here exists only to carry the extension: profileimage derives
 	// both the stored content type and the object key's suffix from it, and the
 	// extension came from sniffing the bytes above.
+	//
+	// The bytes are re-encoded to the slot's bound first; if that is not
+	// possible the original is stored, as before, and the run carries on.
+	body, ext, normalized := normalizeImported(ctx, actorImageNormClass(t.imageKind), body, ext)
+	if !normalized {
+		im.logger.WarnContext(ctx, "peertube import: actor image stored as the source had it (could not be re-encoded)",
+			"source_id", t.sourceID, "kind", t.imageKind)
+	}
 	in := profileimage.UploadInput{Filename: "import" + ext, Reader: bytes.NewReader(body)}
 	var stored profileimage.Image
 	if t.userID != uuid.Nil {
