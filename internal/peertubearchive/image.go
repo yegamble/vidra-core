@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/profileimage"
 )
@@ -174,10 +175,24 @@ func (im *Importer) importChannelImages(ctx context.Context, userID uuid.UUID, a
 				sum.ChannelImagesSkipped++
 				continue
 			}
-			_, err = im.Images.SetChannelImage(ctx, id, one.kind, profileimage.UploadInput{Filename: name, Reader: bytes.NewReader(data)})
+			// Re-encode to the slot's size bound, as an upload is. The scan above
+			// ran on the original bytes. A normalise failure keeps the original
+			// (and its extension) and never skips the image: the import that
+			// succeeded before this must still succeed.
+			ct, _ := media.ContentTypeForImageExt(name)
+			stored := imagenorm.BestEffort(ctx, importImageClass(one.kind), data, path.Ext(name), ct)
+			if stored.Normalized {
+				name = "image" + stored.Ext
+			}
+			_, err = im.Images.SetChannelImage(ctx, id, one.kind, profileimage.UploadInput{Filename: name, Reader: bytes.NewReader(stored.Data)})
 			switch {
 			case err == nil:
 				sum.ChannelImagesSet++
+				// Counted only once stored: the contract says these are a
+				// subset of channel_images_set.
+				if !stored.Normalized {
+					sum.ChannelImagesNotNormalized++
+				}
 			case errors.Is(err, profileimage.ErrUnsupportedMedia), errors.Is(err, profileimage.ErrStorageUnavailable):
 				sum.ChannelImagesSkipped++
 			default:
@@ -186,4 +201,13 @@ func (im *Importer) importChannelImages(ctx context.Context, userID uuid.UUID, a
 		}
 	}
 	return nil
+}
+
+// importImageClass is the size bound for a channel slot: the same classes the
+// upload route uses for these kinds.
+func importImageClass(kind string) imagenorm.Class {
+	if kind == profileimage.KindBanner {
+		return imagenorm.Banner
+	}
+	return imagenorm.Avatar
 }
