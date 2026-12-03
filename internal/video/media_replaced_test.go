@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/media"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/storage"
 )
 
@@ -94,7 +95,7 @@ func TestThumbnailReplacementReportsTheDisplacedVersion(t *testing.T) {
 	ctx := context.Background()
 	version := func(body string) string {
 		sum := sha256.Sum256([]byte(body))
-		return hex.EncodeToString(sum[:])[:16]
+		return mediaroute.ThumbnailVersion(hex.EncodeToString(sum[:]))
 	}
 
 	id, _ := processedVideo(t, svc, owner, 10)

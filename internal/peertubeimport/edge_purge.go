@@ -50,16 +50,28 @@ func edgeServable(privacy, state string) bool {
 // the ledger entry, so the next run redoes the replacement and reads the
 // displaced hash again while the row that records it still exists. An image
 // can wait a run. (A takedown cannot — see withdrawnVideoPaths.)
-func (im *Importer) replacedImagePaths(ctx context.Context, q *sqlcgen.Queries, videoID uuid.UUID, fileKind string) ([]string, error) {
+func (im *Importer) replacedImagePaths(ctx context.Context, q imageRowReader, videoID uuid.UUID, fileKind string) ([]string, error) {
 	if im.purgeEdge == nil {
 		return nil, nil
 	}
-	prev, err := q.GetVideoFileByKind(ctx, sqlcgen.GetVideoFileByKindParams{VideoID: videoID, Kind: fileKind})
+	// EVERY row of the kind, not the newest: the transaction deletes them all,
+	// and duplicates are possible (nothing makes (video_id, kind) unique), so a
+	// newest-only read would erase an older row's ?v= URL un-purged.
+	files, err := q.ListVideoFiles(ctx, videoID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	var sums []string
+	for _, f := range files {
+		if f.Kind == fileKind {
+			sums = append(sums, f.Sha256)
+		}
+	}
+	if len(sums) == 0 {
+		return nil, nil
 	}
 	v, err := q.GetVideoByID(ctx, videoID)
 	if err != nil {
@@ -68,7 +80,22 @@ func (im *Importer) replacedImagePaths(ctx context.Context, q *sqlcgen.Queries, 
 	if !edgeServable(v.Privacy, v.State) {
 		return nil, nil
 	}
-	return cdnpurge.ReplacedAssetPaths(videoID, fileKind, mediaroute.ThumbnailVersion(prev.Sha256)), nil
+	versions := mediaroute.ThumbnailVersions(sums)
+	if len(versions) == 0 {
+		versions = []string{""}
+	}
+	var paths []string
+	for _, version := range versions {
+		paths = append(paths, cdnpurge.ReplacedAssetPaths(videoID, fileKind, version)...)
+	}
+	return paths, nil
+}
+
+// imageRowReader is the two reads replacedImagePaths makes; *sqlcgen.Queries
+// satisfies it.
+type imageRowReader interface {
+	ListVideoFiles(ctx context.Context, videoID uuid.UUID) ([]sqlcgen.VideoFile, error)
+	GetVideoByID(ctx context.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, error)
 }
 
 // withdrawal is what a re-sync could name of a withdrawn video's edge copies,

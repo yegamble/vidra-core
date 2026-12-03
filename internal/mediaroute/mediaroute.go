@@ -26,6 +26,7 @@ package mediaroute
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -151,6 +152,34 @@ func VideoThumbnailPurgePaths(videoID uuid.UUID, version string) []string {
 	paths := []string{VideoThumbnail(videoID, "")}
 	if version != "" {
 		paths = append(paths, VideoThumbnail(videoID, version))
+	}
+	return paths
+}
+
+// ThumbnailVersions is the distinct version tokens of a set of poster rows'
+// sha256 columns, in order, leaving out any that name no bytes.
+//
+// A video can hold more than one thumbnail row (concurrent replacements leave
+// duplicates), and an edge may hold ANY of their ?v= URLs: the newest row is not
+// the only entry a takedown has to reach.
+func ThumbnailVersions(sha256s []string) []string {
+	var out []string
+	for _, sum := range sha256s {
+		if v := ThumbnailVersion(sum); v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// VideoThumbnailPurgePathsAll is VideoThumbnailPurgePaths for several poster
+// versions at once: the bare URL once, then each distinct version's URL.
+func VideoThumbnailPurgePathsAll(videoID uuid.UUID, versions []string) []string {
+	paths := []string{VideoThumbnail(videoID, "")}
+	for _, v := range versions {
+		if p := VideoThumbnail(videoID, v); v != "" && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
 	}
 	return paths
 }

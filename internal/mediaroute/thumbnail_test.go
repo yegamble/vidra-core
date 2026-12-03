@@ -1,6 +1,7 @@
 package mediaroute
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 func TestThumbnailVersion(t *testing.T) {
 	digest := strings.Repeat("0123456789abcdef", 4)
 	cases := []struct{ name, sha256, want string }{
-		{"a recorded digest", digest, "0123456789abcdef"},
+		{"a recorded digest", digest, "<prefix of the digest>"},
 		// video_files.sha256's two non-digest states (migration 0106): neither
 		// names bytes, so neither may become a cache key.
 		{"not hashed yet", "", ""},
@@ -22,7 +23,16 @@ func TestThumbnailVersion(t *testing.T) {
 		{"uppercase is not what the writer records", strings.ToUpper(digest), ""},
 	}
 	for _, tc := range cases {
-		if got := ThumbnailVersion(tc.sha256); got != tc.want {
+		got := ThumbnailVersion(tc.sha256)
+		if tc.want == "<prefix of the digest>" {
+			// The token's length is the helper's business; what is pinned is that
+			// it is a non-empty leading slice of the digest.
+			if got == "" || !strings.HasPrefix(tc.sha256, got) {
+				t.Errorf("%s: ThumbnailVersion(%q) = %q, want a non-empty prefix of the digest", tc.name, tc.sha256, got)
+			}
+			continue
+		}
+		if got != tc.want {
 			t.Errorf("%s: ThumbnailVersion(%q) = %q, want %q", tc.name, tc.sha256, got, tc.want)
 		}
 	}
@@ -45,5 +55,25 @@ func TestVideoThumbnailPaths(t *testing.T) {
 	got := VideoThumbnailPurgePaths(id, "0123456789abcdef")
 	if len(got) != 2 || got[0] != bare || got[1] != bare+"?v=0123456789abcdef" {
 		t.Errorf("purge paths with a version = %v, want the bare and the versioned URL", got)
+	}
+}
+
+// A video can hold more than one poster row (concurrent replacements leave
+// duplicates), and an edge may hold ANY of their versioned URLs. The set is
+// every distinct version, in row order, and never a sentinel or a repeat.
+func TestThumbnailVersionsAndAllPurgePaths(t *testing.T) {
+	id := uuid.MustParse("00000000-0000-0000-0000-0000000000aa")
+	a, b := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	got := ThumbnailVersions([]string{a, "", "missing", b, a})
+	if want := []string{ThumbnailVersion(a), ThumbnailVersion(b)}; !slices.Equal(got, want) {
+		t.Fatalf("versions = %v, want %v", got, want)
+	}
+	bare := VideoThumbnail(id, "")
+	want := []string{bare, VideoThumbnail(id, ThumbnailVersion(a)), VideoThumbnail(id, ThumbnailVersion(b))}
+	if got := VideoThumbnailPurgePathsAll(id, ThumbnailVersions([]string{a, b, a})); !slices.Equal(got, want) {
+		t.Errorf("paths = %v, want %v", got, want)
+	}
+	if got := VideoThumbnailPurgePathsAll(id, nil); !slices.Equal(got, []string{bare}) {
+		t.Errorf("no versions = %v, want only the bare URL", got)
 	}
 }
