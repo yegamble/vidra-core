@@ -3745,11 +3745,16 @@ paths:
       summary: Set a channel's avatar image
       description: >-
         Uploads the channel's avatar (owner only) as a multipart form with a
-        single "file" part, replacing any previous one. Accepted types are
-        JPEG/PNG/WebP (by extension; otherwise 415); the served Content-Type is
-        derived from the extension. A non-owner or unknown handle is 404 (the
-        route does not reveal whether the caller could act on it). The upload
-        is bounded by the global HTTP body limit.
+        single "file" part, replacing any previous one. The image is
+        decoded and re-encoded before it is stored: a JPEG, a PNG or a still
+        WebP is accepted by content (the filename is not consulted; anything
+        else, including an animated WebP, is 415), scaled down to fit 512x512,
+        stripped of metadata, and stored as a JPEG, or as a PNG when it has
+        transparency. The ProfileImage in the response and the served
+        Content-Type describe the stored image, not the upload. A non-owner or
+        unknown handle is 404 (the route does not reveal whether the caller
+        could act on it). The upload is limited to 8 MiB, one at a time per
+        account.
       tags: [channels]
       security:
         - bearerAuth: []
@@ -3770,7 +3775,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The avatar image (JPEG/PNG/WebP).
+                  description: The avatar image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The avatar was stored.
@@ -3796,8 +3801,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: The file extension is not an accepted image type.
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -3880,8 +3919,9 @@ paths:
       summary: Set a channel's banner image
       description: >-
         Uploads the channel's banner (owner only) as a multipart form with a
-        single "file" part, replacing any previous one. Same type gate, size
-        bound, and 404-for-non-owner semantics as the avatar route.
+        single "file" part, replacing any previous one. Re-encoded
+        before storage exactly as the avatar route describes, scaled down to
+        fit 2048x2048; same 8 MiB limit and 404-for-non-owner semantics.
       tags: [channels]
       security:
         - bearerAuth: []
@@ -3902,7 +3942,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The banner image (JPEG/PNG/WebP).
+                  description: The banner image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The banner was stored.
@@ -3928,8 +3968,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: The file extension is not an accepted image type.
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -3973,10 +4047,14 @@ paths:
       summary: Set the authenticated user's avatar image
       description: >-
         Uploads the caller's account avatar as a multipart form with a single
-        "file" part, replacing any previous one. Accepted types are
-        JPEG/PNG/WebP (by extension; otherwise 415); the served Content-Type is
-        derived from the extension. The upload is bounded by the global HTTP
-        body limit. Served publicly at GET /users/{id}/avatar.
+        "file" part, replacing any previous one. The image is
+        decoded and re-encoded before it is stored: a JPEG, a PNG or a still
+        WebP is accepted by content (the filename is not consulted; anything
+        else, including an animated WebP, is 415), scaled down to fit 512x512,
+        stripped of metadata, and stored as a JPEG, or as a PNG when it has
+        transparency. The ProfileImage in the response and the served
+        Content-Type describe the stored image, not the upload. The upload is
+        limited to 8 MiB, one at a time per account. Served publicly at GET /users/{id}/avatar.
       tags: [account]
       security:
         - bearerAuth: []
@@ -3991,7 +4069,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The avatar image (JPEG/PNG/WebP).
+                  description: The avatar image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The avatar was stored.
@@ -4011,8 +4089,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: The file extension is not an accepted image type.
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -4047,8 +4159,9 @@ paths:
       summary: Set the authenticated user's banner image
       description: >-
         Uploads the caller's account (profile) banner as a multipart form with
-        a single "file" part, replacing any previous one. Same type gate and
-        size bound as the avatar route. Served publicly at
+        a single "file" part, replacing any previous one. Re-encoded before
+        storage exactly as the avatar route describes, scaled down to fit
+        2048x2048; same 8 MiB limit. Served publicly at
         GET /users/{id}/banner.
       tags: [account]
       security:
@@ -4064,7 +4177,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The banner image (JPEG/PNG/WebP).
+                  description: The banner image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The banner was stored.
@@ -4084,8 +4197,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: The file extension is not an accepted image type.
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -17796,9 +17943,10 @@ paths:
       summary: Upload the instance avatar (admin)
       description: >-
         Stores the instance's avatar (config-parity W1; multipart form field
-        "file", JPEG/PNG/WebP by extension, otherwise 415 — the same gate as
-        user/channel avatars), replacing any previous one. Bounded by the
-        global HTTP body limit. Restricted to admins; audited
+        "file"), replacing any previous one. Re-encoded before storage exactly
+        as user/channel avatars are (JPEG, PNG or still WebP by content,
+        otherwise 415; scaled down to fit 512x512; stored as JPEG, or PNG when
+        transparent). Limited to 8 MiB. Restricted to admins; audited
         (admin.instance_asset.update). The GET /api/v1/instance branding block
         reflects the new URL immediately.
       tags: [admin]
@@ -17815,7 +17963,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The image (JPEG/PNG/WebP).
+                  description: The image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The stored image metadata.
@@ -17841,8 +17989,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: Not an accepted image type (JPEG/PNG/WebP by extension).
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -17883,7 +18065,8 @@ paths:
       summary: Upload the instance banner (admin)
       description: >-
         Stores the instance's banner, replacing any previous one. Same
-        multipart/type gate as the avatar. Restricted to admins; audited.
+        multipart form and re-encoding as the avatar, scaled down to fit
+        2048x2048. Restricted to admins; audited.
       tags: [admin]
       security:
         - bearerAuth: []
@@ -17898,7 +18081,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The image (JPEG/PNG/WebP).
+                  description: The image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The stored image metadata.
@@ -17924,8 +18107,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: Not an accepted image type (JPEG/PNG/WebP by extension).
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -17968,7 +18185,9 @@ paths:
         Stores one of the instance's typed logo slots (favicon, header-wide,
         header-square, opengraph — PeerTube LogoType parity; the opengraph
         slot doubles as the social-card image), replacing any previous one.
-        Same multipart/type gate as the avatar. Restricted to admins; audited.
+        Same multipart form and re-encoding as the avatar: favicon, header-wide
+        and header-square are scaled down to fit 512x512, opengraph to fit
+        1280x720. Restricted to admins; audited.
       tags: [admin]
       security:
         - bearerAuth: []
@@ -17990,7 +18209,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The image (JPEG/PNG/WebP).
+                  description: The image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The stored image metadata.
@@ -18022,8 +18241,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: Not an accepted image type (JPEG/PNG/WebP by extension).
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour), or media storage is not configured.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -21843,7 +22096,10 @@ components:
           enum: [avatar, banner]
         content_type:
           type: string
-          description: Derived from the upload's file extension.
+          description: >-
+            The type of the stored image. Uploads are re-encoded, so this is
+            image/jpeg or image/png whatever was uploaded; images stored before
+            re-encoding was introduced may still be image/webp.
           example: image/png
         size_bytes:
           type: integer

@@ -491,8 +491,8 @@ func TestInstanceAssetsAdminFlow(t *testing.T) {
 		return rec
 	}
 	if rec := get("/api/v1/instance/avatar"); rec.Code != http.StatusOK ||
-		rec.Header().Get("Content-Type") != "image/png" || rec.Body.String() != "avatar-bytes" {
-		t.Errorf("GET avatar = %d type=%q body=%q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+		rec.Header().Get("Content-Type") != "image/png" || http.DetectContentType(rec.Body.Bytes()) != "image/png" {
+		t.Errorf("GET avatar = %d type=%q body=%q, want a re-encoded PNG", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 	if rec := get("/api/v1/instance/logo/opengraph"); rec.Code != http.StatusOK ||
 		rec.Header().Get("Content-Type") != "image/jpeg" {
