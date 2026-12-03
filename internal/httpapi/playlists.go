@@ -13,6 +13,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/vidra/vidra-core/internal/delivery"
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/ipfsmirror"
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/playlist"
@@ -619,13 +620,20 @@ func (s *Server) handleSetPlaylistThumbnail(c *echo.Context) error {
 	if err := s.scanBeforeStore(ctx, "playlist_cover", data); err != nil {
 		return err
 	}
+	// Re-encoded to a bounded JPEG/PNG (the identity-image seam); the slot is
+	// held until the cover is stored. The stored name comes from the encoder.
+	name, out, release, err := s.normalizeUploadedImage(c, userID, imagenorm.Cover, data)
+	if err != nil {
+		return err
+	}
+	defer release()
 	// Snapshot the OLD cover key before the write (media_purge.go): a same-
 	// extension re-upload overwrites it in place, and an extension change is
 	// exactly when the superseded key is the one the edge cached.
 	oldCover := s.playlistCoverEdgePath(ctx, id)
 	if _, err := s.playlistsvc.SetThumbnail(ctx, userID, id, playlist.UploadInput{
-		Filename: fh.Filename,
-		Reader:   bytes.NewReader(data),
+		Filename: name,
+		Reader:   bytes.NewReader(out),
 	}); err != nil {
 		if errors.Is(err, playlist.ErrUnsupportedMedia) {
 			return echo.NewHTTPError(http.StatusUnsupportedMediaType, "cover must be a JPEG, PNG, or WebP image")

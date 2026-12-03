@@ -19,6 +19,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/delivery"
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/ipfsmirror"
 	"github.com/vidra/vidra-core/internal/moderation"
 	"github.com/vidra/vidra-core/internal/observability"
@@ -1669,10 +1670,18 @@ func (s *Server) handleSetVideoThumbnail(c *echo.Context) error {
 	if err := s.scanBeforeStore(c.Request().Context(), "video_thumbnail", data); err != nil {
 		return err
 	}
+	// Re-encode to a bounded JPEG/PNG before it is stored (the same seam as
+	// avatars and banners). The caller's slot is held until the poster is
+	// stored; the stored name and content type come from the encoder, not from
+	// the upload's filename or Content-Type.
+	name, out, release, err := s.normalizeUploadedImage(c, userID, imagenorm.Poster, data)
+	if err != nil {
+		return err
+	}
+	defer release()
 	file, err := s.videosvc.SetThumbnail(c.Request().Context(), v.OwnerID, id, video.UploadInput{
-		Filename:    fh.Filename,
-		ContentType: fh.Header.Get("Content-Type"),
-		Reader:      bytes.NewReader(data),
+		Filename: name,
+		Reader:   bytes.NewReader(out),
 	})
 	if err != nil {
 		return videoError(err)
