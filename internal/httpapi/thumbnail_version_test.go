@@ -490,6 +490,11 @@ type countingStore struct {
 	mu          sync.Mutex
 	opens       int
 	verifyReads int
+	// fixedETag, when set, is the validator every object reports: a store
+	// whose validator fails to tell two versions apart.
+	fixedETag string
+	// panicOnRead makes the next read of an object panic.
+	panicOnRead bool
 }
 
 func (s *countingStore) Open(ctx context.Context, key string) (io.ReadCloser, error) {
@@ -503,10 +508,14 @@ func (s *countingStore) Open(ctx context.Context, key string) (io.ReadCloser, er
 		return nil, err
 	}
 	sum := sha256.Sum256(append([]byte("etag:"), body...))
+	etag := hex.EncodeToString(sum[:8])
 	s.mu.Lock()
 	s.opens++
+	if s.fixedETag != "" {
+		etag = s.fixedETag
+	}
 	s.mu.Unlock()
-	return &countingObject{store: s, r: strings.NewReader(string(body)), etag: hex.EncodeToString(sum[:8])}, nil
+	return &countingObject{store: s, r: strings.NewReader(string(body)), etag: etag}, nil
 }
 
 func (s *countingStore) counts() (opens, verifyReads int) {
@@ -523,7 +532,16 @@ type countingObject struct {
 	counted bool
 }
 
+func (o *countingObject) Size() int64 { return o.r.Size() }
+
 func (o *countingObject) Read(p []byte) (int, error) {
+	o.store.mu.Lock()
+	boom := o.store.panicOnRead
+	o.store.panicOnRead = false
+	o.store.mu.Unlock()
+	if boom {
+		panic("store read failed hard")
+	}
 	n, err := o.r.Read(p)
 	if err == io.EOF && !o.sought && !o.counted {
 		o.counted = true
@@ -648,4 +666,114 @@ func TestSaturatedPosterVerificationFailsSafe(t *testing.T) {
 	if srv.pinnedPosters.reading != 0 {
 		t.Errorf("verification left %d slots held", srv.pinnedPosters.reading)
 	}
+}
+
+// http.ServeContent answers some requests with an error of its own — a Range
+// nothing satisfies, a precondition that fails. Those are not the verified
+// bytes, so nothing about them may be kept: not the edge's year, and not the
+// day either. Checked on both ways a verified poster is served: read and hashed
+// (local storage) and remembered (a store with a validator).
+func TestPosterErrorResponsesCarryNoLifetime(t *testing.T) {
+	local, blobs, tcRepo := cdnServer(t, false, nil, false)
+	tok := createChannelFor(t, local, "ada", "ada@example.test", "ada")
+	localID := publishedPublicVideo(t, local, blobs, tcRepo, tok)
+	remote, _, remoteID, _ := remotePosterServer(t)
+
+	for _, tc := range []struct {
+		name string
+		srv  *Server
+		id   string
+	}{{"verified on every request", local, localID}, {"remembered", remote, remoteID}} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := posterPath(tc.id, "v="+currentPosterVersion(t, tc.srv, tc.id)) + "&" + delivery.EdgeOriginParam + "=" + delivery.EdgeOriginValue
+			// Prime, so the second server answers from what it remembered.
+			ok := getWith(tc.srv, path, "", "")
+			assertEdgeLifetime(t, ok, posterEdgeLifetime)
+			etag := ok.Header().Get("ETag")
+
+			for _, bad := range []struct {
+				name    string
+				headers map[string]string
+				want    int
+			}{
+				{"a Range past the end", map[string]string{"Range": "bytes=9999999-"}, http.StatusRequestedRangeNotSatisfiable},
+				{"a Range that is not one", map[string]string{"Range": "bytes=abc"}, http.StatusRequestedRangeNotSatisfiable},
+				{"an If-Match that does not", map[string]string{"If-Match": `"nope"`}, http.StatusPreconditionFailed},
+			} {
+				rec := request(tc.srv, http.MethodGet, path, bad.headers)
+				if rec.Code != bad.want {
+					t.Errorf("%s: status = %d, want %d", bad.name, rec.Code, bad.want)
+				}
+				if got := rec.Header().Get("CDN-Cache-Control"); got != "" {
+					t.Errorf("%s: CDN-Cache-Control = %q on a %d", bad.name, got, rec.Code)
+				}
+				if got := rec.Header().Get("Cache-Control"); got != delivery.CacheNoStore {
+					t.Errorf("%s: Cache-Control = %q on a %d, want %q", bad.name, got, rec.Code, delivery.CacheNoStore)
+				}
+			}
+
+			// The answers that ARE the verified bytes, or vouch for them, keep it.
+			for _, good := range []struct {
+				name, method string
+				headers      map[string]string
+				want         int
+			}{
+				{"GET", http.MethodGet, nil, http.StatusOK},
+				{"HEAD", http.MethodHead, nil, http.StatusOK},
+				{"Range", http.MethodGet, map[string]string{"Range": "bytes=0-5"}, http.StatusPartialContent},
+				{"If-None-Match", http.MethodGet, map[string]string{"If-None-Match": etag}, http.StatusNotModified},
+				{"If-None-Match among others", http.MethodGet, map[string]string{"If-None-Match": `"other", ` + etag}, http.StatusNotModified},
+			} {
+				rec := request(tc.srv, good.method, path, good.headers)
+				if rec.Code != good.want {
+					t.Errorf("%s: status = %d, want %d", good.name, rec.Code, good.want)
+				}
+				assertCacheControl(t, rec, posterLongLivedShared)
+				assertEdgeLifetime(t, rec, posterEdgeLifetime)
+			}
+		})
+	}
+}
+
+// A verifying read that panics must give its slot back: four leaked slots
+// would demote every poster on the instance until restart.
+func TestPosterVerificationSlotSurvivesAPanic(t *testing.T) {
+	srv, store, id, _ := remotePosterServer(t)
+	path := posterPath(id, "v="+currentPosterVersion(t, srv, id))
+
+	store.mu.Lock()
+	store.panicOnRead = true
+	store.mu.Unlock()
+	func() {
+		defer func() { _ = recover() }()
+		_ = getWith(srv, path, "", "")
+	}()
+	srv.pinnedPosters.mu.Lock()
+	held := srv.pinnedPosters.reading
+	srv.pinnedPosters.mu.Unlock()
+	if held != 0 {
+		t.Errorf("a panicking read left %d verification slots held", held)
+	}
+}
+
+// What is remembered is one object version, and a validator alone is a store's
+// say-so: the length is remembered beside it, so a store whose validator fails
+// to tell two versions apart still cannot pass a different-sized object off as
+// the verified one.
+func TestRememberedPosterIsNotTrustedAtADifferentSize(t *testing.T) {
+	srv, store, id, _ := remotePosterServer(t)
+	store.fixedETag = "same-for-everything"
+	path := posterPath(id, "v="+currentPosterVersion(t, srv, id))
+
+	assertCacheControl(t, getWith(srv, path, "", ""), posterLongLived)
+	f, err := srv.videosvc.FileForView(context.Background(), uuid.MustParse(id), uuid.Nil, false, "thumbnail")
+	if err != nil {
+		t.Fatalf("FileForView: %v", err)
+	}
+	if _, err := store.Put(context.Background(), f.StorageKey, strings.NewReader("someone-elses-poster")); err != nil {
+		t.Fatalf("overwrite poster object: %v", err)
+	}
+	rec := getWith(srv, path, "", "")
+	assertBytes(t, rec, "someone-elses-poster")
+	assertCacheControl(t, rec, delivery.CacheShortLived)
 }

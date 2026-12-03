@@ -105,9 +105,34 @@ type pinnedPosterVerifier struct {
 	verified map[string]pinnedPoster
 }
 
-// pinnedPoster is one verification: the store's validator for the object
-// version that was read, and the digest those bytes had.
-type pinnedPoster struct{ validator, sha256 string }
+// pinnedPoster is one verification: the store's validator and length for the
+// object version that was read, and the digest those bytes had. The length is
+// a second, independent witness: a validator is the store's say-so, and some
+// stores derive it from less than the whole content.
+type pinnedPoster struct {
+	validator, sha256 string
+	size              int64
+}
+
+// verifiedOnlyWriter stands between http.ServeContent and the client. The
+// lifetimes are set before ServeContent decides what to answer, and it answers
+// some requests with an error of its own (a Range nothing satisfies, a failed
+// precondition) without clearing headers it did not set. Only the verified
+// bytes, a part of them, or a 304 vouching for them may be kept by anyone.
+type verifiedOnlyWriter struct{ http.ResponseWriter }
+
+func (w verifiedOnlyWriter) WriteHeader(code int) {
+	switch code {
+	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified:
+	default:
+		w.Header().Del(delivery.EdgeCacheControlHeader)
+		w.Header().Set("Cache-Control", delivery.CacheNoStore)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap keeps http.ResponseController (flush, deadlines) working through it.
+func (w verifiedOnlyWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (p *pinnedPosterVerifier) acquire() bool {
 	p.mu.Lock()
@@ -160,8 +185,9 @@ func (p *pinnedPosterVerifier) remember(key string, got pinnedPoster) {
 //
 // The digest is the response's strong validator, and the Cache-Control already
 // on the response rides on the 304 and the 206 too, so a revalidation cannot
-// shorten what the 200 granted. edgeCacheControl is set here and nowhere else:
-// the edge's year is attached only to a response this function vouches for.
+// shorten what the 200 granted. edgeCacheControl is set here and nowhere else,
+// and verifiedOnlyWriter takes it (and the day) back off any answer that is
+// not the verified bytes: the edge's year leaves only on a 200, 206 or 304.
 func (s *Server) servePinnedObject(c *echo.Context, a mediaAsset, edgeCacheControl string) bool {
 	header := c.Response().Header()
 	etag := `"` + a.pinnedSHA256 + `"`
@@ -194,30 +220,42 @@ func (s *Server) servePinnedObject(c *echo.Context, a mediaAsset, edgeCacheContr
 	// bytes, and THIS reader is pinned to it, so it is streamed as it is. A
 	// reader with no validator — the local backend's — proves nothing about
 	// what it opened, so it is verified every time.
-	version := pinnedPoster{sha256: a.pinnedSHA256}
+	// It is remembered only with a length beside the validator, which the
+	// remote reader already has from the call that opened it. (Size is what
+	// is still to be read, so it is asked here, before a byte has been.)
+	version := pinnedPoster{sha256: a.pinnedSHA256, size: storage.SizeUnknown}
 	if v, ok := rc.(storage.ObjectValidators); ok {
 		version.validator = v.ETag()
 	}
-	if rs, ok := rc.(io.ReadSeeker); ok && version.validator != "" && s.pinnedPosters.known(a.key, version) {
+	if sized, ok := rc.(storage.SizedReader); ok {
+		version.size = sized.Size()
+	}
+	memorable := version.validator != "" && version.size >= 0
+	w := verifiedOnlyWriter{c.Response()}
+	if rs, ok := rc.(io.ReadSeeker); ok && memorable && s.pinnedPosters.known(a.key, version) {
 		grant()
-		http.ServeContent(c.Response(), c.Request(), "", time.Time{}, rs)
+		http.ServeContent(w, c.Request(), "", time.Time{}, rs)
 		return true
 	}
 	if !s.pinnedPosters.acquire() {
 		return false
 	}
-	body, err := io.ReadAll(io.LimitReader(rc, maxPinnedPosterBytes+1))
-	s.pinnedPosters.release()
+	body, err := func() ([]byte, error) {
+		// Deferred, so a read that panics still gives the slot back: a leaked
+		// slot is never recovered, and four of them demote every poster.
+		defer s.pinnedPosters.release()
+		return io.ReadAll(io.LimitReader(rc, maxPinnedPosterBytes+1))
+	}()
 	if err != nil || len(body) > maxPinnedPosterBytes {
 		return false
 	}
 	if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != a.pinnedSHA256 {
 		return false
 	}
-	if version.validator != "" {
+	if memorable && version.size == int64(len(body)) {
 		s.pinnedPosters.remember(a.key, version)
 	}
 	grant()
-	http.ServeContent(c.Response(), c.Request(), "", time.Time{}, bytes.NewReader(body))
+	http.ServeContent(w, c.Request(), "", time.Time{}, bytes.NewReader(body))
 	return true
 }
