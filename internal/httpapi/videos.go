@@ -19,6 +19,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/delivery"
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/ipfsmirror"
 	"github.com/vidra/vidra-core/internal/moderation"
 	"github.com/vidra/vidra-core/internal/observability"
@@ -1627,8 +1628,11 @@ type thumbnailFrameRequest struct {
 // non-owner/unknown → 404). It dispatches on Content-Type: an application/json
 // body {at_seconds} extracts that exact frame from the processed original
 // server-side (frame-pick); otherwise a multipart form field "file" stores a
-// creator-supplied image, replacing any previous or auto-generated thumbnail (a
-// non-image extension → 415). The 8M global body limit bounds the upload.
+// creator-supplied image, replacing any previous or auto-generated thumbnail.
+// The upload is accepted by CONTENT, not filename: it is re-encoded to a bounded
+// JPEG/PNG (anything that is not a still JPEG/PNG/WebP → 415, over the size or
+// pixel limits → 413, a second upload in flight for the account → 429, a full
+// decode budget → 503). identityImageBodyLimit caps the body before it is parsed.
 func (s *Server) handleSetVideoThumbnail(c *echo.Context) error {
 	userID, _, err := mustPrincipal(c)
 	if err != nil {
@@ -1669,10 +1673,18 @@ func (s *Server) handleSetVideoThumbnail(c *echo.Context) error {
 	if err := s.scanBeforeStore(c.Request().Context(), "video_thumbnail", data); err != nil {
 		return err
 	}
+	// Re-encode to a bounded JPEG/PNG before it is stored (the same seam as
+	// avatars and banners). The caller's slot is held until the poster is
+	// stored; the stored name and content type come from the encoder, not from
+	// the upload's filename or Content-Type.
+	name, out, release, err := s.normalizeUploadedImage(c, userID, imagenorm.Poster, data)
+	if err != nil {
+		return err
+	}
+	defer release()
 	file, err := s.videosvc.SetThumbnail(c.Request().Context(), v.OwnerID, id, video.UploadInput{
-		Filename:    fh.Filename,
-		ContentType: fh.Header.Get("Content-Type"),
-		Reader:      bytes.NewReader(data),
+		Filename: name,
+		Reader:   bytes.NewReader(out),
 	})
 	if err != nil {
 		return videoError(err)

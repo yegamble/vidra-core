@@ -2026,7 +2026,7 @@ func (s *Server) routes() {
 			mediaGET(api, "/videos/:id/hls/:rendition/:file", s.handleGetHLSFile, s.optionalAuth)
 		}
 		mediaGET(api, "/videos/:id/thumbnail", s.handleGetVideoThumbnail, s.optionalAuth)
-		api.POST("/videos/:id/thumbnail", s.handleSetVideoThumbnail, s.requireAuth, s.requireScannerGate)
+		api.POST("/videos/:id/thumbnail", s.handleSetVideoThumbnail, s.requireAuth, s.requireScannerGate, identityImageBodyLimit())
 		// Seek-preview storyboard (sprite sheet + WebVTT map), same visibility as
 		// the detail endpoint. detail exposes has_storyboard.
 		mediaGET(api, "/videos/:id/storyboard.jpg", s.handleGetVideoStoryboardImage, s.optionalAuth)
@@ -2219,7 +2219,7 @@ func (s *Server) routes() {
 		api.POST("/playlists/:id/videos/:videoId/move", s.handleMovePlaylistItem, s.requireAuth)
 		// Playlist cover image: owner upload/remove + public (visibility-gated) get.
 		mediaGET(api, "/playlists/:id/thumbnail", s.handleGetPlaylistThumbnail, s.optionalAuth)
-		api.POST("/playlists/:id/thumbnail", s.handleSetPlaylistThumbnail, s.requireAuth, s.requireScannerGate)
+		api.POST("/playlists/:id/thumbnail", s.handleSetPlaylistThumbnail, s.requireAuth, s.requireScannerGate, identityImageBodyLimit())
 		api.DELETE("/playlists/:id/thumbnail", s.handleDeletePlaylistThumbnail, s.requireAuth)
 	}
 

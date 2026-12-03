@@ -6409,14 +6409,19 @@ paths:
       description: >-
         Sets a video's poster (owner only). Dispatches on Content-Type. With
         multipart/form-data it uploads a creator-supplied image as a single "file"
-        part (accepted types JPEG/PNG/WebP by extension; otherwise 415; the served
-        Content-Type is derived from the extension). With application/json body
+        part: the image is decoded and re-encoded before it is stored, so a JPEG,
+        a PNG or a still WebP is accepted by content (the filename is not
+        consulted; anything else, including an animated WebP, is 415), scaled down
+        to fit 1920x1920 (never enlarged), stripped of metadata, and stored as a
+        JPEG, or as a PNG when it has transparency; the served Content-Type and
+        the stored file's name describe the stored image, not the upload. The
+        multipart upload is limited to 8 MiB, one image upload at a time per
+        account. With application/json body
         {at_seconds} it picks the poster from the exact frame at that timestamp of
         the video's processed original, extracted server-side with ffmpeg and stored
         as JPEG (UPLOAD-04 frame-pick). Either variant replaces any previous or
         auto-generated thumbnail and does not change the video's state. A non-owner
-        or unknown id is 404. The multipart upload is bounded by the global HTTP
-        body limit. Frame-pick specific: 409 while the video has no processed
+        or unknown id is 404. Frame-pick specific: 409 while the video has no processed
         original yet, 422 when at_seconds is outside [0, duration), 503 when the
         server has no ffmpeg-backed frame extractor configured.
       tags: [videos]
@@ -6440,7 +6445,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The poster image (JPEG/PNG/WebP).
+                  description: The poster image (JPEG, PNG or still WebP).
           application/json:
             schema:
               type: object
@@ -6484,8 +6489,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: The file extension is not an accepted image type.
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
           content:
             application/json:
               schema:
@@ -6496,8 +6511,29 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: Server-side frame extraction is not available (no ffmpeg-backed extractor).
+          description: >-
+            For an image upload, the server is at its image-processing capacity
+            (code `image_busy`, with a Retry-After to honour). For a frame-pick,
+            server-side frame extraction is not available (no ffmpeg-backed
+            extractor).
+          headers:
+            Retry-After:
+              description: Present on the `image_busy` response.
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -10726,9 +10762,15 @@ paths:
       summary: Set a playlist's cover image
       description: >-
         Uploads an owner-supplied cover image as a multipart form with a single
-        "file" part, replacing any previous cover. Accepted types are
-        JPEG/PNG/WebP (by extension; otherwise 415). A non-owner or unknown id is
-        404. The upload is bounded by the global HTTP body limit.
+        "file" part, replacing any previous cover. The image is decoded and
+        re-encoded before it is stored: a JPEG, a PNG or a still WebP is accepted
+        by content (the filename is not consulted; anything else, including an
+        animated WebP, is 415), scaled down to fit 1920x1920 (never enlarged),
+        stripped of metadata, and stored as a JPEG, or as a PNG when it has
+        transparency. The served Content-Type describes the stored image, not the
+        upload. A non-owner or unknown id is 404 (checked before the body is
+        read). The upload is limited to 8 MiB, one image upload at a time per
+        account.
       tags: [playlists]
       security:
         - bearerAuth: []
@@ -10750,7 +10792,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: The cover image (JPEG/PNG/WebP).
+                  description: The cover image (JPEG, PNG or still WebP).
       responses:
         "201":
           description: The cover was stored; returns the updated playlist.
@@ -10776,8 +10818,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            The upload exceeds the 8 MiB image limit, or the image's pixel
+            dimensions are too large to process.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
-          description: The file extension is not an accepted image type.
+          description: >-
+            Not an image this server accepts: the content is not a JPEG, a PNG or
+            a still WebP, or it does not decode. The filename is not consulted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Another image upload for the same account is still being processed
+            (code `image_upload_in_flight`). Retry after the Retry-After interval.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            The server is at its image-processing capacity (code `image_busy`,
+            with a Retry-After to honour).
+          headers:
+            Retry-After:
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -18205,7 +18281,7 @@ paths:
         slot doubles as the social-card image), replacing any previous one.
         Same multipart form and re-encoding as the avatar: favicon, header-wide
         and header-square are scaled down to fit 512x512, opengraph to fit
-        1280x720. Restricted to admins; audited.
+        1920x1920. Restricted to admins; audited.
       tags: [admin]
       security:
         - bearerAuth: []

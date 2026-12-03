@@ -12,6 +12,7 @@ import (
 // uploadPlaylistThumbnail posts a multipart "file" image to the playlist cover
 // endpoint.
 func uploadPlaylistThumbnail(srv *Server, id, filename, content, token string) *httptest.ResponseRecorder {
+	passthroughImageNorm(srv, filename)
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	hdr := make(map[string][]string)

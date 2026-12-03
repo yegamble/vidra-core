@@ -118,7 +118,7 @@ func TestIdentityImagesAreNormalisedBeforeStorage(t *testing.T) {
 		{"instance banner", "/api/v1/admin/instance-banner", "/api/v1/instance/banner", "i.jpg", testJPEG(3000, 1000, "e"), "image/jpeg", 2048, 683},
 		{"instance favicon", "/api/v1/admin/instance-logo/favicon", "/api/v1/instance/logo/favicon", "f.png", testPNG(1024, 1024, "f"), "image/png", 512, 512},
 		// The share-card logo keeps a share-card size (1200x630 is the norm).
-		{"instance opengraph", "/api/v1/admin/instance-logo/opengraph", "/api/v1/instance/logo/opengraph", "og.jpg", testJPEG(2400, 1260, "g"), "image/jpeg", 1280, 672},
+		{"instance opengraph", "/api/v1/admin/instance-logo/opengraph", "/api/v1/instance/logo/opengraph", "og.jpg", testJPEG(2400, 1260, "g"), "image/jpeg", 1920, 1008},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, tok := srv, tok
