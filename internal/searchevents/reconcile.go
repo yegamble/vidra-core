@@ -22,7 +22,10 @@ const DefaultReconcilePageSize = 200
 // any eligible local doc whose run stamp is stale — repairing the index against
 // dropped incremental events. Paging and enqueue errors abort the sweep and are
 // returned to the caller. This prevents enqueue loss from completing a partial
-// sweep; it does not guarantee delivery ordering during search-service outages.
+// sweep. Delivery ordering across a search-service outage is the drainer's
+// head-of-line claim (ClaimDueSearchEvents): nothing enqueued after this sweep
+// is delivered before its reconcile.end, even when the sweep's first delivery
+// fails and is retried (vidra-core#267).
 func (e *Enqueuer) RunReconcile(ctx context.Context, pageSize int32) error {
 	if e == nil {
 		return nil

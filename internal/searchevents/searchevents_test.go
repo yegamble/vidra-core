@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sort"
@@ -37,6 +38,8 @@ type fakeOutbox struct {
 	delivered       []int64
 	rescheduled     map[int64]sqlcgen.RescheduleSearchEventParams
 	deadLettered    map[int64]string
+	released        []int64
+	head            []sqlcgen.SearchOutboxHeadRow
 
 	purgeCalls []string
 	purgeErr   error
@@ -157,6 +160,15 @@ func (f *fakeOutbox) RescheduleSearchEvent(_ context.Context, a sqlcgen.Reschedu
 
 func (f *fakeOutbox) DeadLetterSearchEvent(_ context.Context, a sqlcgen.DeadLetterSearchEventParams) error {
 	f.deadLettered[a.ID] = a.LastError
+	return nil
+}
+
+func (f *fakeOutbox) SearchOutboxHead(context.Context) ([]sqlcgen.SearchOutboxHeadRow, error) {
+	return f.head, nil
+}
+
+func (f *fakeOutbox) ReleaseSearchEvents(_ context.Context, ids []int64) error {
+	f.released = append(f.released, ids...)
 	return nil
 }
 
@@ -513,6 +525,11 @@ func TestDrainPerEventFailureRetriesOnlyThatOne(t *testing.T) {
 	if _, ok := repo.rescheduled[2]; !ok {
 		t.Errorf("row 2 should be rescheduled, got %v", repo.rescheduled)
 	}
+	// The receiver applied rows 1 and 3 regardless, and a deterministic
+	// rejection must not stall every later event until it dead-letters.
+	if repo.rescheduled[2].HoldsOrder {
+		t.Error("an individually rejected event must not hold the queue")
+	}
 }
 
 func TestDrainTransportFailureReschedulesWholeBatch(t *testing.T) {
@@ -526,6 +543,44 @@ func TestDrainTransportFailureReschedulesWholeBatch(t *testing.T) {
 	}
 	if len(repo.rescheduled) != 2 {
 		t.Errorf("rescheduled = %d, want 2", len(repo.rescheduled))
+	}
+	for id, r := range repo.rescheduled {
+		if !r.HoldsOrder {
+			t.Errorf("row %d was never received; it must hold every later event behind it", id)
+		}
+	}
+}
+
+// TestDrainStopsAtTheFirstTransportFailure: one claim split across several
+// requests. When the first request fails, its rows back off -- and sending the
+// later requests anyway would deliver later events ahead of them, the exact
+// overtaking vidra-core#267 is about. The unsent rows are released, not
+// rescheduled: they were never attempted.
+func TestDrainStopsAtTheFirstTransportFailure(t *testing.T) {
+	repo := newFakeOutbox()
+	repo.due = dueRows(8)
+	for i := range repo.due {
+		repo.due[i].Payload, _ = json.Marshal(strings.Repeat("x", 300<<10))
+	}
+	sender := &fakeSender{err: errors.New("connection refused")}
+	n, err := NewDrainer(repo, sender, testLogger()).Drain(context.Background(), 200)
+	if err == nil || n != 0 {
+		t.Fatalf("drain = %d, %v; want 0, err", n, err)
+	}
+	if sender.calls != 1 {
+		t.Fatalf("sent %d requests after the first failed; later events would overtake the failed ones", sender.calls)
+	}
+	sent := len(sender.sent[0].Events)
+	if len(repo.rescheduled) != sent {
+		t.Errorf("rescheduled %d rows, want the %d that were sent", len(repo.rescheduled), sent)
+	}
+	if len(repo.released) != len(repo.due)-sent {
+		t.Errorf("released %v, want the %d unsent rows", repo.released, len(repo.due)-sent)
+	}
+	for _, id := range repo.released {
+		if _, ok := repo.rescheduled[id]; ok || id <= int64(sent) {
+			t.Errorf("row %d was both sent and released", id)
+		}
 	}
 }
 
@@ -599,4 +654,157 @@ func TestNilEnqueuerPurgeIsNoop(t *testing.T) {
 	if n, err := enq.PurgeUserEvents(context.Background(), uuid.New()); n != 0 || err != nil {
 		t.Errorf("nil purge = (%d, %v), want (0, nil)", n, err)
 	}
+}
+
+// statusErr stands in for searchclient.HTTPError, which this package cannot
+// import (searchclient imports searchevents).
+type statusErr int
+
+func (e statusErr) Error() string   { return fmt.Sprintf("searchclient: status %d", int(e)) }
+func (e statusErr) HTTPStatus() int { return int(e) }
+
+// TestDrainRequestRejectionDoesNotHoldTheQueue: a whole request the receiver
+// ANSWERED and refused is deterministic -- a lone reconcile.page over the body
+// limit (413), a framing 400. Holding the queue behind it would stop every
+// later event until it dead-letters, hours later. 408/429 mean "later" and
+// keep holding, as do transport failures and 5xx.
+func TestDrainRequestRejectionDoesNotHoldTheQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		hold bool
+	}{
+		{"413 payload too large", statusErr(413), false},
+		{"400 bad request", fmt.Errorf("wrapped: %w", statusErr(400)), false},
+		{"422 unprocessable", statusErr(422), false},
+		{"401 HMAC clock skew", statusErr(401), true},
+		{"403 secret rotation", statusErr(403), true},
+		{"404 proxy mid-rollout", statusErr(404), true},
+		{"408 request timeout", statusErr(408), true},
+		{"429 too many requests", statusErr(429), true},
+		{"500 via status", statusErr(500), true},
+		{"5xx as plain error", errors.New("searchclient: POST /internal/v1/events: status 503"), true},
+		{"network", errors.New("dial tcp: connection refused"), true},
+		{"unencodable row", unencodable(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakeOutbox()
+			repo.due = dueRows(1)
+			sender := &fakeSender{err: tc.err}
+			if _, err := NewDrainer(repo, sender, testLogger()).Drain(context.Background(), 200); err == nil {
+				t.Fatal("a failed request must surface its error")
+			}
+			r, ok := repo.rescheduled[1]
+			if !ok {
+				t.Fatalf("row not rescheduled: %v", repo.rescheduled)
+			}
+			if r.HoldsOrder != tc.hold {
+				t.Errorf("HoldsOrder = %v, want %v", r.HoldsOrder, tc.hold)
+			}
+		})
+	}
+}
+
+// TestDrainContinuesPastANonHoldingRequestFailure: a 413 on one request does
+// not hold the queue, so the requests after it in the same drain still go out.
+func TestDrainContinuesPastANonHoldingRequestFailure(t *testing.T) {
+	repo := newFakeOutbox()
+	repo.due = dueRows(2)
+	repo.due[0].Payload, _ = json.Marshal(strings.Repeat("x", 2*maxRequestPayloadBytes))
+	sender := &seqSender{errs: []error{statusErr(413), nil}}
+	n, _ := NewDrainer(repo, sender, testLogger()).Drain(context.Background(), 200)
+	if sender.calls != 2 || n != 1 {
+		t.Fatalf("calls=%d delivered=%d, want 2 and 1", sender.calls, n)
+	}
+	if len(repo.released) != 0 {
+		t.Errorf("released %v after a non-holding failure", repo.released)
+	}
+}
+
+type seqSender struct {
+	errs  []error
+	calls int
+}
+
+func (s *seqSender) SendEvents(_ context.Context, b EventBatch) (EventBatchResult, error) {
+	s.calls++
+	if len(s.errs) > 0 {
+		err := s.errs[0]
+		s.errs = s.errs[1:]
+		if err != nil {
+			return EventBatchResult{}, err
+		}
+	}
+	return EventBatchResult{Accepted: len(b.Events)}, nil
+}
+
+// cancelSender cancels the drain's context mid-request, as a shutdown does.
+type cancelSender struct{ cancel context.CancelFunc }
+
+func (s *cancelSender) SendEvents(ctx context.Context, _ EventBatch) (EventBatchResult, error) {
+	s.cancel()
+	return EventBatchResult{}, ctx.Err()
+}
+
+// TestDrainShutdownReleasesWithoutSpendingAnAttempt: a deploy cancels the drain
+// mid-request. Recording that as a failure with the cancelled ctx used to fail
+// silently, leaving the rows to sit out the 300 s lease holding the queue; and
+// it is not the rows' failure anyway. They are released, unattempted, through a
+// context that is still live.
+func TestDrainShutdownReleasesWithoutSpendingAnAttempt(t *testing.T) {
+	repo := &ctxCheckingOutbox{fakeOutbox: newFakeOutbox()}
+	repo.due = dueRows(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = NewDrainer(repo, &cancelSender{cancel: cancel}, testLogger()).Drain(ctx, 200)
+	if len(repo.rescheduled) != 0 {
+		t.Errorf("shutdown spent an attempt on %v", repo.rescheduled)
+	}
+	if len(repo.released) != 2 {
+		t.Errorf("released %v, want both rows", repo.released)
+	}
+	if repo.sawCancelled {
+		t.Error("release ran with the cancelled context; it would fail silently")
+	}
+}
+
+type ctxCheckingOutbox struct {
+	*fakeOutbox
+	sawCancelled bool
+}
+
+func (f *ctxCheckingOutbox) ReleaseSearchEvents(ctx context.Context, ids []int64) error {
+	if ctx.Err() != nil {
+		f.sawCancelled = true
+		return ctx.Err()
+	}
+	return f.fakeOutbox.ReleaseSearchEvents(ctx, ids)
+}
+
+// TestDrainLogsAHeldQueueOnce: an empty claim behind a backing-off head is
+// otherwise invisible. It is logged, naming the head, and rate-limited.
+func TestDrainLogsAHeldQueueOnce(t *testing.T) {
+	repo := newFakeOutbox()
+	repo.head = []sqlcgen.SearchOutboxHeadRow{{ID: 42, EventType: TypeReconcileEnd, Attempts: 3,
+		NextAttemptAt: time.Now().Add(time.Minute), HoldsOrder: true, Pending: 7}}
+	var logs bytes.Buffer
+	d := NewDrainer(repo, &fakeSender{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	for range 3 {
+		if _, err := d.Drain(context.Background(), 200); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(logs.String(), "search outbox held"); got != 1 {
+		t.Fatalf("held log lines = %d, want 1:\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "head_id=42") {
+		t.Errorf("log does not name the head row: %s", logs.String())
+	}
+}
+
+// unencodable is the error json.Marshal really returns for a row whose payload
+// is not valid JSON, as the search client would hand it back.
+func unencodable() error {
+	_, err := json.Marshal(json.RawMessage("{"))
+	return err
 }
