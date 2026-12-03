@@ -102,13 +102,14 @@ func PlaylistCover(playlistID uuid.UUID) string {
 // version token — the same letter the HLS children use, for the same job.
 const ThumbnailVersionParam = "v"
 
-// thumbnailVersionLen is how much of the digest the token keeps. 64 bits is far
-// more than telling one video's successive posters apart needs, and it keeps
-// the URL short; the token is a cache key, not an integrity claim.
-const thumbnailVersionLen = 16
+// thumbnailVersionLen is how much of the digest the token keeps: 128 bits.
+// Telling one video's successive posters apart needs far less, but the token
+// is the key a long-lived cache entry sits under, so two different posters of
+// one video must not be made to share it by anyone who can choose the bytes.
+const thumbnailVersionLen = 32
 
 // ThumbnailVersion is the version token of a poster whose video_files.sha256
-// is sha256: the digest's first 16 hex characters, or "" when there is no
+// is sha256: the digest's first 32 hex characters, or "" when there is no
 // version to speak of.
 //
 // The column has two states that are NOT digests (migration 0106): ” for a row
