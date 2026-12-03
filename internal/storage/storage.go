@@ -69,6 +69,14 @@ type ObjectLister interface {
 	ListKeys(ctx context.Context, prefix string) ([]string, error)
 }
 
+// PutTempSweeper is an optional capability of backends whose Put stages a temp
+// file that a crash can strand (the local backend). SweepPutTemps removes such
+// files that have not been written to for olderThan and reports how many it
+// removed. Object-store backends have no such file and do not implement it.
+type PutTempSweeper interface {
+	SweepPutTemps(ctx context.Context, olderThan time.Duration) (int, error)
+}
+
 // ObjectInfo is the authoritative byte length of an object, obtained without
 // reading its payload. Unknown lengths must be reported as an error by inventory.
 type ObjectInfo struct {
