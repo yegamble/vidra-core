@@ -72,19 +72,10 @@ import (
 //
 // STILL UNPURGED — the ledger that gated header promotion. It was declared
 // empty once and was not: the claim counted storage KEYS, and the edge caches
-// by ROUTE. What is open today:
-//   - THE DERIVED DOWNLOADS AND THE WEBM ACROSS A RE-TRANSCODE.
-//     /download/hls/<height> (and its ?audio=false form), /download/audio,
-//     /webm and /download/webm are unversioned routes over objects a transcode
-//     regenerates. Nothing purges them when transcode.Service.Invalidate drops
-//     the ladder (a source replacement with no capable transcoder), nor when
-//     storeResult promotes a new one (a replacement's transcode, an admin
-//     re-transcode). A public video therefore keeps serving the previous
-//     encode from the edge for one CacheSharedLongLived lifetime: the download
-//     routes when it is also downloadable, and /webm regardless — that one is
-//     a playback route, fenced on visibility alone. The HLS ladder itself is
-//     not affected: its children carry the generation's ?v= tag and the
-//     playlists are never handed to the edge.
+// by ROUTE. Every family that can be NAMED is closed below. Still open: the
+// two kinds of URL listed after the closed entries, which no row records and
+// so no purge can spell — and the rendition heights of a derived-asset change
+// whose own reads failed (cdnpurge.DerivedChange), queued as an incomplete set.
 //
 // Closed, and recorded rather than deleted because a reader arriving from an
 // older revision of this file needs to know where they went:
@@ -94,6 +85,20 @@ import (
 //     video.Service.ReplaceSource now fires WithMediaReplacedHook with kind
 //     "original" once the swap is committed, which covers the multipart
 //     handler and the chunked finalize worker alike.
+//   - (CLOSED) the derived downloads and the WebM across a re-transcode.
+//     /download/hls/<height> (and its ?audio=false form), /download/audio,
+//     /webm and /download/webm are unversioned routes over objects a transcode
+//     regenerates, and nothing purged them when transcode.Service.Invalidate
+//     dropped the ladder, when a run promoted a new one, or when a dead-
+//     lettered job blanked a serving playlist. /webm is a playback
+//     route fenced on visibility alone, so this reached videos with downloads
+//     off too. The transcode service now brackets those writes
+//     (transcode.WithDerivedChangeHook) and cdnpurge.DerivedChange purges the
+//     UNION of the heights before and after — from the worker process as well,
+//     where this file's Server does not exist. The same change makes every
+//     media route's error answer "private, no-store" (unstorableErrors): a
+//     bare 404 for a route whose object does not exist YET is the negative
+//     entry that would hide it once it does.
 //   - (CLOSED) video thumbnail and storyboard replacement. Both still overwrite
 //     a stable key in place — that is what makes them the interesting case —
 //     and both now purge the URL they are served at, through
@@ -111,10 +116,10 @@ import (
 //     URLs and the edge cannot answer one of them from an old entry. The
 //     superseded generation's objects are mediagc's, exactly as a source
 //     replacement's already were. This says nothing for the unversioned
-//     derived routes the same run rewrites — those are the open entry above.
+//     derived routes the same run rewrites — those are the entry above.
 //
-// Beside the open entry there are two kinds of URL that cannot be NAMED, both
-// reported through url_set_complete rather than silently: a superseded
+// Two kinds of URL cannot be NAMED, and both are reported through
+// url_set_complete rather than silently: a superseded
 // generation's children (their ?v= tag is the promoted playlist's own
 // updated_at, which nothing records once the row moves on — see
 // expandEdgePurgePaths) and a renamed channel's old avatar/banner URL (see

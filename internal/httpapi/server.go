@@ -2059,7 +2059,9 @@ func (s *Server) routes() {
 		api.GET("/videos/:id/embed-privacy", s.handleGetVideoEmbedPrivacy, s.optionalAuth)
 		api.PUT("/videos/:id/embed-privacy", s.handleSetVideoEmbedPrivacy, s.requireAuth)
 		// Progressive VP9/WebM alternate (TRANSCODING_VP9_ENABLED); 404 when absent.
-		api.GET("/videos/:id/webm", s.handleStreamVideoWebM, s.optionalAuth)
+		// Not mediaGET (it is not in the media route class), but its errors
+		// are the same hazard at the edge.
+		api.GET("/videos/:id/webm", unstorableErrors(s.handleStreamVideoWebM), s.optionalAuth)
 		api.POST("/videos/:id/view", s.handleRecordVideoView, s.optionalAuth)
 		// Creator statistics (owner-only; non-owners get 404).
 		api.GET("/videos/:id/stats", s.handleGetVideoStats, s.requireAuth)

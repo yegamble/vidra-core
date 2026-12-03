@@ -71,6 +71,10 @@ const (
 	ReasonAccountDelete = "account_delete"
 	// ReasonDownloadsRevoked is the instance-wide downloads_enabled walk.
 	ReasonDownloadsRevoked = "downloads_revoked"
+	// ReasonDerivedChange is a transcode write's purge of the unversioned
+	// derived routes (DerivedChange). Unlike a retry, the queue's attempt at
+	// it is the FIRST pass, which is why it has its own label.
+	ReasonDerivedChange = "derived_change"
 )
 
 // Job kinds, matching the CHECK constraint in 0137.
@@ -303,13 +307,14 @@ func (s *Service) EnqueueSnapshot(ctx context.Context, reason string, paths []st
 	s.enqueueURLs(ctx, reason, paths, complete, 0)
 }
 
-func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string, complete bool, attemptsSpent int) {
+// enqueueURLs reports whether the set is safely in the queue (an empty set is).
+func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string, complete bool, attemptsSpent int) bool {
 	if s == nil {
-		return
+		return true
 	}
 	paths = dedupe(paths)
 	if len(paths) == 0 {
-		return
+		return true
 	}
 	if len(paths) > maxJobPaths {
 		// The set is capped rather than dropped, and the cap is REPORTED as
@@ -322,7 +327,7 @@ func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string
 	if err != nil {
 		s.logger.WarnContext(ctx, "cdn purge could not be queued; the edge may still be serving these objects",
 			"reason", reason, "urls", len(paths))
-		return
+		return false
 	}
 	due := s.now()
 	if attemptsSpent > 0 {
@@ -341,7 +346,9 @@ func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string
 		// stale copy. No path in the log, as everywhere in the purge seam.
 		s.logger.WarnContext(ctx, "cdn purge could not be queued; the edge may still be serving these objects",
 			"reason", reason, "urls", len(paths))
+		return false
 	}
+	return true
 }
 
 // EnqueueDownloadsRevoked starts the catalogue walk the instance-wide
@@ -417,6 +424,14 @@ func (s *Service) auditJobOutcome(ctx context.Context, row sqlcgen.ClaimDueCDNPu
 	if s == nil || s.audit == nil {
 		return
 	}
+	// A derived-change job that succeeds on its first attempt IS the immediate
+	// pass, made here only so that it survives a draining worker — and the
+	// transcode it follows is already its audited act. One row per transcode
+	// would bury the takedowns this trail exists for. Anything else about it
+	// is still news: a success that needed retries, and a dead letter.
+	if row.Reason == ReasonDerivedChange && !deadLettered && attempts <= 1 {
+		return
+	}
 	action, result := observability.ActionCDNPurgeCompleted, "success"
 	if deadLettered {
 		action, result = observability.ActionCDNPurgeDeadLettered, "failure"
@@ -430,7 +445,7 @@ func (s *Service) auditJobOutcome(ctx context.Context, row sqlcgen.ClaimDueCDNPu
 		JobID: row.ID,
 		Metadata: []audit.MetadataField{
 			// The closed job-reason vocabulary (retry, account_delete,
-			// downloads_revoked) — this package's own constant, never text
+			// downloads_revoked, derived_change) — this package's own constant, never text
 			// from a request.
 			{Key: "reason_code", Value: row.Reason},
 			// How many URLs THIS outcome was handed. A catalogue walk names no
@@ -893,6 +908,113 @@ func VideoPaths(ctx context.Context, q VideoFacts, videoID uuid.UUID) (paths []s
 		return nil, false, err
 	}
 	return dedupe(append(paths, downloadPaths(videoID, facts)...)), !facts.HasPlaylist, nil
+}
+
+// DerivedFacts is the two reads a derived-asset purge needs. *sqlcgen.Queries
+// satisfies it.
+type DerivedFacts interface {
+	ListVideoDownloadFacts(ctx context.Context, videoID uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error)
+	GetVideoByID(ctx context.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, error)
+}
+
+// derivedTimeout bounds the after-half — two reads and one insert — on a
+// context that has been detached from its caller.
+const derivedTimeout = 10 * time.Second
+
+// DerivedChange brackets a write that changes a video's DERIVED assets — the
+// per-rendition and audio downloads and the WebM alternate — and purges the
+// routes that serve them. Call it BEFORE the write; call what it returns AFTER.
+//
+// Those routes are unversioned (/download/hls/<height>, /download/audio, /webm,
+// /download/webm) over objects every transcode regenerates, so a re-encode, an
+// invalidation or a dead-lettered job changes their bytes — or removes them —
+// under a URL the edge still holds. The ladder's own children are not in this
+// set and do not need to be: they carry the generation's ?v= tag.
+//
+// IT IS TWO HALVES because neither moment can name the whole set. Before the
+// write is the only time the superseded heights are still in the rows (a
+// re-encode with a shorter ladder deletes them); after it is the only time the
+// new ones exist. The UNION is purged: a height that disappeared answers 404
+// at the origin while the edge keeps serving the old file.
+//
+// The fence — public and published — is read in the AFTER half, from the row as
+// it stands then: a transcode runs for minutes and the video can change hands
+// or visibility meanwhile. A video that is not public at that point either
+// never was at the edge or left it through its own departure purge.
+//
+// THE PURGE IS QUEUED, NOT MADE. The caller is a transcode worker, and the
+// moment it is most likely to be here is the one where it is draining for a
+// shutdown: a goroutine started then is not a promise, and a sequential pass
+// over a tall ladder against a slow edge would hold a worker slot for minutes.
+// One insert, due at once, costs the queue's drain interval in latency and
+// survives the process.
+//
+// A READ THAT FAILS IS NOT A REASON TO PURGE NOTHING. Whatever could not be
+// enumerated is replaced by the routes any video may have (the WebM pair and
+// the audio download), the job is recorded as an incomplete set, and the
+// failure is logged with the video id.
+//
+// Nil-receiver safe and free without a CDN — and without an invalidation PATH,
+// the gate PurgeHook applies: a CDN base URL with no purge endpoint is a
+// supported install, and a row queued there can only climb the retry ladder to
+// a dead letter. No read is made in either case.
+func (s *Service) DerivedChange(ctx context.Context, q DerivedFacts, videoID uuid.UUID) func(context.Context) {
+	if s == nil || q == nil || (s.edgeAvailable != nil && !s.edgeAvailable()) {
+		return func(context.Context) {}
+	}
+	before, beforeErr := q.ListVideoDownloadFacts(ctx, videoID)
+	if beforeErr != nil {
+		s.logger.WarnContext(ctx, "cdn purge: derived assets could not be read before a transcode write; superseded renditions may stay at the edge",
+			"video_id", videoID, "error", beforeErr.Error())
+	}
+	return func(ctx context.Context) {
+		// Detached: the write this follows has already happened, and the
+		// worker's context is cancelled at exactly the moment a shutdown
+		// interrupts a drain.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), derivedTimeout)
+		defer cancel()
+		v, err := q.GetVideoByID(ctx, videoID)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && (v.Privacy != "public" || v.State != "published")) {
+			return
+		}
+		// Any other read error purges anyway: a few calls for a video no edge
+		// holds are cheaper than an hour of a superseded encode.
+		if err != nil {
+			s.logger.WarnContext(ctx, "cdn purge: video could not be read after a transcode write; purging its derived assets unfenced",
+				"video_id", videoID, "error", err.Error())
+		}
+		after, afterErr := q.ListVideoDownloadFacts(ctx, videoID)
+		if afterErr != nil {
+			s.logger.WarnContext(ctx, "cdn purge: derived assets could not be read after a transcode write; purging the worst case",
+				"video_id", videoID, "error", afterErr.Error())
+			// Heights are the one thing that cannot be guessed; before's are
+			// kept, and its playlist is assumed so they are named.
+			after = sqlcgen.ListVideoDownloadFactsRow{HasWebm: true, HasPlaylist: true}
+			before.HasPlaylist = true
+		}
+		if !s.enqueueURLs(ctx, ReasonDerivedChange, DerivedPaths(videoID, before, after), beforeErr == nil && afterErr == nil, 0) {
+			// The generic line names no video, and this one has no request or
+			// retry behind it to say which transcode lost its purge.
+			s.logger.WarnContext(ctx, "cdn purge: derived assets were not queued for purge; the edge may serve a superseded encode until its cache expires",
+				"video_id", videoID)
+		}
+	}
+}
+
+// DerivedPaths names the derived-asset routes of a video across one change:
+// everything either set of facts could have put at the edge.
+func DerivedPaths(videoID uuid.UUID, facts ...sqlcgen.ListVideoDownloadFactsRow) []string {
+	var out []string
+	for _, f := range facts {
+		if f.HasWebm {
+			out = append(out, mediaroute.VideoFileKindPaths(videoID, "webm", "")...)
+		}
+		// The original is not a derived asset: a transcode does not touch it,
+		// and a source replacement purges it at the swap.
+		f.HasOriginal, f.HasWebm = false, false
+		out = append(out, downloadPaths(videoID, f)...)
+	}
+	return dedupe(out)
 }
 
 // decodePaths reads the jsonb URL list. A row this package cannot parse is
