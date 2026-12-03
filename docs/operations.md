@@ -410,15 +410,40 @@ banner and logo slots, video posters, playlist covers. It never touches video,
 audio, captions, storyboards, or anything that is not a still image.
 
 Flags: `--apply`, `--limit N`, `--class avatar,banner,logo,poster,cover`,
-`--concurrency 1-4` (default 1; every decode shares one process memory budget,
-so more workers mostly queue), `--timeout` (default 6h).
+`--concurrency 1-4` (default 1; keep it at 1 — every decode shares one process
+memory budget, so more workers mostly queue), `--timeout` (default 6h; each
+single storage call is separately bounded to 2 minutes),
+`--ipfs-mirror-acknowledged` (see Caches).
+
+`--limit` counts images **across sources, in source order** (user and channel
+images, then instance branding, then posters, then playlist covers), so a
+limited run only ever reaches the first sources. Stage a rollout with
+`--class`, not with `--limit` alone.
+
+**Before `--apply`** (it rewrites real users' images):
+
+1. Take a database backup.
+2. Keep a copy of the image prefixes (`avatars/`, `banners/`, `logos/`,
+   `thumbnails/`, `playlist-thumbnails/`), or know that bucket versioning is on
+   (and that it keeps old bytes — including the EXIF this pass exists to
+   remove). Rewritten same-key objects cannot be recovered otherwise.
+3. Run off-peak: there is no lock shared with the upload path (see
+   Crash and interruption).
+4. Dry-run first and read the report. Note a dry-run **cannot detect missing
+   write permission** on the store; the small apply below is the permission
+   test.
+5. Apply a small batch: `--apply --class avatar --limit 20`.
+6. Dry-run again: everything you rewrote must now report `already-fine`.
+7. Then widen, class by class.
 
 **What "already fine" means.** A JPEG or PNG within its class bound whose
 container holds nothing but pixel data (no EXIF/APPn/COM segment, no ancillary
 PNG chunk, nothing after the end marker) is what this server's own encoder
 writes. It is skipped, so a second run does nothing to finished images and
 no ledger table is needed. An in-bound JPEG that still carries metadata, and
-any WebP, is re-encoded.
+any WebP, is re-encoded. An image kept as `not_smaller` stays exactly as it is, so it
+keeps its metadata and is decoded again on **every** run (it costs CPU each
+time and is never marked done).
 
 **What it will not do — each is counted as a skip, with the original left
 exactly as it was:** an image it cannot decode, an animated WebP, one over the
@@ -433,23 +458,48 @@ references it.
 **Caches.** User/channel/instance rows get a new `updated_at`; a poster row gets
 a new `sha256`, which is its `?v=` cache version, so clients and edges ask
 again. Instance branding is announced to the other api replicas through the
-settings version. The bare, unversioned URLs refresh as their (short) cache
-lifetime expires. **No CDN purge is issued and the IPFS mirror is not told**:
-purge the affected paths by hand if you need the old bytes gone at once, and
-expect the mirror's reconciliation to re-pin changed objects.
+settings version **right after each instance image is swapped**, and the old
+object is deleted only after that announcement succeeded (a failed
+announcement keeps the old object and is retried at the end of the run). The
+bare, unversioned URLs refresh as their (short) cache lifetime expires.
+**No CDN purge is issued**: purge the affected paths by hand if you need the
+old bytes gone at once.
+
+**The IPFS mirror is NOT told.** The upload path calls the mirror's
+replaced-image hooks; this command does not, and the mirror's reconciliation
+only re-arms pins that FAILED, so a rewritten image stays pinned under its old
+bytes and CID. With the mirror enabled in config, `--apply` therefore refuses
+to run unless you pass `--ipfs-mirror-acknowledged` (a dry run is always
+allowed). Passing it means you accept that the mirror keeps the old bytes until
+those images are re-armed some other way.
+
+**Leftover objects.** When an image's extension changes (`.jpg` to `.png`) the
+old object is deleted once the row no longer references it. If that delete
+fails, the old key is logged at warn (`old_key=`), counted in the summary
+(`LEFTOVER OBJECTS`) and listed there (first 20). **Nothing sweeps them:**
+media GC only covers web-videos, thumbnails, storyboards, captions, streaming
+playlists and playlist thumbnails; avatars, banners and logos are never
+collected. Delete them by hand.
 
 **Crash and interruption.** `SIGINT`/`SIGTERM` stop it between images: the one
 in flight finishes, a summary prints, the exit code is 1, and re-running
-continues. Order per image is: re-check the row, write the object, compare-and-swap the
-row, delete the superseded object (only when the extension changed). A crash
-after the write with an unchanged key leaves new bytes under the old size/hash:
-the next run recognises a clean image whose row disagrees and repairs the row
-(`repaired` in the report). A crash after the write with a changed key leaves
-an unreferenced object, and a crash after the swap leaves the old object
-orphaned. Neither affects what viewers see. Remaining window: a user replacing
-the very same image during the few hundred milliseconds between the re-check
-and the object write can have their new upload overwritten by the re-encode of
-the old one (same key); run it off-peak, and `--limit` a first batch.
+continues. Order per image is: re-check the row, re-hash the stored object
+against the bytes that were decoded, write the object, compare-and-swap the
+row, announce (instance branding), delete the superseded object (only when
+the extension changed). A crash after the write with an unchanged key leaves
+new bytes under the old size/hash: the next run recognises a clean image whose
+row disagrees and repairs the row (`repaired` in the report). A crash after
+the write with a changed key leaves an unreferenced object, and a crash after
+the swap leaves the old object orphaned (a leftover, above). Neither affects
+what viewers see.
+
+If a user replaces the image while the run works, the row compare-and-swap or
+the byte re-hash notices and the image is skipped as `row_changed` with
+nothing written; a failed swap never deletes the object at the new key unless
+the row is re-read and provably does not reference it. **Remaining window:**
+the few milliseconds between the re-hash and the object write. There is no
+lock shared with the upload path, so a same-key upload landing exactly then is
+overwritten by the re-encode of the old bytes. Run off-peak.
 
 Exit code: 0 when the run finished, 1 on an operational failure (unreachable
 database or store, a failed write) or an interruption. Skips never fail the run.
