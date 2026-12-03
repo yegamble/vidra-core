@@ -4214,8 +4214,9 @@ func runMediaGCWorker(ctx context.Context, logger *slog.Logger, svc *mediagc.Ser
 		// failing or refused object sweep below (`continue`) cannot starve them.
 		// Age-bounded and name-exact, so it is safe beside live writes and other
 		// instances (see storage.Local.SweepPutTemps).
-		if n, terr := svc.SweepPutTemps(ctx); terr != nil {
-			logger.Warn("put temp sweep failed", "error", terr)
+		n, terr := svc.SweepPutTemps(ctx)
+		if terr != nil {
+			logger.Warn("put temp sweep incomplete", "error", terr, "removed", n)
 		} else if n > 0 {
 			logger.Info("removed stranded storage temp files", "removed", n)
 		}

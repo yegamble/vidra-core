@@ -230,22 +230,41 @@ func isExactPutTemp(name string) bool {
 // live Put refreshes its temp file's mtime with every chunk it writes, so only
 // a write that has not progressed for olderThan is treated as dead. Safe to run
 // concurrently from several instances and alongside live writes: a file another
-// sweeper (or a finishing Put's rename) took first is simply skipped.
+// sweeper (or a finishing Put's rename) took first is simply skipped. An
+// unreadable directory is skipped and reported in the joined error while the
+// rest of the tree is still swept; the count is always the number removed.
 func (l *Local) SweepPutTemps(ctx context.Context, olderThan time.Duration) (int, error) {
 	if olderThan <= 0 {
 		return 0, errors.New("storage: SweepPutTemps needs a positive age; zero would delete writes in flight")
 	}
 	cutoff := time.Now().Add(-olderThan)
+	// WalkDir does not descend into a root that is itself a symlink (a common
+	// deployment shape: STORAGE_LOCAL_ROOT pointing at a mounted volume), and
+	// would report an empty walk with no error: the sweep silently off. Resolve
+	// the root first. Symlinks BELOW the root are still never followed.
+	root, err := filepath.EvalSymlinks(l.root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, classifyLocal("sweep", err)
+	}
 	removed := 0
-	err := filepath.WalkDir(l.root, func(p string, d os.DirEntry, werr error) error {
+	var errs []error
+	werr := filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if werr != nil {
 			if os.IsNotExist(werr) {
 				return nil
 			}
-			return werr
-		}
-		if cerr := ctx.Err(); cerr != nil {
-			return cerr
+			// One unreadable directory must not end the sweep of the rest.
+			errs = append(errs, classifyLocal("sweep", werr))
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		// Type().IsRegular() is false for symlinks, directories and devices, so
 		// only an ordinary file can match.
@@ -254,24 +273,28 @@ func (l *Local) SweepPutTemps(ctx context.Context, olderThan time.Duration) (int
 		}
 		info, ierr := d.Info()
 		if ierr != nil {
-			if os.IsNotExist(ierr) {
-				return nil
+			if !os.IsNotExist(ierr) {
+				errs = append(errs, classifyLocal("sweep", ierr))
 			}
-			return ierr
+			return nil
 		}
 		if !info.ModTime().Before(cutoff) {
 			return nil
 		}
 		if rerr := os.Remove(p); rerr != nil {
-			if os.IsNotExist(rerr) {
-				return nil
+			if !os.IsNotExist(rerr) {
+				errs = append(errs, classifyLocal("sweep", rerr))
 			}
-			return classifyLocal("sweep", rerr)
+			return nil
 		}
 		removed++
 		return nil
 	})
-	return removed, err
+	if werr != nil {
+		errs = append(errs, werr)
+	}
+	// The count is returned with the error: a partial sweep still removed files.
+	return removed, errors.Join(errs...)
 }
 
 // ctxReader fails the next Read once ctx is done, so a long copy stops at the

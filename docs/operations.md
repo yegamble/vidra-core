@@ -382,7 +382,13 @@ a process killed mid-write (OOM kill, power loss) cannot, and its temp file
 stays. Listings, media GC and store migrations all skip the name on purpose,
 because a temp file may be a write in flight; instead the daily media-GC pass
 (run by the leader) removes any such file that has not been written to for 24
-hours, matching the exact name `.vidra-put-<16 hex>.tmp` and nothing else. With
+hours, matching the exact name `.vidra-put-<16 lowercase hex>.tmp` and nothing
+else. This sweep only runs where the media-GC worker does, so it is gated by
+`MEDIA_GC_ENABLED`. It deliberately bypasses the GC's first-tick dry run and
+its ownership and orphan-ratio rails: it is age-bounded and name-exact, and the
+names it matches are never objects. It sweeps the primary local backend only; a
+local `STORAGE_MIGRATION_TARGET` is not swept. A symlinked `STORAGE_LOCAL_ROOT`
+is followed; unreadable subdirectories are skipped and logged. With
 the api and workers stopped, any `.vidra-put-*.tmp` under the storage root is
 safe to delete by hand sooner.
 
