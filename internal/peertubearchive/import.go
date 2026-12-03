@@ -86,10 +86,14 @@ type Summary struct {
 	// ChannelImagesSet counts avatars/banners applied; ChannelImagesSkipped
 	// those named by the export but refused (not a usable image entry, wrong
 	// type, too large, out-of-bounds dimensions, scan, no storage).
-	ChannelImagesSet     int            `json:"channel_images_set"`
-	ChannelImagesSkipped int            `json:"channel_images_skipped"`
-	SettingsApplied      int            `json:"settings_applied"`
-	SkippedSections      map[string]int `json:"skipped_sections"`
+	ChannelImagesSet     int `json:"channel_images_set"`
+	ChannelImagesSkipped int `json:"channel_images_skipped"`
+	// ChannelImagesNotNormalized counts applied images stored as the archive
+	// had them because re-encoding was not possible (undecodable, too large,
+	// decoder busy). They are also in ChannelImagesSet.
+	ChannelImagesNotNormalized int            `json:"channel_images_not_normalized"`
+	SettingsApplied            int            `json:"settings_applied"`
+	SkippedSections            map[string]int `json:"skipped_sections"`
 	// ChannelsMapped lists every channel whose PeerTube name was rewritten into
 	// vidra's handle alphabet (original -> handle actually used).
 	ChannelsMapped []ChannelMapping `json:"channels_mapped"`
