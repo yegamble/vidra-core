@@ -247,7 +247,7 @@ func (r *Report) addConflict(note string) {
 // edgeCopiesLeftNote follows the count in the one Deferred line about videos a
 // re-sync withdrew without being able to purge every copy. It says what may be
 // left and what to do about it, because a count alone is not actionable.
-const edgeCopiesLeftNote = " withdrawn video(s) still have copies at the CDN edge that this import could not name to purge: stream segments and variant playlists, and where a read failed also the versioned poster and derived downloads. They are served until the edge's cache lifetime ends; purge them at the CDN (the warnings logged with video_id say which videos), or re-run once " + edgeFollowUp + " lands"
+const edgeCopiesLeftNote = " withdrawn video(s) still have copies at the CDN edge that this import could not name to purge: stream segments the destination media store could not list in full, and where a read failed also the versioned poster and derived downloads. They are served until the edge's cache lifetime ends; purge them at the CDN (the warnings logged with video_id say which videos)"
 
 // noteEdgeCopiesLeft counts one more such video. One line whose count grows,
 // not a line per video: a source that takes a thousand videos private must not

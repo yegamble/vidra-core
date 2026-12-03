@@ -29,6 +29,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -535,6 +536,27 @@ func (s *Service) Sweep(ctx context.Context, dryRun bool) (Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// PutTempMaxAge is how long a local-storage Put temp file must have sat
+// unwritten before the sweep treats it as a crash leftover. A live Put
+// refreshes the file's mtime with every chunk and is bounded by the stream
+// request budget (1h by default), so a day leaves a wide margin: an in-flight
+// write is never touched, and a stranded one is gone by the next daily pass.
+const PutTempMaxAge = 24 * time.Hour
+
+// SweepPutTemps removes `.vidra-put-*.tmp` files stranded by a process killed
+// mid-Put (local storage only; see storage.PutTempSweeper), returning how many
+// it removed. A backend with no such files is a no-op, not an error. It deletes
+// no object and consults no reference set, so it needs neither the ownership
+// gate nor the orphan breaker: the names it can match are never objects (every
+// listing skips them) and the deletion is bounded by age.
+func (s *Service) SweepPutTemps(ctx context.Context) (int, error) {
+	sw, ok := s.blobs.(storage.PutTempSweeper)
+	if !ok {
+		return 0, nil
+	}
+	return sw.SweepPutTemps(ctx, PutTempMaxAge)
 }
 
 // breakerTrips is the ratio guard: an absolute floor first (a handful of orphans

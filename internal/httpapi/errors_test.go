@@ -1,13 +1,19 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v5"
+
+	"github.com/vidra/vidra-core/internal/storage"
 )
 
 func TestErrorEnvelopeNotFound(t *testing.T) {
@@ -120,5 +126,70 @@ func TestHandleReservedRendersOneConflictForBothKinds(t *testing.T) {
 	if bodies[0].Error.Message != bodies[1].Error.Message {
 		t.Errorf("the two directions must answer identically:\n  %q\n  %q",
 			bodies[0].Error.Message, bodies[1].Error.Message)
+	}
+}
+
+// TestClientCancelIsNot5xx: a viewer's player aborting a request (HLS playlist
+// or segment, mid-read) cancels the REQUEST context, and the handler returns
+// that error. It must be recorded as 499 (client closed request), never as a
+// server 500 -- but only when the request context itself was cancelled.
+func TestClientCancelIsNot5xx(t *testing.T) {
+	const key = "web-videos/3f2b8c1e-5a47-4d9e-9b1f-0c6d2e7a8b90.mp4"
+	canceled := func(c *echo.Context) error { return fmt.Errorf("read playlist: %w", context.Canceled) }
+	cases := []struct {
+		name      string
+		handler   echo.HandlerFunc
+		cancelled bool // the CLIENT hung up (request context cancelled)
+		status    int
+		code      string
+		level     string // "" = no request-failed error line expected
+	}{
+		{"client abort", canceled, true, 499, "client_closed_request", "INFO"},
+		{"client abort wrapped in a storage.Error (the real HLS path)", func(c *echo.Context) error {
+			return &storage.Error{Class: storage.ClassUnreachable, Op: "open", Err: fmt.Errorf("get %q: %w", key, context.Canceled)}
+		}, true, 499, "client_closed_request", "INFO"},
+		{"internal cancel, client still connected", canceled, false, 500, "internal_error", "ERROR"},
+		{"request deadline stays 503", func(c *echo.Context) error {
+			return fmt.Errorf("slow: %w", context.DeadlineExceeded)
+		}, false, 503, "request_timeout", "ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			srv := New(testConfig(), nil, nil, WithLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
+			srv.echo.GET("/h", tc.handler)
+			req := httptest.NewRequest(http.MethodGet, "/h", nil)
+			if tc.cancelled {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				req = req.WithContext(ctx)
+			}
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.status)
+			}
+			var body ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if body.Error.Code != tc.code {
+				t.Errorf("code = %q, want %q", body.Error.Code, tc.code)
+			}
+			// The access-log line ("request") carries the level the status earned.
+			var got string
+			for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+				var rec map[string]any
+				if json.Unmarshal([]byte(line), &rec) == nil && rec["msg"] == "request" {
+					got, _ = rec["level"].(string)
+				}
+			}
+			if got != tc.level {
+				t.Errorf("request log level = %q, want %q\n%s", got, tc.level, logs.String())
+			}
+			if tc.status == 499 && strings.Contains(logs.String(), key) {
+				t.Errorf("a 499 log line leaked the object key:\n%s", logs.String())
+			}
+		})
 	}
 }

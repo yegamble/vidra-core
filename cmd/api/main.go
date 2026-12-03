@@ -4223,6 +4223,16 @@ func runMediaGCWorker(ctx context.Context, logger *slog.Logger, svc *mediagc.Ser
 		if !leader.IsLeader() {
 			continue
 		}
+		// Crash-stranded Put temp files go FIRST and on every leader tick, so a
+		// failing or refused object sweep below (`continue`) cannot starve them.
+		// Age-bounded and name-exact, so it is safe beside live writes and other
+		// instances (see storage.Local.SweepPutTemps).
+		n, terr := svc.SweepPutTemps(ctx)
+		if terr != nil {
+			logger.Warn("put temp sweep incomplete", "error", terr, "removed", n)
+		} else if n > 0 {
+			logger.Info("removed stranded storage temp files", "removed", n)
+		}
 		dryRun := !swept
 		res, err := svc.Sweep(ctx, dryRun)
 		if err != nil {

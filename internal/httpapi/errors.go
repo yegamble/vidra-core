@@ -159,6 +159,15 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var opl *OAuthProviderLinkedError
 	var onc *OAuthNotConfiguredError
 	switch {
+	case clientCancelled(c, err):
+		// FIRST: whatever a handler wrapped around it (a storage.Error, a driver
+		// error), the caller is gone and nothing we say reaches them. A player
+		// that seeks or tears down aborts its in-flight playlist/segment reads;
+		// those were logged and counted as 500 "context canceled", which is
+		// noise that buries real server faults. See clientCancelled for the guard.
+		status = statusClientClosedRequest
+		message = "client closed request"
+		code = "client_closed_request"
 	case errors.As(err, &oic):
 		status = http.StatusConflict
 		message = "that provider account is already connected to a different account here — sign in as that one, or disconnect it there first"
@@ -465,6 +474,36 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 		s.logger.Error("failed to write error response", "error", writeErr, "request_id", reqID)
 	}
 }
+
+// statusClientClosedRequest is nginx's non-standard 499: the client went away
+// before the response. It is a 4xx, so it is neither logged at error level nor
+// counted in the 5xx class.
+const statusClientClosedRequest = 499
+
+// clientCancelled reports whether err is the fallout of the CLIENT hanging up.
+// Both halves are required: the error chain carries context.Canceled AND the
+// request's own context is cancelled with Canceled. A cancelled internal or
+// upstream context (a worker shutting down, a dependency's own cancel) leaves
+// the request context live, so that stays a server fault. A request-deadline
+// expiry is DeadlineExceeded, never Canceled, and keeps its 503.
+func clientCancelled(c *echo.Context, err error) bool {
+	if !errors.Is(err, context.Canceled) {
+		return false
+	}
+	// requestDeadline derives the handler's context and cancels it on return,
+	// before this runs, so the derived context cannot tell a hung-up client from
+	// a finished request. It stashes the context it derived FROM, which only the
+	// connection (or the server's shutdown) cancels.
+	ctx := c.Request().Context()
+	if parent, ok := c.Get(clientContextKey).(context.Context); ok {
+		ctx = parent
+	}
+	return errors.Is(ctx.Err(), context.Canceled)
+}
+
+// clientContextKey is the echo context key requestDeadline stores the
+// pre-deadline request context under.
+const clientContextKey = "vidra.client_ctx"
 
 // DownloadBusyError renders as 503 with the stable code "download_busy": every
 // slot for building a video+audio download on request is taken. Backpressure,
