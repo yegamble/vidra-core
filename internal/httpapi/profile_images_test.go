@@ -3,10 +3,13 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,22 +124,22 @@ func registerUser(t *testing.T, srv *Server, body string) (token, userID string)
 	return ar.Token, ar.User.ID
 }
 
-// uploadImage posts a multipart "file" part to path with a bearer token.
+// uploadImage uploads a REAL image of the type filename names, since uploads
+// are decoded and re-encoded: content only seeds the pixels, so two different
+// contents store two different images. ".png" is given transparency so it is
+// stored as a PNG; ".webp" is one fixed still (Go has no WebP encoder) and is
+// stored as a JPEG. Any other extension sends content as-is — not an image.
 func uploadImage(srv *Server, path, filename, content, token string) *httptest.ResponseRecorder {
-	var body bytes.Buffer
-	w := multipart.NewWriter(&body)
-	part, _ := w.CreateFormFile("file", filename)
-	_, _ = part.Write([]byte(content))
-	_ = w.Close()
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, path, &body)
-	req.Header.Set("Content-Type", w.FormDataContentType())
-	if token != "" {
-		req.Header.Set("authorization", "Bearer "+token)
+	data := []byte(content)
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".png":
+		data = testPNG(8, 8, content)
+	case ".jpg", ".jpeg":
+		data = testJPEG(8, 8, content)
+	case ".webp":
+		data, _ = base64.StdEncoding.DecodeString(testLosslessWebPB64)
 	}
-	srv.Handler().ServeHTTP(rec, req)
-	return rec
+	return uploadImageBytes(srv, path, filename, data, token)
 }
 
 func getPath(srv *Server, path string) *httptest.ResponseRecorder {
@@ -182,8 +185,9 @@ func TestUserAvatarLifecycle(t *testing.T) {
 	if ct := g.Header().Get("Content-Type"); ct != "image/png" {
 		t.Errorf("served content-type = %q, want image/png", ct)
 	}
-	if g.Body.String() != "\x89PNG-fake" {
-		t.Errorf("served body = %q, want the uploaded bytes", g.Body.String())
+	// What is served is the stored re-encoding, and its size is what was recorded.
+	if http.DetectContentType(g.Body.Bytes()) != "image/png" || int64(g.Body.Len()) != iv.SizeBytes {
+		t.Errorf("served body = %q (%d bytes, recorded %d), want the stored PNG", g.Body.String(), g.Body.Len(), iv.SizeBytes)
 	}
 
 	// /auth/me now reports has_avatar=true (banner still false).
@@ -231,8 +235,9 @@ func TestUserBannerLifecycle(t *testing.T) {
 		t.Fatalf("set banner = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
 	g := getPath(srv, serveURL)
-	if g.Code != http.StatusOK || g.Header().Get("Content-Type") != "image/webp" {
-		t.Fatalf("banner = %d/%q, want 200/image/webp", g.Code, g.Header().Get("Content-Type"))
+	// A WebP is accepted but never stored as one: an opaque image becomes a JPEG.
+	if g.Code != http.StatusOK || g.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("banner = %d/%q, want 200/image/jpeg", g.Code, g.Header().Get("Content-Type"))
 	}
 	var me userView
 	_ = json.Unmarshal(getWithAuth(srv, "/api/v1/auth/me", tok).Body.Bytes(), &me)
@@ -349,8 +354,8 @@ func TestChannelAvatarLifecycle(t *testing.T) {
 		t.Fatalf("set channel avatar = %d, want 201; body=%s", rec.Code, rec.Body.String())
 	}
 	g := getPath(srv, "/api/v1/channels/ada/avatar")
-	if g.Code != http.StatusOK || g.Header().Get("Content-Type") != "image/webp" {
-		t.Fatalf("channel avatar = %d/%q, want 200/image/webp", g.Code, g.Header().Get("Content-Type"))
+	if g.Code != http.StatusOK || g.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("channel avatar = %d/%q, want 200/image/jpeg", g.Code, g.Header().Get("Content-Type"))
 	}
 	_ = json.Unmarshal(getPath(srv, "/api/v1/channels/ada").Body.Bytes(), &ch)
 	if ch.HasAvatar == nil || !*ch.HasAvatar {

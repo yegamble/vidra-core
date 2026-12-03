@@ -143,7 +143,8 @@ func TestUserAndChannelAvatarsRedirectToPinnedPublicIPFS(t *testing.T) {
 	if rec := uploadImage(srv, "/api/v1/channels/ada/avatar", "logo.webp", "channel-avatar", tok); rec.Code != http.StatusCreated {
 		t.Fatalf("channel avatar upload = %d; body=%s", rec.Code, rec.Body.String())
 	}
-	channelKey := "avatars/channels/" + ch.ID + ".webp"
+	// A WebP upload is stored re-encoded; this one is opaque, so as a JPEG.
+	channelKey := "avatars/channels/" + ch.ID + ".jpg"
 	mirror.assetURLs[fakeAssetLookupKey(channelKey, ipfsmirror.ClassChannelAvatar)] = testPublicAssetURL
 	rec = getPath(srv, "/api/v1/channels/ada/avatar")
 	assertIPFSRedirect(t, rec.Code, rec.Header().Get("Location"), rec.Header().Get("Cache-Control"))

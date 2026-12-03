@@ -127,6 +127,11 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var sir *SignInRequiredError
 	var tma *TooManyActiveUploadsError
 	var dbe *DownloadBusyError
+	var ibe *ImageBusyError
+	var iuf *ImageUploadInFlightError
+	// expected marks backpressure the server chose to apply: answered, counted,
+	// and not an error in the log.
+	var expected bool
 	var dua *DownloadUnavailableError
 	var cfd *ContactFormDisabledError
 	var rc *ReplaceConflictError
@@ -312,6 +317,15 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 		status = http.StatusServiceUnavailable
 		message = "too many downloads are being prepared right now; try again shortly"
 		code = "download_busy"
+	case errors.As(err, &ibe):
+		status = http.StatusServiceUnavailable
+		message = "the server is busy processing images; try again shortly"
+		code = "image_busy"
+		expected = true
+	case errors.As(err, &iuf):
+		status = http.StatusTooManyRequests
+		message = "an image upload for this account is already being processed; try again in a moment"
+		code = "image_upload_in_flight"
 	case errors.As(err, &tma):
 		status = http.StatusTooManyRequests
 		message = "you have too many uploads in progress; finish or cancel one and try again"
@@ -402,7 +416,7 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	// 5xx errors are operator-facing: log them with context and never leak a
 	// handler-provided message to the client — unless we already chose a
 	// known-safe code/message above.
-	if status >= http.StatusInternalServerError {
+	if status >= http.StatusInternalServerError && !expected {
 		// REDACTED, through the same seam the worker uses (jobstatus.RedactDetail,
 		// reused rather than reimplemented). A24 found this line writing the full
 		// object key — `storage: s3: put "web-videos/<uuid>.mp4": Access Denied.`
@@ -459,6 +473,23 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 type DownloadBusyError struct{}
 
 func (e *DownloadBusyError) Error() string { return "download busy" }
+
+// ImageBusyError renders as 503 with the stable code "image_busy": the shared
+// image-decode budget stayed full for the whole bounded wait. Backpressure, not
+// a failure — the handler sets Retry-After and counts it
+// (vidra_image_normalize_refused_total), so it is not logged as an error: under
+// load that would be two ERROR lines per turned-away upload.
+type ImageBusyError struct{}
+
+func (e *ImageBusyError) Error() string { return "image decode busy" }
+
+// ImageUploadInFlightError renders as 429 with the stable code
+// "image_upload_in_flight": this account already has an identity-image upload
+// being processed. Distinct from rate_limited — nothing is exhausted, and the
+// retry succeeds as soon as the first upload finishes.
+type ImageUploadInFlightError struct{}
+
+func (e *ImageUploadInFlightError) Error() string { return "image upload in flight" }
 
 // DownloadUnavailableError renders as 503 with the stable code
 // "download_unavailable": the video+audio file cannot be built because the

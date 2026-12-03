@@ -48,6 +48,10 @@ type Metrics struct {
 	// whose actor fetch was refused before the network. The label is a fixed
 	// seven-member reason; no host or actor ever becomes a label.
 	inboundActorFetchRefused *prometheus.CounterVec
+	// imageNormalizeRefused counts uploaded images refused instead of being
+	// re-encoded. The label is a fixed five-member reason; nothing about the
+	// upload or the uploader ever becomes a label.
+	imageNormalizeRefused *prometheus.CounterVec
 }
 
 // NewMetrics builds the RED instruments on a fresh private registry, together
@@ -83,8 +87,12 @@ func NewMetrics() *Metrics {
 			Name: "vidra_federation_inbound_actor_fetch_refused_total",
 			Help: "Federation inbox signature-path requests whose actor fetch was refused before the network, by reason.",
 		}, []string{"reason"}),
+		imageNormalizeRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "vidra_image_normalize_refused_total",
+			Help: "Uploaded images refused instead of being re-encoded for storage, by reason.",
+		}, []string{"reason"}),
 	}
-	reg.MustRegister(m.requests, m.duration, m.searchEnqueueFailures, m.searchDeadLetters, m.qoeDrops, m.inboundActorFetchRefused)
+	reg.MustRegister(m.requests, m.duration, m.searchEnqueueFailures, m.searchDeadLetters, m.qoeDrops, m.inboundActorFetchRefused, m.imageNormalizeRefused)
 	reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
@@ -455,4 +463,12 @@ func statusClass(code int) string {
 // blocked_host — a fixed set).
 func (m *Metrics) IncInboundActorFetchRefused(reason string) {
 	m.inboundActorFetchRefused.WithLabelValues(reason).Inc()
+}
+
+// IncImageNormalizeRefused counts one uploaded image refused instead of being
+// re-encoded, by reason (too_large | unsupported | busy | account_in_flight |
+// error — a fixed set). A sustained "busy" means the decode budget is the
+// bottleneck; "account_in_flight" is one account uploading in parallel.
+func (m *Metrics) IncImageNormalizeRefused(reason string) {
+	m.imageNormalizeRefused.WithLabelValues(reason).Inc()
 }
