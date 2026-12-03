@@ -184,19 +184,46 @@ func TestPeerTubeImportPurgesTheActorImagesAResyncReplaces(t *testing.T) {
 	var (
 		mu    sync.Mutex
 		calls []edgePurgeCall
-		sizes = map[string]int64{} // what ANOTHER connection read when the purge fired
+		sizes = map[string]int64{} // path -> what ANOTHER connection read for THAT slot when it was purged
 	)
-	record := func(_ context.Context, paths []string, complete bool) {
-		var avatar int64
-		// The pool, not the importer's transaction: only committed rows show.
-		if err := dest.QueryRow(ctx, `SELECT size_bytes FROM user_images
-			WHERE kind='avatar' AND user_id=(SELECT id FROM users WHERE username='alice')`).Scan(&avatar); err != nil {
+	// slotSize is the committed size of the one image slot a purged path names.
+	// Per slot, not one fixed row: the three replacements run on concurrent
+	// workers, so the banner's purge can legitimately fire before the avatar's
+	// row is written, and only its own slot says whether ITS purge followed ITS
+	// write.
+	slotSize := func(mediaPath string) int64 {
+		var size int64
+		var err error
+		switch {
+		case strings.HasSuffix(mediaPath, "/avatar") && strings.Contains(mediaPath, "/users/"):
+			err = dest.QueryRow(ctx, `SELECT size_bytes FROM user_images WHERE kind='avatar'
+				AND user_id=(SELECT id FROM users WHERE username='alice')`).Scan(&size)
+		case strings.HasSuffix(mediaPath, "/banner") && strings.Contains(mediaPath, "/users/"):
+			err = dest.QueryRow(ctx, `SELECT size_bytes FROM user_images WHERE kind='banner'
+				AND user_id=(SELECT id FROM users WHERE username='alice')`).Scan(&size)
+		case strings.HasSuffix(mediaPath, "/channels/alice_channel/avatar"):
+			err = dest.QueryRow(ctx, `SELECT size_bytes FROM channel_images WHERE kind='avatar'
+				AND channel_id=(SELECT id FROM channels WHERE handle='alice_channel')`).Scan(&size)
+		default:
+			t.Errorf("purged an unexpected path %s", mediaPath)
+		}
+		if err != nil {
 			t.Errorf("read the destination from inside the purge hook: %v", err)
+		}
+		return size
+	}
+	record := func(_ context.Context, paths []string, complete bool) {
+		// The pool, not the importer's transaction: only committed rows show.
+		seen := make(map[string]int64, len(paths))
+		for _, p := range paths {
+			seen[p] = slotSize(p)
 		}
 		mu.Lock()
 		defer mu.Unlock()
 		calls = append(calls, edgePurgeCall{paths: slices.Clone(paths), complete: complete})
-		sizes[strings.Join(paths, ",")] = avatar
+		for p, n := range seen {
+			sizes[p] = n
+		}
 	}
 	var version int
 	run := func(what string, hooked bool) []edgePurgeCall {
@@ -270,9 +297,11 @@ func TestPeerTubeImportPurgesTheActorImagesAResyncReplaces(t *testing.T) {
 		t.Fatalf("avatar size %d -> %d (%v): the image was not replaced, so the purge describes nothing", before, after, err)
 	}
 	mu.Lock()
-	for key, seen := range sizes {
-		if seen != after {
-			t.Errorf("when %q was purged another connection read avatar size %d, want the replacement's %d: the purge must follow the write", key, seen, after)
+	for mediaPath, seen := range sizes {
+		// slotSize reads the committed row now that the run is over: the slot's
+		// replacement size. What the hook saw at purge time must already be it.
+		if want := slotSize(mediaPath); seen != want {
+			t.Errorf("when %q was purged another connection read size %d for that slot, want the replacement's %d: the purge must follow the write", mediaPath, seen, want)
 		}
 	}
 	mu.Unlock()
