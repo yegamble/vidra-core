@@ -93,6 +93,7 @@ func TestAddHLSTreePathsNeverClaimsCompleteWithoutEnumerating(t *testing.T) {
 	// Generation 0 is the legacy in-place layout, so a later generation sits
 	// under it; its children carry an unrecorded ?v= tag and cannot be named.
 	got, complete := collect(t, fakeLister{keys: []string{
+		prefix + "master.m3u8",
 		prefix + "720p/seg_0.ts",
 		prefix + "r1/720p/seg_0.ts",
 	}}, tree)
@@ -103,6 +104,7 @@ func TestAddHLSTreePathsNeverClaimsCompleteWithoutEnumerating(t *testing.T) {
 	sp2 := nativePlaylist(id, 2)
 	tree2, _ := HLSTreeFor(id, sp2)
 	_, complete = collect(t, fakeLister{keys: []string{
+		media.HLSPrefixForGeneration(id, 2) + "/master.m3u8",
 		media.HLSPrefixForGeneration(id, 2) + "/720p/seg_0.ts",
 		prefix + "720p/seg_0.ts",
 	}}, tree2)
@@ -114,7 +116,7 @@ func TestAddHLSTreePathsNeverClaimsCompleteWithoutEnumerating(t *testing.T) {
 func TestAddHLSTreePathsReportsTheCapAsIncomplete(t *testing.T) {
 	id := uuid.New()
 	tree, _ := HLSTreeFor(id, nativePlaylist(id, 0))
-	var keys []string
+	keys := []string{media.HLSKeyPrefix(id) + "/master.m3u8"}
 	for i := 0; i < MaxVideoPurgePaths+10; i++ {
 		keys = append(keys, fmt.Sprintf("%s/720p/seg_%d.ts", media.HLSKeyPrefix(id), i))
 	}
@@ -164,7 +166,7 @@ func TestVideoPathsWithTree(t *testing.T) {
 	id := uuid.New()
 	sp := nativePlaylist(id, 0)
 	seg := mediaroute.HLSChild(id, "720p/seg_0.ts", HLSCacheVersion(sp))
-	lister := fakeLister{keys: []string{media.HLSKeyPrefix(id) + "/720p/seg_0.ts"}}
+	lister := fakeLister{keys: []string{media.HLSKeyPrefix(id) + "/master.m3u8", media.HLSKeyPrefix(id) + "/720p/seg_0.ts"}}
 	facts := func(plErr error) fakeTreeFacts {
 		return fakeTreeFacts{
 			fakeVideoFacts: fakeVideoFacts{facts: sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true, RenditionHeights: []int32{720}}},
@@ -198,5 +200,49 @@ func TestVideoPathsWithTree(t *testing.T) {
 	noLadder := fakeTreeFacts{fakeVideoFacts: fakeVideoFacts{}}
 	if _, complete, err := VideoPathsWithTree(context.Background(), noLadder, nil, id); err != nil || !complete {
 		t.Errorf("no ladder: complete=%v err=%v, want complete=true", complete, err)
+	}
+}
+
+// ListKeys answers a prefix that holds nothing — or a store that is not the one
+// the API serves from — with no keys and no error. That is not an enumerated
+// tree: the master the row names was never seen, so the set is incomplete.
+func TestAddHLSTreePathsEmptyListingIsNotComplete(t *testing.T) {
+	id := uuid.New()
+	tree, _ := HLSTreeFor(id, nativePlaylist(id, 0))
+	got, complete := collect(t, fakeLister{}, tree)
+	if complete || len(got) != 0 {
+		t.Errorf("empty listing: got %v complete=%v, want nothing and complete=false", got, complete)
+	}
+	// Segments present but the master missing is the same wrong-store signal.
+	prefix := media.HLSKeyPrefix(id) + "/"
+	if _, complete := collect(t, fakeLister{keys: []string{prefix + "720p/seg_0.ts"}}, tree); complete {
+		t.Error("a listing without the master reported complete")
+	}
+}
+
+func TestVideoPathsWithTreeIsCompleteWhenTheMasterKeyHasNoDirectory(t *testing.T) {
+	id := uuid.New()
+	f := fakeTreeFacts{
+		fakeVideoFacts: fakeVideoFacts{facts: sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true}},
+		playlist:       sqlcgen.StreamingPlaylist{VideoID: id, MasterKey: "master.m3u8"},
+	}
+	if _, complete, err := VideoPathsWithTree(context.Background(), f, nil, id); err != nil || !complete {
+		t.Errorf("complete=%v err=%v; a master with no directory names no tree, so nothing is left unnamed", complete, err)
+	}
+}
+
+func TestVideoPathsWithTreeCapOnRecordedPathsIsIncomplete(t *testing.T) {
+	id := uuid.New()
+	heights := make([]int32, MaxVideoPurgePaths) // two URLs per rung blows the cap
+	for i := range heights {
+		heights[i] = int32(i + 1)
+	}
+	f := fakeTreeFacts{
+		fakeVideoFacts: fakeVideoFacts{facts: sqlcgen.ListVideoDownloadFactsRow{HasPlaylist: true, RenditionHeights: heights}},
+		playlist:       nativePlaylist(id, 0),
+	}
+	paths, complete, err := VideoPathsWithTree(context.Background(), f, fakeLister{}, id)
+	if err != nil || complete || len(paths) != MaxVideoPurgePaths {
+		t.Errorf("paths=%d complete=%v err=%v, want exactly the cap and complete=false", len(paths), complete, err)
 	}
 }

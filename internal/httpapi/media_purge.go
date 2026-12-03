@@ -572,7 +572,7 @@ func (s *Server) expandSnapshotPaths(ctx context.Context, snap edgePurgeSnapshot
 // everything it could name still says it might not have been enough.
 //
 // BOUNDED BY CONSTRUCTION: one snapshot per video, each already capped at
-// maxVideoPurgePaths, and the whole set capped again when it is enqueued. The
+// cdnpurge.MaxVideoPurgePaths, and the whole set capped again when it is enqueued. The
 // reads are gated on a CDN being configured, so a default install pays nothing
 // for this on every account deletion.
 func (s *Server) accountEdgePurgePaths(ctx context.Context, userID uuid.UUID) ([]string, bool) {

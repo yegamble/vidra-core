@@ -266,7 +266,7 @@ func TestWithdrawnVideoPathsOnlyClaimsCompleteWhenTheTreeWasListed(t *testing.T)
 
 	var calls [][]string
 	im, _ := edgePurgeTestImporter(&calls)
-	im.destMedia = listingBackend{keys: []string{seg}}
+	im.destMedia = listingBackend{keys: []string{facts.playlist.MasterKey, seg}}
 	w := im.withdrawnVideoPaths(context.Background(), facts, id, true, false)
 	if !w.complete || !slices.Contains(w.paths, mediaroute.HLSChild(id, "720p/seg_0.ts", cdnpurge.HLSCacheVersion(facts.playlist))) {
 		t.Errorf("listed tree: complete=%v paths=%v, want complete with the segment named", w.complete, w.paths)

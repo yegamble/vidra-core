@@ -84,6 +84,12 @@ type HLSTree struct {
 	// master key. Only keys under it are reachable at a URL today, because the
 	// route resolves every request through the recorded master key.
 	ServedPrefix string
+	// MasterKey is the promoted playlist's master key. ListKeys answers a prefix
+	// that does not exist — or one in a DIFFERENT store than the API serves from —
+	// with no keys and no error, so an empty listing proves nothing. The
+	// master is the one object a ladder always has; AddHLSTreePaths requires to
+	// SEE it before it will call a tree enumerated.
+	MasterKey string
 	// Version is the ?v= generation tag the promoted tree's children are
 	// requested with, and therefore cached under.
 	Version string
@@ -111,6 +117,7 @@ func HLSTreeFor(videoID uuid.UUID, sp sqlcgen.StreamingPlaylist) (HLSTree, bool)
 		VideoID:      videoID,
 		ListPrefix:   media.HLSKeyPrefix(videoID),
 		ServedPrefix: served,
+		MasterKey:    sp.MasterKey,
 		Version:      HLSCacheVersion(sp),
 	}
 	// A PeerTube-imported ladder does NOT live under this video's id — it keeps
@@ -143,6 +150,9 @@ func HLSCacheVersion(sp sqlcgen.StreamingPlaylist) string {
 //
 //   - there is no lister, or the listing failed (an unlistable tree has not
 //     been enumerated, whatever the error was);
+//   - the promoted master key is not in the listing: the listing came from a
+//     store (or prefix) that does not hold this ladder, so it enumerated
+//     nothing, however many keys or none it returned;
 //   - add refused a path because the cap was hit;
 //   - A SUPERSEDED GENERATION IS STILL IN THE STORE. Its children were served
 //     at the same paths as today's under a DIFFERENT ?v= tag, and that tag is
@@ -165,8 +175,12 @@ func AddHLSTreePaths(ctx context.Context, lister storage.ObjectLister, tree HLST
 		return false
 	}
 	complete = true
+	sawMaster := false
 	servedPrefix := strings.TrimSuffix(tree.ServedPrefix, "/") + "/"
 	for _, key := range listed {
+		if key == tree.MasterKey {
+			sawMaster = true
+		}
 		if !strings.HasPrefix(key, servedPrefix) {
 			// A key outside the promoted generation's own directory —
 			// which is what a SUPERSEDED generation looks like when the
@@ -195,7 +209,7 @@ func AddHLSTreePaths(ctx context.Context, lister storage.ObjectLister, tree HLST
 			return false
 		}
 	}
-	return complete
+	return complete && sawMaster
 }
 
 // supersededGenerationKey reports that a key under the promoted generation's own
