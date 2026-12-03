@@ -483,6 +483,24 @@ func (f *fakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcgen.Vi
 	return slices.Clone(f.files[id]), nil
 }
 
+func (f *fakeRepo) ListNewestThumbnailSHA256s(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListNewestThumbnailSHA256sRow, error) {
+	var out []sqlcgen.ListNewestThumbnailSHA256sRow
+	for _, id := range ids {
+		var newest sqlcgen.VideoFile
+		found := false
+		for _, vf := range f.files[id] {
+			if vf.Kind == "thumbnail" && (!found || vf.CreatedAt.After(newest.CreatedAt) ||
+				vf.CreatedAt.Equal(newest.CreatedAt) && vf.ID.String() > newest.ID.String()) {
+				newest, found = vf, true
+			}
+		}
+		if found {
+			out = append(out, sqlcgen.ListNewestThumbnailSHA256sRow{VideoID: id, Sha256: newest.Sha256})
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeRepo) GetVideoFileByKind(_ context.Context, a sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
 	// fileByKindErr injects a TRANSIENT failure (never a miss): callers now have
 	// to tell "there is no such row" apart from "I could not find out", so the

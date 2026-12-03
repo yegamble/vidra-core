@@ -194,6 +194,42 @@ func (q *Queries) GetVideoFileSHA256ByStorageKey(ctx context.Context, storageKey
 	return sha256, err
 }
 
+const listNewestThumbnailSHA256s = `-- name: ListNewestThumbnailSHA256s :many
+SELECT DISTINCT ON (video_id) video_id, sha256
+FROM video_files
+WHERE video_id = ANY($1::uuid[]) AND kind = 'thumbnail'
+ORDER BY video_id, created_at DESC, id DESC
+`
+
+type ListNewestThumbnailSHA256sRow struct {
+	VideoID uuid.UUID `json:"video_id"`
+	Sha256  string    `json:"sha256"`
+}
+
+// The digest of each given video's NEWEST poster row, in ONE round trip for a
+// whole page of cards (never one lookup per card). Newest by the order
+// GetVideoFileByKind uses, so a card names the very poster the thumbnail route
+// serves. A video with no poster row is simply absent from the result.
+func (q *Queries) ListNewestThumbnailSHA256s(ctx context.Context, videoIds []uuid.UUID) ([]ListNewestThumbnailSHA256sRow, error) {
+	rows, err := q.db.Query(ctx, listNewestThumbnailSHA256s, videoIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNewestThumbnailSHA256sRow
+	for rows.Next() {
+		var i ListNewestThumbnailSHA256sRow
+		if err := rows.Scan(&i.VideoID, &i.Sha256); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnhashedVideoFiles = `-- name: ListUnhashedVideoFiles :many
 SELECT id, storage_key
 FROM video_files

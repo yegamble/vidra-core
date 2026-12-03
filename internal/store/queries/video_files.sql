@@ -19,6 +19,16 @@ WHERE video_id = $1 AND kind = $2
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
 
+-- name: ListNewestThumbnailSHA256s :many
+-- The digest of each given video's NEWEST poster row, in ONE round trip for a
+-- whole page of cards (never one lookup per card). Newest by the order
+-- GetVideoFileByKind uses, so a card names the very poster the thumbnail route
+-- serves. A video with no poster row is simply absent from the result.
+SELECT DISTINCT ON (video_id) video_id, sha256
+FROM video_files
+WHERE video_id = ANY(sqlc.arg(video_ids)::uuid[]) AND kind = 'thumbnail'
+ORDER BY video_id, created_at DESC, id DESC;
+
 -- name: ListUnhashedVideoFiles :many
 -- The content-hash backfill's scan: the oldest rows still carrying the empty
 -- (not-computed) state, in batches. Served by video_files_unhashed_idx. A plain

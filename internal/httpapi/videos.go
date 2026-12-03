@@ -211,6 +211,12 @@ type videoView struct {
 	// which do not look it up); when set it reports whether a poster image is
 	// available at GET /videos/{id}/thumbnail.
 	HasThumbnail *bool `json:"has_thumbnail,omitempty"`
+	// ThumbnailVersion is an opaque token naming the poster's current bytes:
+	// append it as ?v= to the thumbnail URL and the URL is cacheable for a long
+	// time. Empty/omitted when the video has no hashed poster or is not publicly
+	// viewable (private, unlisted, unpublished, blocked, behind the sensitive
+	// wall) — the client then uses the bare, short-lived URL.
+	ThumbnailVersion string `json:"thumbnail_version,omitempty"`
 	// SignInRequired is set on a LISTED sensitive video for a caller without
 	// an account while sensitive_anonymous_access is sign_in: opening it
 	// answers 401 sign_in_required, and its poster is withheld
@@ -555,6 +561,51 @@ func (s *Server) attachIPFSPinned(ctx context.Context, views []videoView) {
 	}
 }
 
+// attachThumbnailVersions sets thumbnail_version on each LOCAL card whose video
+// is edge-eligible (videoEdgeEligible — the same fence that decides whether the
+// poster bytes may be handed to a shared cache), resolved in one batched query
+// for the whole page. A lookup failure leaves every card unversioned.
+func (s *Server) attachThumbnailVersions(ctx context.Context, views []videoView) {
+	if s.videosvc == nil {
+		return
+	}
+	var ids []uuid.UUID
+	idx := map[uuid.UUID][]int{}
+	for i := range views {
+		v := &views[i]
+		if v.Remote || v.Blocked || !s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive) {
+			continue
+		}
+		if id, err := uuid.Parse(v.ID); err == nil {
+			if _, seen := idx[id]; !seen {
+				ids = append(ids, id)
+			}
+			idx[id] = append(idx[id], i)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	versions, err := s.videosvc.NewestThumbnailVersions(ctx, ids)
+	if err != nil {
+		s.logger.WarnContext(ctx, "poster version lookup failed", "error", err)
+		return
+	}
+	for id, ver := range versions {
+		for _, i := range idx[id] {
+			views[i].ThumbnailVersion = ver
+		}
+	}
+}
+
+// videoBlocked reports whether a moderator has taken the video down.
+func (s *Server) videoBlocked(ctx context.Context, id uuid.UUID) (bool, error) {
+	if s.moderationsvc == nil {
+		return false, nil
+	}
+	return s.moderationsvc.IsBlocked(ctx, id)
+}
+
 // handleGetVideo returns a video by id. Runs behind optionalAuth: public and
 // unlisted videos are visible to anyone with the link; private/non-public-state
 // videos are visible to their owner and to moderators/admins managing local
@@ -642,6 +693,13 @@ func (s *Server) respondVideo(c *echo.Context, id uuid.UUID) error {
 	}
 	has := s.videosvc.HasThumbnail(c.Request().Context(), id)
 	view.HasThumbnail = &has
+	// A moderator's block lives in the moderation table, not in privacy/state,
+	// and staff (and the list views) can still read a blocked video.
+	if blocked, berr := s.videoBlocked(c.Request().Context(), id); has && !blocked && berr == nil {
+		one := []videoView{view}
+		s.attachThumbnailVersions(c.Request().Context(), one)
+		view.ThumbnailVersion = one[0].ThumbnailVersion
+	}
 	hasSB := s.videosvc.HasStoryboard(c.Request().Context(), id)
 	view.HasStoryboard = &hasSB
 	hasCh := s.videosvc.HasChapters(c.Request().Context(), id)
@@ -810,7 +868,7 @@ func (s *Server) handleListPublicVideos(c *echo.Context) error {
 		views = append(views, feedItemView(it))
 	}
 	s.attachIPFSPinned(c.Request().Context(), views)
-	s.gateCards(anonymousCaller(c), views)
+	s.gateCards(c.Request().Context(), anonymousCaller(c), views)
 	return c.JSON(http.StatusOK, videoFeedResponse{Videos: views, Sort: sort, Scope: scope, pageMeta: page.meta(total)})
 }
 
@@ -832,7 +890,7 @@ func (s *Server) handleListSubscriptionVideos(c *echo.Context) error {
 		views = append(views, feedItemView(it))
 	}
 	s.attachIPFSPinned(c.Request().Context(), views)
-	s.gateCards(anonymousCaller(c), views)
+	s.gateCards(c.Request().Context(), anonymousCaller(c), views)
 	return c.JSON(http.StatusOK, videoFeedResponse{Videos: views, Sort: "recent", pageMeta: page.meta(total)})
 }
 
@@ -1005,7 +1063,7 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 		}
 	}
 	s.attachIPFSPinned(c.Request().Context(), views)
-	s.gateCards(anonymousCaller(c), views)
+	s.gateCards(c.Request().Context(), anonymousCaller(c), views)
 	// Additive: record the search as a behavioural event (async via the outbox).
 	s.emitSearchSubmitted(c, q, len(views), source)
 	resp := videoSearchResponse{
@@ -1106,7 +1164,7 @@ func (s *Server) handleListChannelVideos(c *echo.Context) error {
 		views = append(views, feedItemView(it))
 	}
 	s.attachIPFSPinned(c.Request().Context(), views)
-	s.gateCards(anonymousCaller(c), views)
+	s.gateCards(c.Request().Context(), anonymousCaller(c), views)
 	return c.JSON(http.StatusOK, videoListResponse{Videos: views, pageMeta: page.meta(total)})
 }
 
