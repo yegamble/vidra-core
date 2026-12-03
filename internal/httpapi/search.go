@@ -364,7 +364,7 @@ func (s *Server) hydrateRankedRecs(ctx context.Context, items []searchclient.Rec
 		views = append(views, feedItemView(it))
 	}
 	s.attachIPFSPinned(ctx, views)
-	s.gateCards(!authed, views)
+	s.gateCards(ctx, !authed, views)
 	out := make([]recItemView, 0, len(views))
 	for i := range views {
 		id, _ := uuid.Parse(views[i].ID)
@@ -456,7 +456,7 @@ func (s *Server) homeRecommendationsFallback(c *echo.Context, limit int, viewerI
 		views = append(views, feedItemView(it))
 	}
 	s.attachIPFSPinned(ctx, views)
-	s.gateCards(anonymousCaller(c), views)
+	s.gateCards(ctx, anonymousCaller(c), views)
 	out := make([]recItemView, 0, len(views))
 	for i := range views {
 		out = append(out, recItemView{videoView: views[i], Reason: "trending"})
@@ -516,7 +516,7 @@ func (s *Server) videoRecommendationsFallback(c *echo.Context, id uuid.UUID, lim
 		views = append(views, feedItemView(it))
 	}
 	s.attachIPFSPinned(ctx, views)
-	s.gateCards(anonymousCaller(c), views)
+	s.gateCards(ctx, anonymousCaller(c), views)
 	out := make([]recItemView, 0, len(views))
 	for i := range views {
 		out = append(out, recItemView{videoView: views[i], Reason: "related"})

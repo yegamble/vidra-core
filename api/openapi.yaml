@@ -22497,6 +22497,16 @@ components:
           description: >-
             Whether a poster image is available at GET /videos/{id}/thumbnail.
             Present on the detail endpoint; omitted on list/feed views.
+        thumbnail_version:
+          type: string
+          description: >-
+            Opaque token naming the poster's current bytes. Append it as `?v=`
+            to the thumbnail URL (`/videos/{id}/thumbnail?v=<token>`) to get a
+            URL whose bytes never change, which caches for a long time. Absent
+            or empty means use the bare thumbnail URL: the video has no poster,
+            the poster has no recorded hash, or the video is not publicly
+            viewable (private, unlisted, unpublished, blocked, or behind the
+            sensitive sign-in wall). Present on detail and card views alike.
         sign_in_required:
           type: boolean
           description: >-

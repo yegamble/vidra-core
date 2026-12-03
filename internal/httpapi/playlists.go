@@ -269,7 +269,7 @@ func (s *Server) handleGetPlaylist(c *echo.Context) error {
 	for _, it := range items {
 		videos = append(videos, playlistCardView(it))
 	}
-	s.gateCards(anonymousCaller(c), videos)
+	s.gateCards(c.Request().Context(), anonymousCaller(c), videos)
 	// The header count must match the tiles under it. GetPlaylistByID's count is
 	// viewer-independent (it cannot apply the per-viewer sensitive policy), so on
 	// THIS route it is replaced by the filtered total.

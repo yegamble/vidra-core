@@ -179,6 +179,7 @@ type Repository interface {
 	CreateVideoFile(ctx context.Context, arg sqlcgen.CreateVideoFileParams) (sqlcgen.VideoFile, error)
 	GetVideoFileByKind(ctx context.Context, arg sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error)
 	ListVideoFiles(ctx context.Context, videoID uuid.UUID) ([]sqlcgen.VideoFile, error)
+	ListNewestThumbnailSHA256s(ctx context.Context, videoIDs []uuid.UUID) ([]sqlcgen.ListNewestThumbnailSHA256sRow, error)
 	DeleteOtherVideoFilesByKindReturningSHA256(ctx context.Context, arg sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error)
 	DeleteVideoFilesByVideoAndKind(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindParams) error
 	DeleteVideoFilesByVideoAndKindReturningSHA256(ctx context.Context, arg sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error)
@@ -671,6 +672,24 @@ func (s *Service) ThumbnailVersion(ctx context.Context, videoID uuid.UUID) strin
 		return ""
 	}
 	return mediaroute.ThumbnailVersion(f.Sha256)
+}
+
+// NewestThumbnailVersions is ThumbnailVersion for a whole page of videos in ONE
+// query: video id -> the version token of its newest poster row. A video with no
+// poster, or whose newest poster has no usable hash, is absent. The error is
+// returned so the caller can tell "none" from "could not find out".
+func (s *Service) NewestThumbnailVersions(ctx context.Context, videoIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	rows, err := s.repo.ListNewestThumbnailSHA256s(ctx, videoIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]string, len(rows))
+	for _, r := range rows {
+		if v := mediaroute.ThumbnailVersion(r.Sha256); v != "" {
+			out[r.VideoID] = v
+		}
+	}
+	return out, nil
 }
 
 // ThumbnailVersions is ThumbnailVersion for EVERY poster row the video holds:
