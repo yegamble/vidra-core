@@ -37,8 +37,10 @@
 //   - Count refusals by reason (a metric per sentinel) so abuse is visible.
 //   - Any x/image or toolchain bump must re-run `make test-alloc`: the weight
 //     figures are measured against those decoders.
-//   - Adding a decoder or output format requires extending TestAllocWithinWeight
-//     with its worst shapes first.
+//   - Adding a decoder, output format or shape family requires extending
+//     TestAllocWithinWeight with its worst shapes first, including a size just
+//     over 1.25x each class bound, where the resize pre-pass runs with the
+//     thinnest margin.
 //   - Admission is FIFO, so one large job delays the small ones queued behind it.
 //     Worst admitted wall time, one image each, measured on an Apple M2 at a
 //     quiet load average of ~3: about 1.4 s for a 25 MP noise baseline JPEG or 8-bit
@@ -71,10 +73,14 @@
 //     of weight for coding structures its bitstream can allocate however small
 //     it is (the smallest such file weighs ~45 MiB, so about 11 are in flight in
 //     the default budget), plus a kept-group term that grows with its tile count
-//     to ~250 MiB: a lossless or transparent WebP of roughly 200x200 px or more
-//     is therefore processed one at a time. The largest admitted is about
-//     13.7 MP as Avatar/Logo, 10.6 MP as Poster/Cover and 6.1 MP as Banner;
-//     lossy WebP without alpha is admitted up to 25 MP.
+//     (4x4-pixel tiles) and saturates at ~250 MiB from 201x201 px square: a
+//     lossless or transparent WebP at or above that is processed one at a time.
+//     The largest admitted square (computed from the weight function) is about
+//     3680x3680 (13.5 MP) as Avatar/Logo, 3472x3472 (12.1 MP) as Poster/Cover and
+//     2048x2048 (4.2 MP) as Banner. The limit depends on aspect ratio (16:9:
+//     14.1 / 9.8 / 3.4 MP) and is not monotone for Banner, whose resize cost
+//     changes shape at the pre-shrink threshold. Lossy WebP without alpha is
+//     admitted up to 25 MP.
 package imagenorm
 
 import (
@@ -263,7 +269,11 @@ func scale(img image.Image, tw, th int) image.Image {
 	b := img.Bounds()
 	if b.Dx() > tw*5/4 || b.Dy() > th*5/4 {
 		pw, ph := min(b.Dx(), tw*5/4), min(b.Dy(), th*5/4)
-		pre := image.NewNRGBA(image.Rect(0, 0, pw, ph))
+		// RGBA, not NRGBA: x/image/draw has a no-allocation fast path into an
+		// *image.RGBA destination for every source type, but into NRGBA it sets
+		// pixels one at a time through interfaces (~16 B per output pixel). The
+		// intermediate is therefore premultiplied; the final NRGBA step undoes it.
+		pre := image.NewRGBA(image.Rect(0, 0, pw, ph))
 		xdraw.ApproxBiLinear.Scale(pre, pre.Bounds(), img, b, xdraw.Src, nil)
 		img, b = pre, pre.Bounds()
 	}

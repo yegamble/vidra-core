@@ -683,3 +683,23 @@ func TestWebPGroupTermSurvivesInsertedChunks(t *testing.T) {
 		}
 	}
 }
+
+// The pre-shrink intermediate is premultiplied, so a semi-transparent image must
+// come out of the resized path with its colour and alpha intact (within the
+// rounding a premultiplied 8-bit step costs).
+func TestResizeKeepsSemiTransparentColour(t *testing.T) {
+	r := mustNormalize(t, Poster, encPNG(t, quadrant(2000, 1200, 100)))
+	if r.ContentType != "image/png" || r.Width != 1200 || r.Height != 720 {
+		t.Fatalf("%s %dx%d", r.ContentType, r.Width, r.Height)
+	}
+	img := decodeDims(t, r)
+	near := func(x, y int, want color.NRGBA) {
+		got := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+		d := func(a, b uint8) int { return max(int(a)-int(b), int(b)-int(a)) }
+		if d(got.R, want.R) > 4 || d(got.G, want.G) > 4 || d(got.B, want.B) > 4 || d(got.A, want.A) > 1 {
+			t.Errorf("(%d,%d) = %+v, want about %+v", x, y, got, want)
+		}
+	}
+	near(20, 20, color.NRGBA{255, 0, 0, 100})   // the red block
+	near(900, 500, color.NRGBA{0, 0, 255, 100}) // the blue field
+}

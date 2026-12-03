@@ -101,6 +101,27 @@ func TestAllocWithinWeight(t *testing.T) {
 	rand.New(rand.NewSource(6)).Read(n8.Pix)
 	n8.Pix[3] = 7
 	srcs["gen-png8-rgba-noise"] = encPNG(t, n8)
+	// The pre-shrink rule for every new shape family: add a size just over 1.25x a
+	// class bound (2561x2561 over Banner, 1601x901 over Poster/Cover, 641x641 over
+	// Avatar/Logo), where the cheap first reduction runs with the thinnest decode
+	// margin. The committed over_* JPEGs are 4:4:4, baseline and progressive;
+	// each is also tried RGB-encoded (late Adobe transform 0) and rotated.
+	for _, d := range [][2]int{{2561, 2561}, {1601, 901}, {641, 641}} {
+		s := fmt.Sprintf("%dx%d", d[0], d[1])
+		for _, kind := range []string{"base444", "prog444"} {
+			j := srcs[fmt.Sprintf("over_%s_%s.jpg", kind, s)]
+			srcs["gen-over-"+kind+"-rgb-"+s] = lateAdobe(j)
+			srcs["gen-over-"+kind+"-rgb-o3-"+s] = spliceAfterSOI(lateAdobe(j), exifSegment(3, binary.BigEndian))
+			srcs["gen-over-"+kind+"-rgb-o6-"+s] = spliceAfterSOI(lateAdobe(j), exifSegment(6, binary.BigEndian))
+			srcs["gen-over-"+kind+"-o6-"+s] = spliceAfterSOI(j, exifSegment(6, binary.BigEndian))
+		}
+		y := encJPEG(t, quadrant(d[0], d[1], 255))
+		srcs["gen-over-jpeg420-"+s] = y
+		srcs["gen-over-jpeg420-o6-"+s] = spliceAfterSOI(y, exifSegment(6, binary.BigEndian))
+		srcs["gen-over-png-"+s] = encPNG(t, quadrant(d[0], d[1], 255))
+		srcs["gen-over-png-rgba-"+s] = encPNG(t, quadrant(d[0], d[1], 100))
+		srcs["gen-over-png16-rgba-noise-"+s] = rawPNG(d[0], d[1], 6, 16, 8, false, nil, noiseSample(9, 8, 6))
+	}
 	// Ordinary maximum inputs: 25 MP must fit the default budget as every class.
 	var pb bytes.Buffer
 	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&pb, quadrant(5000, 5000, 255)); err != nil {
