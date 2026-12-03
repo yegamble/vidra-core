@@ -296,6 +296,9 @@ func TestImportChannelImagesUndecodableImageIsStoredAsIsAndEntityStillImported(t
 	if sum.ChannelImagesSet != 1 || sum.ChannelImagesSkipped != 0 {
 		t.Fatalf("a normalise failure must not skip the image: %+v", sum)
 	}
+	if sum.ChannelImagesNotNormalized != 1 {
+		t.Fatalf("ChannelImagesNotNormalized = %d, want 1: %+v", sum.ChannelImagesNotNormalized, sum)
+	}
 	if got := storedBytes(imgs); !bytes.Equal(got, broken) {
 		t.Fatal("the original bytes must be stored when normalising fails")
 	}

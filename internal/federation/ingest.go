@@ -379,6 +379,17 @@ func (s *Service) fetchVideoObject(ctx context.Context, objectURL string) (apVid
 	return obj, nil
 }
 
+// Remote posters are normalised inline on the delivery's goroutine, so the
+// normalise is bounded tightly: at most remoteThumbGateSize at once (the rest
+// keep the original, never wait) and remoteThumbWait for the shared budget.
+// Vars so tests can fill the gate or shorten the wait.
+const remoteThumbGateSize = 2
+
+var (
+	remoteThumbGate = imagenorm.NewGate(remoteThumbGateSize)
+	remoteThumbWait = 2 * time.Second
+)
+
 // cacheRemoteThumbnail fetches the object's poster through the SSRF guard
 // (capped at maxThumbnailBytes), stores it at remote-thumbnails/<id>.jpg, and
 // records the key. Strictly best-effort: any failure leaves the video without a
@@ -418,10 +429,15 @@ func (s *Service) cacheRemoteThumbnail(ctx context.Context, videoID uuid.UUID, t
 	if err != nil || len(data) == 0 || len(data) > maxThumbnailBytes {
 		return
 	}
-	// Bound the stored poster the way an uploaded one is. A normalise failure
-	// stores the bytes as fetched: it must never cost the video its preview.
-	// The key and the served content type are unchanged.
-	data = imagenorm.BestEffort(ctx, imagenorm.Poster, data, ".jpg", "image/jpeg").Data
+	// Bound the stored poster's pixel size. This runs on the delivery's own
+	// goroutine, so it must not queue behind the shared decode budget: a small
+	// dedicated gate admits at most remoteThumbGateSize at once and a full gate
+	// keeps the bytes as fetched immediately, and the wait for the budget is
+	// short. Any normalise failure stores the bytes as fetched: it must never
+	// cost the video its preview. The key and the served content type are
+	// unchanged.
+	data = imagenorm.BestEffortWith(ctx, imagenorm.Poster, data, ".jpg", "image/jpeg",
+		imagenorm.Options{Wait: remoteThumbWait, Gate: remoteThumbGate}).Data
 	key := "remote-thumbnails/" + videoID.String() + ".jpg"
 	if _, err := s.media.Put(ctx, key, bytes.NewReader(data)); err != nil {
 		return

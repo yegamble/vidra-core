@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/storage"
 )
 
@@ -72,5 +74,53 @@ func TestRemoteThumbnailUndecodableIsStoredAsFetched(t *testing.T) {
 	broken := src.Bytes()[:src.Len()/2]
 	if got := cachedThumbnail(t, broken); !bytes.Equal(got, broken) {
 		t.Fatal("the original bytes must be stored when normalising fails")
+	}
+}
+
+func bigPoster(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 3000, 2000))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff
+	}
+	var src bytes.Buffer
+	if err := png.Encode(&src, img); err != nil {
+		t.Fatal(err)
+	}
+	return src.Bytes()
+}
+
+// A full federation gate stores the poster as fetched, at once: remote
+// deliveries must not queue for the decode budget interactive uploads share.
+func TestRemoteThumbnailFullGateStoresTheOriginalWithoutWaiting(t *testing.T) {
+	gate := imagenorm.NewGate(1)
+	if !gate.TryEnter() {
+		t.Fatal("empty gate refused")
+	}
+	old, oldWait := remoteThumbGate, remoteThumbWait
+	remoteThumbGate, remoteThumbWait = gate, 30*time.Second
+	t.Cleanup(func() { remoteThumbGate, remoteThumbWait = old, oldWait })
+
+	src := bigPoster(t)
+	start := time.Now()
+	got := cachedThumbnail(t, src)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("a full gate waited %v", d)
+	}
+	if !bytes.Equal(got, src) {
+		t.Fatal("a full gate must store the original bytes")
+	}
+}
+
+// Normal operation releases its gate slot, so a stream of deliveries is not
+// locked out after the first.
+func TestRemoteThumbnailReleasesTheGate(t *testing.T) {
+	gate := imagenorm.NewGate(1)
+	old := remoteThumbGate
+	remoteThumbGate = gate
+	t.Cleanup(func() { remoteThumbGate = old })
+	cachedThumbnail(t, bigPoster(t))
+	if !gate.TryEnter() {
+		t.Fatal("gate slot leaked by cacheRemoteThumbnail")
 	}
 }

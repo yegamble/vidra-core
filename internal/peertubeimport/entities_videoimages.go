@@ -498,7 +498,9 @@ func (im *Importer) importOneThumbnail(ctx context.Context, fetcher *lazyStaticF
 	// convention (media.VideoThumbnailKey), and the real format travels on
 	// content_type exactly as it does for an uploaded poster.
 	//
-	// Bound the poster as an uploaded one is. If it cannot be re-encoded the
+	// Re-encode the poster to the Poster class bound (imagenorm). This is the
+	// importer's own normalise: uploaded video posters are not normalised by
+	// this change and are handled separately. If it cannot be re-encoded the
 	// original is stored, as before; the size and hash recorded below are those
 	// of whatever was stored, so the fingerprint stays true to the slot.
 	var normalized bool
