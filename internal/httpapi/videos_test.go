@@ -58,6 +58,7 @@ import (
 // videoFakeRepo is an in-memory video.Repository. It resolves a new video's
 // owner from the shared channelFakeRepo so GetVideoByID can return owner_id.
 type videoFakeRepo struct {
+	listFilesErr        error // makes ListVideoFiles fail
 	identifierLookupErr error
 	videoDetailErr      error
 	channels            *channelFakeRepo
@@ -890,6 +891,13 @@ func (f *videoFakeRepo) CreateVideoFile(_ context.Context, a sqlcgen.CreateVideo
 	return vf, nil
 }
 
+func (f *videoFakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	if f.listFilesErr != nil {
+		return nil, f.listFilesErr
+	}
+	return slices.Clone(f.files[id]), nil
+}
+
 func (f *videoFakeRepo) GetVideoFileByKind(_ context.Context, a sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
 	var newest sqlcgen.VideoFile
 	found := false
@@ -918,6 +926,21 @@ func (f *videoFakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlc
 	}
 	f.files[a.VideoID] = kept
 	return nil
+}
+
+func (f *videoFakeRepo) DeleteOtherVideoFilesByKindReturningSHA256(_ context.Context, a sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
+	var removed []string
+	kept := f.files[a.VideoID][:0]
+	for _, vf := range f.files[a.VideoID] {
+		older := vf.CreatedAt.Before(a.CreatedAt) || (vf.CreatedAt.Equal(a.CreatedAt) && vf.ID.String() < a.FileID.String())
+		if vf.Kind != a.Kind || !older {
+			kept = append(kept, vf)
+			continue
+		}
+		removed = append(removed, vf.Sha256)
+	}
+	f.files[a.VideoID] = kept
+	return removed, nil
 }
 
 func (f *videoFakeRepo) DeleteVideoFilesByVideoAndKindReturningSHA256(_ context.Context, a sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error) {

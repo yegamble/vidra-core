@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/cdn"
+	"github.com/vidra/vidra-core/internal/mediaroute"
 	"github.com/vidra/vidra-core/internal/storage"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
 // These tests are the phase-4 carry-forward gate in executable form
@@ -133,11 +136,11 @@ func wantVideoPurgePaths(t *testing.T, srv *Server, id string) []string {
 }
 
 // posterVersion is the version token of a poster holding exactly these bytes,
-// derived independently of the production helper so the assertion pins the
-// grammar (first 16 hex of the SHA-256) rather than restating the code.
+// derived through mediaroute.ThumbnailVersion, so the token's length is not
+// restated in a test.
 func posterVersion(body string) string {
 	sum := sha256.Sum256([]byte(body))
-	return hex.EncodeToString(sum[:])[:16]
+	return mediaroute.ThumbnailVersion(hex.EncodeToString(sum[:]))
 }
 
 // waitForPurge waits for the detached purge to finish. The purge is fired after
@@ -439,5 +442,62 @@ func TestPurgeReportsASupersededGenerationAsIncomplete(t *testing.T) {
 		if strings.Contains(p, "/r1/") {
 			t.Errorf("purged %q; an rN directory is a storage key, not a route the api serves", p)
 		}
+	}
+}
+
+// Concurrent poster replacements can leave a video with two thumbnail rows, and
+// the edge may hold either one's ?v= URL. The snapshot taken as a video leaves
+// public view must name every row's version, not only the newest row's — the
+// older one is otherwise left fetchable by a takedown.
+func TestSnapshotNamesEveryThumbnailRowsVersion(t *testing.T) {
+	ctx := context.Background()
+	opt, _ := testCDNPurge(t)
+	srv, blobs, tcRepo, _, repo := videoServerFullWith(t, testConfig(), []Option{opt})
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := publishedPublicVideo(t, srv, blobs, tcRepo, tok)
+	vid := uuid.MustParse(id)
+
+	// A second, OLDER poster row — what a lost replacement race leaves behind.
+	older := sha256.Sum256([]byte("older-poster"))
+	repo.files[vid] = append(repo.files[vid], sqlcgen.VideoFile{
+		ID: uuid.New(), VideoID: vid, Kind: "thumbnail", StorageKey: "thumbnails/" + id + "-old.jpg",
+		Sha256: hex.EncodeToString(older[:]), CreatedAt: time.Now().Add(-time.Hour),
+	})
+
+	snap := srv.videoEdgePurgeSnapshot(ctx, vid)
+	for _, sum := range []string{sha256Hex("poster-bytes"), hex.EncodeToString(older[:])} {
+		want := "/api/v1/videos/" + id + "/thumbnail?v=" + mediaroute.ThumbnailVersion(sum)
+		if !slices.Contains(snap.paths, want) {
+			t.Errorf("snapshot paths %v do not name %s", snap.paths, want)
+		}
+	}
+}
+
+func sha256Hex(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
+}
+
+// A failed read of the poster rows must not read as "one poster": the snapshot
+// still names the bare URL (it needs no row) and says it is short, so the purge
+// run reports itself incomplete and the retry ladder and warning fire.
+func TestSnapshotIsIncompleteWhenThePosterRowsCannotBeListed(t *testing.T) {
+	ctx := context.Background()
+	opt, _ := testCDNPurge(t)
+	srv, blobs, tcRepo, _, repo := videoServerFullWith(t, testConfig(), []Option{opt})
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := publishedPublicVideo(t, srv, blobs, tcRepo, tok)
+	vid := uuid.MustParse(id)
+	repo.listFilesErr = errors.New("connection reset")
+
+	snap := srv.videoEdgePurgeSnapshot(ctx, vid)
+	if !snap.incomplete {
+		t.Error("snapshot is not flagged incomplete although the poster rows could not be read")
+	}
+	if bare := "/api/v1/videos/" + id + "/thumbnail"; !slices.Contains(snap.paths, bare) {
+		t.Errorf("snapshot paths %v lost the bare poster URL", snap.paths)
+	}
+	if _, complete := srv.expandEdgePurgePaths(ctx, snap); complete {
+		t.Error("the purge run would report a complete URL set")
 	}
 }

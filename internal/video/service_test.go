@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -478,6 +479,10 @@ func (f *fakeRepo) CreateVideoFile(_ context.Context, a sqlcgen.CreateVideoFileP
 	return vf, nil
 }
 
+func (f *fakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	return slices.Clone(f.files[id]), nil
+}
+
 func (f *fakeRepo) GetVideoFileByKind(_ context.Context, a sqlcgen.GetVideoFileByKindParams) (sqlcgen.VideoFile, error) {
 	// fileByKindErr injects a TRANSIENT failure (never a miss): callers now have
 	// to tell "there is no such row" apart from "I could not find out", so the
@@ -509,6 +514,23 @@ func (f *fakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlcgen.D
 	}
 	f.files[a.VideoID] = kept
 	return nil
+}
+
+// DeleteOtherVideoFilesByKindReturningSHA256 mirrors the delete of every row
+// older than the given (created_at, id).
+func (f *fakeRepo) DeleteOtherVideoFilesByKindReturningSHA256(_ context.Context, a sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
+	var removed []string
+	kept := f.files[a.VideoID][:0]
+	for _, vf := range f.files[a.VideoID] {
+		older := vf.CreatedAt.Before(a.CreatedAt) || (vf.CreatedAt.Equal(a.CreatedAt) && vf.ID.String() < a.FileID.String())
+		if vf.Kind != a.Kind || !older {
+			kept = append(kept, vf)
+			continue
+		}
+		removed = append(removed, vf.Sha256)
+	}
+	f.files[a.VideoID] = kept
+	return removed, nil
 }
 
 // DeleteVideoFilesByVideoAndKindReturningSHA256 mirrors DELETE … RETURNING

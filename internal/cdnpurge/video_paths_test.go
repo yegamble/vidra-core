@@ -16,6 +16,7 @@ import (
 
 type fakeVideoFacts struct {
 	files   map[string]sqlcgen.VideoFile
+	all     []sqlcgen.VideoFile // every row, for ListVideoFiles; defaults to files
 	facts   sqlcgen.ListVideoDownloadFactsRow
 	fileErr error
 }
@@ -29,6 +30,21 @@ func (f fakeVideoFacts) GetVideoFileByKind(_ context.Context, arg sqlcgen.GetVid
 		return sqlcgen.VideoFile{}, pgx.ErrNoRows
 	}
 	return row, nil
+}
+
+func (f fakeVideoFacts) ListVideoFiles(context.Context, uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	if f.fileErr != nil {
+		return nil, f.fileErr
+	}
+	if f.all != nil {
+		return f.all, nil
+	}
+	var rows []sqlcgen.VideoFile
+	for kind, row := range f.files {
+		row.Kind = kind
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func (f fakeVideoFacts) ListVideoDownloadFacts(context.Context, uuid.UUID) (sqlcgen.ListVideoDownloadFactsRow, error) {
@@ -90,5 +106,31 @@ func TestVideoPathsSurfacesAReadFailure(t *testing.T) {
 	boom := errors.New("connection reset")
 	if _, _, err := VideoPaths(context.Background(), fakeVideoFacts{fileErr: boom}, uuid.New()); !errors.Is(err, boom) {
 		t.Errorf("err = %v, want the read failure — a set built from a failed read is not a set", err)
+	}
+}
+
+// Concurrent poster replacements leave more than one thumbnail row, and the
+// edge may hold ANY of their ?v= URLs. Naming only the newest row's would let an
+// older row's versioned URL survive a takedown.
+func TestVideoPathsNamesEveryThumbnailRowsVersion(t *testing.T) {
+	id := uuid.New()
+	older, newer := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	got, _, err := VideoPaths(context.Background(), fakeVideoFacts{
+		files: map[string]sqlcgen.VideoFile{"thumbnail": {StorageKey: "thumbnails/new.jpg", Sha256: newer}},
+		all: []sqlcgen.VideoFile{
+			{Kind: "thumbnail", StorageKey: "thumbnails/old.jpg", Sha256: older},
+			{Kind: "thumbnail", StorageKey: "thumbnails/new.jpg", Sha256: newer},
+		},
+	}, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{older, newer} {
+		if want := mediaroute.VideoThumbnail(id, mediaroute.ThumbnailVersion(v)); !slices.Contains(got, want) {
+			t.Errorf("paths %v do not name %s", got, want)
+		}
+	}
+	if !slices.Contains(got, mediaroute.VideoThumbnail(id, "")) {
+		t.Errorf("paths %v lost the bare poster URL", got)
 	}
 }

@@ -108,7 +108,9 @@ import (
 //     in a process with no HTTP server. The bare URL stays the one everything
 //     names (see purgeEdgePath); the poster ALSO has a ?v= URL per set of
 //     bytes, and every purge that names the poster names both
-//     (mediaroute.VideoThumbnailPurgePaths).
+//     (mediaroute.VideoThumbnailPurgePaths). A video can hold several poster
+//     rows, so a whole-video purge names EVERY row's ?v= URL, not the newest's
+//     alone (mediaroute.VideoThumbnailPurgePathsAll).
 //   - (CLOSED, FOR THE LADDER ONLY) the same-generation admin re-transcode.
 //     The HLS ladder needed no purge in the end: every transcode run now mints
 //     its own generation prefix (media.HLSPrefixForGeneration) and the
@@ -206,6 +208,9 @@ type edgePurgeTree struct {
 type edgePurgeSnapshot struct {
 	paths []string
 	trees []edgePurgeTree
+	// incomplete is set when a read the snapshot needs failed, so the URL set is
+	// known to be short; the purge run then reports itself incomplete.
+	incomplete bool
 }
 
 func (s edgePurgeSnapshot) empty() bool { return len(s.paths) == 0 && len(s.trees) == 0 }
@@ -242,6 +247,18 @@ func (s *Server) videoEdgePurgeSnapshot(ctx context.Context, videoID uuid.UUID) 
 	}
 	snap := edgePurgeSnapshot{}
 	for _, kind := range mediaroute.EdgeCacheableVideoFileKinds {
+		if kind == "thumbnail" {
+			// Every poster row, not just the newest (see Service.ThumbnailVersions),
+			// and named whether or not the newest row reads back below: the bare
+			// URL needs no row. A failed list leaves the set short, and says so.
+			versions, verr := s.videosvc.ThumbnailVersions(ctx, videoID)
+			if verr != nil {
+				snap.incomplete = true
+				s.logger.WarnContext(ctx, "cdn purge: the poster rows could not be listed; naming the bare URL and the newest version only",
+					"video_id", videoID.String(), "error", verr)
+			}
+			snap.paths = append(snap.paths, mediaroute.VideoThumbnailPurgePathsAll(videoID, versions)...)
+		}
 		f, ferr := s.videosvc.FileForView(ctx, videoID, uuid.Nil, false, kind)
 		if ferr != nil || f.StorageKey == "" {
 			continue
@@ -591,6 +608,11 @@ func supersededGenerationKey(servedPrefix, key string) bool {
 // The recorded paths go FIRST so that a capped fan-out still spends its budget
 // on the thumbnail and the original rather than exhausting it on segments.
 func (s *Server) expandEdgePurgePaths(ctx context.Context, snap edgePurgeSnapshot) ([]string, bool) {
+	paths, complete := s.expandSnapshotPaths(ctx, snap)
+	return paths, complete && !snap.incomplete
+}
+
+func (s *Server) expandSnapshotPaths(ctx context.Context, snap edgePurgeSnapshot) ([]string, bool) {
 	seen := make(map[string]struct{}, len(snap.paths))
 	out := make([]string, 0, len(snap.paths))
 	add := func(mediaPath string) bool {

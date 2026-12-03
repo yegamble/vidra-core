@@ -1584,8 +1584,8 @@ func run() error {
 			}
 			return nil
 		},
-		func(ctx context.Context, videoID uuid.UUID) string {
-			return videosvc.ThumbnailVersion(ctx, videoID)
+		func(ctx context.Context, videoID uuid.UUID) ([]string, error) {
+			return videosvc.ThumbnailVersions(ctx, videoID)
 		},
 		replacedAssetPurgeFunc(func(ctx context.Context, videoID uuid.UUID, kind, replacedVersion string) {
 			cdnPurgeSvc.PurgeReplacedAsset(ctx, videoID, kind, replacedVersion)
