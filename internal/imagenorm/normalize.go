@@ -76,9 +76,13 @@
 //     (4x4-pixel tiles) and saturates at ~250 MiB from 201x201 px square: a
 //     lossless or transparent WebP at or above that is processed one at a time.
 //     The largest admitted square (computed from the weight function) is about
-//     3680x3680 (13.5 MP) as Avatar/Logo, 3472x3472 (12.1 MP) as Poster/Cover and
-//     2048x2048 (4.2 MP) as Banner. The limit depends on aspect ratio (16:9:
-//     14.1 / 9.8 / 3.4 MP) and is not monotone for Banner, whose resize cost
+//     3680x3680 (13.5 MP) as Avatar/Logo, 1920x1920 (3.7 MP) as Poster/Cover and
+//     2048x2048 (4.2 MP) as Banner; at 16:9 the Poster/Cover limit is 2504x1408
+//     (3.5 MP) and the Banner one 2476x1392 (3.4 MP), so a lossless or
+//     transparent WebP poster above roughly 1440p is refused with ErrTooLarge
+//     (the Poster/Cover box was 1280x720 until it became 1920x1920, which
+//     admitted these up to 3472x3472). The Avatar/Logo limit depends on aspect
+//     ratio (16:9: 14.1 MP) and Banner's is not monotone, because its resize cost
 //     changes shape at the pre-shrink threshold. Lossy WebP without alpha is
 //     admitted up to 25 MP.
 package imagenorm
@@ -155,7 +159,10 @@ func bound(c Class) (w, h int, ok bool) {
 	case Banner:
 		return 2048, 2048, true
 	case Poster, Cover:
-		return 1280, 720, true
+		// A square box, not 16:9: a portrait poster (1080x1920) must not shrink
+		// below the server's own auto-generated frame. Longest edge 1920, aspect
+		// kept, never enlarged.
+		return 1920, 1920, true
 	}
 	return 0, 0, false
 }

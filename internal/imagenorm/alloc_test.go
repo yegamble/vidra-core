@@ -24,6 +24,11 @@ import (
 	"time"
 )
 
+// overBudgetAtPoster lists the committed 2000x2000 WebP fixtures whose weight as
+// Poster/Cover (1920x1920 box) is above the whole 512 MiB budget; see the
+// package doc for the figures. Every other shape must fit the budget.
+var overBudgetAtPoster = map[string]bool{"lossless.webp": true, "lossless_alpha.webp": true, "lossy_alpha.webp": true}
+
 // TestAllocWithinWeight: the limiter's UNCLAMPED weight must cover what a
 // Normalize call really allocates, or the budget protects nothing. TotalAlloc is
 // cumulative, so this bounds the sum of every allocation, not just the peak. The
@@ -81,7 +86,7 @@ func TestAllocWithinWeight(t *testing.T) {
 	// Output-side shapes: noise defeats compression, so a re-encode of a non-resized
 	// image shows its real cost. 16-bit alpha in RGBA, gray+alpha and gray+tRNS
 	// forms, Adam7, plus 8-bit alpha and 16-bit opaque noise.
-	for _, d := range [][2]int{{2048, 2048}, {1280, 720}, {1400, 1400}, {512, 512}, {300, 300}} {
+	for _, d := range [][2]int{{2048, 2048}, {1920, 1920}, {1080, 1920}, {1280, 720}, {1400, 1400}, {512, 512}, {300, 300}} {
 		srcs[fmt.Sprintf("gen-png16-rgba-noise-%dx%d", d[0], d[1])] = rawPNG(d[0], d[1], 6, 16, 8, false, nil, noiseSample(1, 8, 6))
 	}
 	srcs["gen-png16-graya-noise"] = rawPNG(800, 600, 4, 16, 4, false, nil, noiseSample(2, 4, 2))
@@ -102,11 +107,12 @@ func TestAllocWithinWeight(t *testing.T) {
 	n8.Pix[3] = 7
 	srcs["gen-png8-rgba-noise"] = encPNG(t, n8)
 	// The pre-shrink rule for every new shape family: add a size just over 1.25x a
-	// class bound (2561x2561 over Banner, 1601x901 over Poster/Cover, 641x641 over
-	// Avatar/Logo), where the cheap first reduction runs with the thinnest decode
+	// class bound (2561x2561 over Banner, 2401x2401 over Poster/Cover, 641x641 over
+	// Avatar/Logo; 1601x901 was the 16:9 Poster/Cover box before it became 1920x1920
+	// and stays as an ordinary shape), where the cheap first reduction runs with the thinnest decode
 	// margin. The committed over_* JPEGs are 4:4:4, baseline and progressive;
 	// each is also tried RGB-encoded (late Adobe transform 0) and rotated.
-	for _, d := range [][2]int{{2561, 2561}, {1601, 901}, {641, 641}} {
+	for _, d := range [][2]int{{2561, 2561}, {2401, 2401}, {1601, 901}, {641, 641}} {
 		s := fmt.Sprintf("%dx%d", d[0], d[1])
 		for _, kind := range []string{"base444", "prog444"} {
 			j := srcs[fmt.Sprintf("over_%s_%s.jpg", kind, s)]
@@ -143,6 +149,15 @@ func TestAllocWithinWeight(t *testing.T) {
 		for cname, class := range map[string]Class{"avatar": Avatar, "banner": Banner, "poster": Poster} {
 			bw, bh, _ := bound(class)
 			w := weight(f, src, cfg, bw, bh)
+			if w > budget && class == Poster && overBudgetAtPoster[name] {
+				// Pinned, not skipped: a 2000x2000 WebP that may hold lossless or
+				// alpha data (the 250 MiB kept-group term plus a 1920-wide resize)
+				// outweighs the whole budget as Poster/Cover, so it is refused.
+				if _, err := Normalize(bg, class, src); !errors.Is(err, ErrTooLarge) {
+					t.Errorf("%s/%s: weight %d MiB exceeds the budget but Normalize returned %v, want ErrTooLarge", name, cname, w>>20, err)
+				}
+				continue
+			}
 			if w > budget {
 				t.Errorf("%s/%s: weight %d MiB exceeds the default budget (%d MiB)", name, cname, w>>20, budget>>20)
 				continue
