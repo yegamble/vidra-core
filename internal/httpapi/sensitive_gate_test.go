@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -112,7 +111,21 @@ func TestSensitiveGateOffChangesNothing(t *testing.T) {
 	}
 }
 
-var thumbnailVersionField = regexp.MustCompile(`"thumbnail_version":"[^"]*",`)
+// withoutThumbnailVersion re-encodes a JSON body without its thumbnail_version
+// key; a body that is not a JSON object is returned unchanged.
+func withoutThumbnailVersion(t *testing.T, body string) string {
+	t.Helper()
+	var m map[string]any
+	if json.Unmarshal([]byte(body), &m) != nil {
+		return body
+	}
+	delete(m, "thumbnail_version")
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("re-encode: %v", err)
+	}
+	return string(out)
+}
 
 // TestSensitiveGateRouteTable: with sensitive_anonymous_access=sign_in, a caller
 // without an account gets 401 sign_in_required on EVERY read of a sensitive
@@ -137,12 +150,14 @@ func TestSensitiveGateRouteTable(t *testing.T) {
 			}
 			continue
 		}
-		// The one deliberate difference: a gated video stops advertising a
-		// long-lived poster version (it is never edge-cacheable). Nothing else
-		// in the body may move.
+		// The one deliberate difference: a signed-in caller's read of the GATED
+		// video stops advertising a long-lived poster version (it is never
+		// edge-cacheable). Nothing else in that body may move, and every other
+		// answer, plain videos included, stays byte for byte.
 		was := before[key]
-		was.body = thumbnailVersionField.ReplaceAllString(was.body, "")
-		a.body = thumbnailVersionField.ReplaceAllString(a.body, "")
+		if strings.HasPrefix(key, "member sensitive ") {
+			was.body, a.body = withoutThumbnailVersion(t, was.body), withoutThumbnailVersion(t, a.body)
+		}
 		if a != was {
 			t.Errorf("%s: the gate changed an answer it should not touch\n was %+v\n now %+v", key, was, a)
 		}

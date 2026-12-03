@@ -573,7 +573,7 @@ func (s *Server) attachThumbnailVersions(ctx context.Context, views []videoView)
 	idx := map[uuid.UUID][]int{}
 	for i := range views {
 		v := &views[i]
-		if v.Remote || !s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive) {
+		if v.Remote || v.Blocked || !s.videoEdgeEligible(v.Privacy, v.State, v.IsSensitive) {
 			continue
 		}
 		if id, err := uuid.Parse(v.ID); err == nil {
@@ -596,6 +596,14 @@ func (s *Server) attachThumbnailVersions(ctx context.Context, views []videoView)
 			views[i].ThumbnailVersion = ver
 		}
 	}
+}
+
+// videoBlocked reports whether a moderator has taken the video down.
+func (s *Server) videoBlocked(ctx context.Context, id uuid.UUID) (bool, error) {
+	if s.moderationsvc == nil {
+		return false, nil
+	}
+	return s.moderationsvc.IsBlocked(ctx, id)
 }
 
 // handleGetVideo returns a video by id. Runs behind optionalAuth: public and
@@ -685,7 +693,9 @@ func (s *Server) respondVideo(c *echo.Context, id uuid.UUID) error {
 	}
 	has := s.videosvc.HasThumbnail(c.Request().Context(), id)
 	view.HasThumbnail = &has
-	if has {
+	// A moderator's block lives in the moderation table, not in privacy/state,
+	// and staff (and the list views) can still read a blocked video.
+	if blocked, berr := s.videoBlocked(c.Request().Context(), id); has && !blocked && berr == nil {
 		one := []videoView{view}
 		s.attachThumbnailVersions(c.Request().Context(), one)
 		view.ThumbnailVersion = one[0].ThumbnailVersion

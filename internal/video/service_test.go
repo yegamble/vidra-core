@@ -489,7 +489,8 @@ func (f *fakeRepo) ListNewestThumbnailSHA256s(_ context.Context, ids []uuid.UUID
 		var newest sqlcgen.VideoFile
 		found := false
 		for _, vf := range f.files[id] {
-			if vf.Kind == "thumbnail" && (!found || vf.CreatedAt.After(newest.CreatedAt)) {
+			if vf.Kind == "thumbnail" && (!found || vf.CreatedAt.After(newest.CreatedAt) ||
+				vf.CreatedAt.Equal(newest.CreatedAt) && vf.ID.String() > newest.ID.String()) {
 				newest, found = vf, true
 			}
 		}

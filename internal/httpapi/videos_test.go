@@ -97,6 +97,7 @@ type videoFakeRepo struct {
 	// thumbDigestQueries counts batched newest-poster digest reads; fileByKindCalls
 	// counts single-row GetVideoFileByKind reads (the per-card N+1 fence).
 	thumbDigestQueries, fileByKindCalls int
+	thumbDigestErr                      error
 	remoteFeed                          []sqlcgen.ListPublicVideosSortedRow
 	remoteSearch                        []sqlcgen.SearchPublicVideosRow
 	// rejections mirrors video_rejections (0130): video ID -> the moderator's
@@ -903,12 +904,16 @@ func (f *videoFakeRepo) ListVideoFiles(_ context.Context, id uuid.UUID) ([]sqlcg
 
 func (f *videoFakeRepo) ListNewestThumbnailSHA256s(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListNewestThumbnailSHA256sRow, error) {
 	f.thumbDigestQueries++
+	if f.thumbDigestErr != nil {
+		return nil, f.thumbDigestErr
+	}
 	var out []sqlcgen.ListNewestThumbnailSHA256sRow
 	for _, id := range ids {
 		var newest sqlcgen.VideoFile
 		found := false
 		for _, vf := range f.files[id] {
-			if vf.Kind == "thumbnail" && (!found || vf.CreatedAt.After(newest.CreatedAt)) {
+			if vf.Kind == "thumbnail" && (!found || vf.CreatedAt.After(newest.CreatedAt) ||
+				vf.CreatedAt.Equal(newest.CreatedAt) && vf.ID.String() > newest.ID.String()) {
 				newest, found = vf, true
 			}
 		}

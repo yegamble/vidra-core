@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -66,11 +67,15 @@ func versionsOn(t *testing.T, srv *Server, id, tok string) map[string]string {
 	list("search", "/api/v1/videos/search?q=Clip")
 	rec := getWithAuth(srv, "/api/v1/videos/"+id, tok)
 	var d versionedCard
-	if rec.Code != http.StatusOK {
+	switch rec.Code {
+	case http.StatusOK:
+		_ = json.Unmarshal(rec.Body.Bytes(), &d)
+		out["detail"] = d.ThumbnailVersion
+	case http.StatusNotFound: // e.g. the owner of a blocked video: no detail to read
+		out["detail"] = "<absent>"
+	default:
 		t.Fatalf("detail = %d; body=%s", rec.Code, rec.Body.String())
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &d)
-	out["detail"] = d.ThumbnailVersion
 	return out
 }
 
@@ -138,7 +143,6 @@ func TestThumbnailVersionNeverForAnIneligibleVideo(t *testing.T) {
 		{"unlisted", "unlisted", "published"},
 		{"draft", "public", "draft"},
 		{"scheduled", "public", "scheduled"},
-		{"blocked", "public", "blocked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _, _, _, repo := videoServerFull(t, testConfig())
@@ -194,4 +198,59 @@ func TestThumbnailVersionIsOneQueryPerPage(t *testing.T) {
 	if repo.thumbDigestQueries != 1 || repo.fileByKindCalls != 0 {
 		t.Errorf("digest queries = %d, per-card lookups = %d; want 1 and 0", repo.thumbDigestQueries, repo.fileByKindCalls)
 	}
+}
+
+// A moderator's block changes neither privacy nor state: it is a row in the
+// moderation table. The owner's channel list and a moderator's detail read
+// still show the video, and neither may advertise a long-lived poster URL.
+func TestThumbnailVersionNeverForABlockedVideo(t *testing.T) {
+	srv, _, _, _, repo := videoServerFull(t, testConfig())
+	adminTok := registerAndToken(t, srv, `{"username":"root","email":"root@example.test","password":"supersecret"}`)
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Clip","privacy":"public"}`)
+	seedPoster(repo, id, posterDigest("poster"), time.Minute)
+	if got := versionsOn(t, srv, id, tok)["channel"]; got == "" {
+		t.Fatalf("before the block the owner's list should carry a version; got %q", got)
+	}
+	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/admin/videos/"+id+"/block", `{"reason":"spam"}`, adminTok); rec.Code != http.StatusNoContent {
+		t.Fatalf("block = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	owner := versionsOn(t, srv, id, tok)
+	if owner["channel"] != "" {
+		t.Errorf("owner channel list of a blocked video: thumbnail_version = %q, want empty", owner["channel"])
+	}
+	if got := versionsOn(t, srv, id, adminTok)["detail"]; got != "" {
+		t.Errorf("moderator detail of a blocked video: thumbnail_version = %q, want empty", got)
+	}
+}
+
+// A failed digest lookup degrades to unversioned cards, never to a failed page.
+func TestThumbnailVersionLookupFailureLeavesCardsUnversioned(t *testing.T) {
+	srv, _, _, _, repo := videoServerFull(t, testConfig())
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Clip","privacy":"public"}`)
+	seedPoster(repo, id, posterDigest("poster"), time.Minute)
+	repo.thumbDigestErr = errors.New("db down")
+	for name, v := range versionsOn(t, srv, id, "") { // fails the test on any non-200
+		if v != "" {
+			t.Errorf("%s thumbnail_version = %q, want empty on a failed lookup", name, v)
+		}
+	}
+}
+
+// Rows created in the same instant: the higher id is the newest, as in SQL.
+func TestThumbnailVersionTiesBreakByIDDesc(t *testing.T) {
+	srv, _, _, _, repo := videoServerFull(t, testConfig())
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := createPublishedVideo(t, srv, tok, "ada", `{"title":"Clip","privacy":"public"}`)
+	vid := uuid.MustParse(id)
+	at := time.Now().Add(-time.Minute)
+	lo, hi := uuid.MustParse("00000000-0000-0000-0000-000000000001"), uuid.MustParse("ffffffff-0000-0000-0000-000000000001")
+	for _, r := range []struct {
+		id  uuid.UUID
+		sha string
+	}{{hi, posterDigest("hi")}, {lo, posterDigest("lo")}} {
+		repo.files[vid] = append(repo.files[vid], sqlcgen.VideoFile{ID: r.id, VideoID: vid, Kind: "thumbnail", Sha256: r.sha, CreatedAt: at})
+	}
+	wantAll(t, versionsOn(t, srv, id, ""), mediaroute.ThumbnailVersion(posterDigest("hi")))
 }
