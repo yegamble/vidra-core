@@ -26,6 +26,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/storage"
@@ -65,6 +66,10 @@ type Item struct {
 	NewKey func(ext string) string
 	// Current reports whether the row still holds exactly what was listed.
 	Current func(ctx context.Context) (bool, error)
+	// KeyNow reports the storage key the row holds RIGHT NOW (found=false: the
+	// row is gone). It is what makes cleanup after a lost swap safe: an object
+	// is deleted only when the row provably does not reference it.
+	KeyNow func(ctx context.Context) (key string, found bool, err error)
 	// Swap points the row at the new object, only if it still holds what was
 	// listed. false means it moved on and nothing was changed.
 	Swap func(ctx context.Context, n Replacement) (bool, error)
@@ -86,6 +91,12 @@ type Source interface {
 	Finish(ctx context.Context) error
 }
 
+// eagerFinisher is implemented by a source whose Finish must run right after
+// EACH successful swap rather than once at the end of the run: instance
+// branding, which every replica holds in memory by key. The superseded object
+// is not deleted until that announcement succeeded.
+type eagerFinisher interface{ EagerFinish() bool }
+
 // Config is one run's settings.
 type Config struct {
 	Apply       bool
@@ -93,6 +104,9 @@ type Config struct {
 	Limit       int // images to examine; 0 = all
 	Classes     map[imagenorm.Class]bool
 	PageSize    int
+	// OpTimeout bounds each single storage call (a read of one object, a put,
+	// a delete), so a hung store cannot stall the run forever. 0 = 2 minutes.
+	OpTimeout time.Duration
 }
 
 // MaxConcurrency caps --concurrency: every decode already shares one process
@@ -124,6 +138,11 @@ type Report struct {
 	Apply       bool
 	Classes     map[imagenorm.Class]*ClassStats
 	Interrupted bool
+	// Leftovers are superseded objects whose delete failed (or was withheld
+	// because the instance announcement failed): nothing references them and
+	// nothing sweeps them (media GC does not cover avatars, banners or logos),
+	// so an operator removes them by hand. Keys only, never bytes.
+	Leftovers []string
 }
 
 // Errors is the total of operational failures.
@@ -179,6 +198,16 @@ func (r *Report) Text() string {
 		}
 	}
 	fmt.Fprintf(&b, "  total saved: %s\n", humanBytes(saved))
+	if n := len(r.Leftovers); n > 0 {
+		fmt.Fprintf(&b, "  LEFTOVER OBJECTS: %d superseded object(s) were not deleted and nothing references them; remove by hand:\n", n)
+		for i, k := range r.Leftovers {
+			if i == 20 {
+				fmt.Fprintf(&b, "          ... and %d more (see the log, field old_key)\n", n-20)
+				break
+			}
+			fmt.Fprintf(&b, "          %s\n", k)
+		}
+	}
 	if r.Interrupted {
 		b.WriteString("  INTERRUPTED: stopped between images; re-run to continue (finished images are skipped).\n")
 	}
@@ -217,6 +246,9 @@ func Run(ctx context.Context, cfg Config, d Deps) (*Report, error) {
 	}
 	if d.Normalize == nil {
 		d.Normalize = imagenorm.Normalize
+	}
+	if cfg.OpTimeout <= 0 {
+		cfg.OpTimeout = 2 * time.Minute
 	}
 	if d.Log == nil {
 		d.Log = slog.Default()
@@ -259,7 +291,7 @@ func Run(ctx context.Context, cfg Config, d Deps) (*Report, error) {
 				wg.Add(1)
 				go func(it Item) {
 					defer func() { <-sem; wg.Done() }()
-					r.one(ctx, src.Name(), it)
+					r.one(ctx, src, it)
 				}(it)
 			}
 			wg.Wait()
@@ -315,6 +347,8 @@ func (r *runner) fail(it Item, what string, err error) {
 }
 
 func (r *runner) read(ctx context.Context, key string, f func(io.Reader) error) error {
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
+	defer cancel()
 	rc, err := r.d.Blobs.Open(ctx, key)
 	if err != nil {
 		return err
@@ -344,7 +378,7 @@ func withinBound(c imagenorm.Class, w, h int) bool {
 	return w <= m && h <= m
 }
 
-func (r *runner) one(ctx context.Context, source string, it Item) {
+func (r *runner) one(ctx context.Context, source Source, it Item) {
 	r.count(it, func(s *ClassStats) { s.Seen++ })
 	if !it.OwnedKey {
 		r.skip(it, ReasonForeignKey)
@@ -376,7 +410,7 @@ func (r *runner) one(ctx context.Context, source string, it Item) {
 		// The object is already what we would write, but the row disagrees:
 		// the signature of a run that died between the object write and the
 		// row update. Finish that update.
-		r.apply(ctx, source, it, it.Key, Replacement{Key: it.Key, ContentType: ct, Sha256: sh.sha, Size: sh.size}, 0, 0, true)
+		r.apply(ctx, source, it, it.Key, Replacement{Key: it.Key, ContentType: ct, Sha256: sh.sha, Size: sh.size}, 0, 0, true, nil)
 		return
 	}
 
@@ -413,27 +447,49 @@ func (r *runner) one(ctx context.Context, source string, it Item) {
 	sum := sha256.Sum256(res.Data)
 	r.apply(ctx, source, it, it.NewKey(res.Ext), Replacement{
 		Key: it.NewKey(res.Ext), ContentType: res.ContentType, Sha256: hex.EncodeToString(sum[:]), Size: int64(len(res.Data)),
-	}, sh.size, int64(len(res.Data)), false, res.Data)
+	}, sh.size, int64(len(res.Data)), false, &putPlan{data: res.Data, srcSha: sha256.Sum256(data)})
+}
+
+// putPlan is the object write of one change: the new bytes, and the hash of the
+// OLD bytes they were derived from, which is re-checked against the store right
+// before the write.
+type putPlan struct {
+	data   []byte
+	srcSha [32]byte
+}
+
+// hashObject streams key through SHA-256 (bounded by maxBody, never buffered).
+func (r *runner) hashObject(ctx context.Context, key string) (sum [32]byte, err error) {
+	h := sha256.New()
+	err = r.read(ctx, key, func(rd io.Reader) error { _, e := io.Copy(h, rd); return e })
+	copy(sum[:], h.Sum(nil))
+	return sum, err
 }
 
 // apply records the change and, under Apply, performs it.
 //
 // Order of writes, and what each crash window leaves:
 //
-//  1. Current: re-read the row; if it moved, stop (narrows the race with a user
-//     replacing the same image).
-//  2. Put the new object. Same key: an atomic overwrite (local rename / S3 PUT).
+//  1. Current: re-read the row; if it moved, stop.
+//  2. Re-hash the stored object and compare with the bytes that were decoded;
+//     a mismatch means the object was replaced since it was read: write nothing.
+//  3. Put the new object. Same key: an atomic overwrite (local rename / S3 PUT).
 //     New key (the extension changed): an unreferenced extra object.
-//  3. Swap the row (compare-and-swap). Only now do readers see new metadata.
-//  4. Delete the superseded object (new-key case only), best effort.
+//  4. Swap the row (compare-and-swap). Only now do readers see new metadata.
+//  5. Announce, for sources that cache by key (instance branding).
+//  6. Delete the superseded object (new-key case only), best effort, and only
+//     after 4 and 5.
 //
-// Dying after 2 with a same key leaves new bytes under the old row's size/hash:
+// Dying after 3 with a same key leaves new bytes under the old row's size/hash:
 // the next run sees a clean in-bound image whose row disagrees and repairs the
-// row (the "repaired" counter). Dying after 2 with a new key leaves an orphan
-// the next run recreates and overwrites. Dying after 3 leaves the old object
-// orphaned (media GC, or a manual sweep). At no point is a row without an
-// object to serve.
-func (r *runner) apply(ctx context.Context, source string, it Item, newKey string, n Replacement, before, after int64, repair bool, body ...[]byte) {
+// row (the "repaired" counter). Dying after 3 with a new key leaves an orphan
+// the next run recreates and overwrites. Dying after 4 leaves the old object
+// orphaned. At no point is a row without an object to serve.
+//
+// Remaining window, stated plainly: between step 2's hash and step 3's Put
+// (milliseconds) a user's upload can still be overwritten, because the upload
+// path shares no lock with this command. Run it off-peak.
+func (r *runner) apply(ctx context.Context, src Source, it Item, newKey string, n Replacement, before, after int64, repair bool, put *putPlan) {
 	if !r.cfg.Apply {
 		r.count(it, func(s *ClassStats) {
 			if repair {
@@ -457,8 +513,28 @@ func (r *runner) apply(ctx context.Context, source string, it Item, newKey strin
 		r.skip(it, ReasonRowChanged)
 		return
 	}
-	if len(body) > 0 {
-		if _, err := r.d.Blobs.Put(ctx, newKey, bytes.NewReader(body[0])); err != nil {
+	if put != nil {
+		// The row compare cannot see a same-size replacement, and a playlist
+		// cover's row holds only the extension: compare the BYTES.
+		now, err := r.hashObject(ctx, it.Key)
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			r.skip(it, ReasonRowChanged)
+			return
+		case err != nil:
+			if ctx.Err() == nil {
+				r.fail(it, "rehash", err)
+			}
+			return
+		case now != put.srcSha:
+			r.d.Log.Warn("normalize-images: object replaced since it was read; left alone", "image", it.Ref)
+			r.skip(it, ReasonRowChanged)
+			return
+		}
+		pctx, cancel := context.WithTimeout(ctx, r.cfg.OpTimeout)
+		_, err = r.d.Blobs.Put(pctx, newKey, bytes.NewReader(put.data))
+		cancel()
+		if err != nil {
 			r.fail(it, "put", err)
 			return
 		}
@@ -472,22 +548,36 @@ func (r *runner) apply(ctx context.Context, source string, it Item, newKey strin
 		return
 	}
 	if !ok {
-		if newKey != it.Key {
-			_ = r.d.Blobs.Delete(context.WithoutCancel(ctx), newKey)
-		} else if len(body) > 0 {
-			r.d.Log.Warn("normalize-images: row replaced concurrently after the object was written; re-run to converge", "image", it.Ref)
-		}
+		r.cleanAfterLostSwap(ctx, it, newKey, put != nil)
 		r.skip(it, ReasonRowChanged)
 		return
 	}
-	if len(body) > 0 && newKey != it.Key {
-		if err := r.d.Blobs.Delete(context.WithoutCancel(ctx), it.Key); err != nil {
-			r.d.Log.Warn("normalize-images: superseded object not deleted", "image", it.Ref, "error", err)
+	announced := true
+	if ef, eager := src.(eagerFinisher); eager && ef.EagerFinish() {
+		// Replicas hold this row's key in memory: tell them BEFORE the old
+		// object goes, or they serve a 404 until the end-of-run announcement.
+		if err := src.Finish(context.WithoutCancel(ctx)); err != nil {
+			announced = false
+			r.d.Log.Error("normalize-images: announcement failed; the superseded object is kept", "image", it.Ref, "error", err)
 		}
 	}
 	r.mu.Lock()
-	r.changed[source] = true
+	if !announced || !isEager(src) {
+		r.changed[src.Name()] = true // the end-of-run Finish (re)announces
+	}
 	r.mu.Unlock()
+	if put != nil && newKey != it.Key {
+		if !announced {
+			r.leftover(it, it.Key, errors.New("withheld: announcement failed"))
+		} else {
+			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.OpTimeout)
+			err := r.d.Blobs.Delete(dctx, it.Key)
+			cancel()
+			if err != nil {
+				r.leftover(it, it.Key, err)
+			}
+		}
+	}
 	r.count(it, func(s *ClassStats) {
 		if repair {
 			s.Repaired++
@@ -499,4 +589,46 @@ func (r *runner) apply(ctx context.Context, source string, it Item, newKey strin
 	})
 	r.d.Log.Info("normalize-images: rewrote image", "image", it.Ref, "repair", repair,
 		"bytes_before", before, "bytes_after", after, "content_type", n.ContentType)
+}
+
+func isEager(s Source) bool {
+	ef, ok := s.(eagerFinisher)
+	return ok && ef.EagerFinish()
+}
+
+// leftover records a superseded object that stays behind. The old KEY is
+// logged so an operator can delete it by hand; media GC does not sweep
+// avatars, banners or logos.
+func (r *runner) leftover(it Item, oldKey string, err error) {
+	r.d.Log.Warn("normalize-images: superseded object not deleted; remove it by hand", "image", it.Ref, "old_key", oldKey, "error", err)
+	r.mu.Lock()
+	r.rep.Leftovers = append(r.rep.Leftovers, oldKey)
+	r.mu.Unlock()
+}
+
+// cleanAfterLostSwap handles a compare-and-swap that reported "the row moved
+// on". With a changed key, the object just written at newKey is deleted ONLY
+// when the row is re-read and provably does not reference it: a user who
+// replaced the image meanwhile with one that normalises to the same extension
+// owns newKey now, and deleting it would destroy a live upload. In any doubt
+// (read error, row gone, key equal) the object stays: an orphan is harmless, a
+// deleted live image is not.
+func (r *runner) cleanAfterLostSwap(ctx context.Context, it Item, newKey string, wrote bool) {
+	if !wrote {
+		return
+	}
+	if newKey == it.Key {
+		r.d.Log.Warn("normalize-images: row replaced concurrently after the object was written; re-run to converge", "image", it.Ref)
+		return
+	}
+	now, found, err := it.KeyNow(context.WithoutCancel(ctx))
+	if err != nil || !found || now == newKey {
+		r.d.Log.Warn("normalize-images: lost the swap; the new object is left in place (it may be live)", "image", it.Ref, "new_key", newKey, "found", found, "error", err)
+		return
+	}
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.cfg.OpTimeout)
+	defer cancel()
+	if err := r.d.Blobs.Delete(dctx, newKey); err != nil {
+		r.leftover(it, newKey, err)
+	}
 }

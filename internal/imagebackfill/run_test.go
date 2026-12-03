@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/storage"
@@ -22,6 +24,8 @@ type memBlobs struct {
 	puts    []string
 	deletes []string
 	putErr  error
+	delErr  error
+	ops     []string // every Put/Delete/swap/announce, in order
 }
 
 func newMem() *memBlobs { return &memBlobs{objs: map[string][]byte{}} }
@@ -35,6 +39,7 @@ func (m *memBlobs) Put(_ context.Context, key string, r io.Reader) (int64, error
 	b, _ := io.ReadAll(r)
 	m.objs[key] = b
 	m.puts = append(m.puts, key)
+	m.ops = append(m.ops, "put:"+key)
 	return int64(len(b)), nil
 }
 
@@ -51,8 +56,12 @@ func (m *memBlobs) Open(_ context.Context, key string) (io.ReadCloser, error) {
 func (m *memBlobs) Delete(_ context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.delErr != nil {
+		return m.delErr
+	}
 	delete(m.objs, key)
 	m.deletes = append(m.deletes, key)
+	m.ops = append(m.ops, "delete:"+key)
 	return nil
 }
 
@@ -71,19 +80,32 @@ type row struct {
 	owned        bool
 	moved        bool // simulate a user replacing it before our swap
 	swaps        int
+	beforeSwap   func() // runs inside the swap, as a user's upload landing first
 }
 
 type fakeSource struct {
-	rows     []*row
-	finished int
-	mu       sync.Mutex
+	m         *memBlobs // optional: swap/announce are appended to its op log
+	rows      []*row
+	finished  int
+	finishErr error
+	mu        sync.Mutex
 }
 
 func (f *fakeSource) Name() string { return "fake" }
 func (f *fakeSource) Finish(context.Context) error {
 	f.finished++
-	return nil
+	if f.m != nil {
+		f.m.mu.Lock()
+		f.m.ops = append(f.m.ops, "announce")
+		f.m.mu.Unlock()
+	}
+	return f.finishErr
 }
+
+// eagerSource is a fakeSource that announces after each swap, like instance branding.
+type eagerSource struct{ *fakeSource }
+
+func (eagerSource) EagerFinish() bool { return true }
 
 func (f *fakeSource) Page(_ context.Context, after string, n int) ([]Item, error) {
 	var out []Item
@@ -100,7 +122,15 @@ func (f *fakeSource) Page(_ context.Context, after string, n int) ([]Item, error
 				defer f.mu.Unlock()
 				return !r.moved, nil
 			},
+			KeyNow: func(context.Context) (string, bool, error) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				return r.key, true, nil
+			},
 			Swap: func(_ context.Context, n Replacement) (bool, error) {
+				if r.beforeSwap != nil {
+					r.beforeSwap()
+				}
 				f.mu.Lock()
 				defer f.mu.Unlock()
 				if r.moved {
@@ -108,6 +138,11 @@ func (f *fakeSource) Page(_ context.Context, after string, n int) ([]Item, error
 				}
 				r.key, r.ct, r.size = n.Key, n.ContentType, n.Size
 				r.swaps++
+				if f.m != nil {
+					f.m.mu.Lock()
+					f.m.ops = append(f.m.ops, "swap")
+					f.m.mu.Unlock()
+				}
 				return true, nil
 			},
 		})
@@ -388,4 +423,148 @@ func TestBoundsMatchImagenorm(t *testing.T) {
 			}
 		}
 	}
+}
+
+func pngNormalizer(png []byte) func(context.Context, imagenorm.Class, []byte) (imagenorm.Result, error) {
+	return func(context.Context, imagenorm.Class, []byte) (imagenorm.Result, error) {
+		return imagenorm.Result{Data: png, Ext: ".png", ContentType: "image/png", Width: 10, Height: 10}, nil
+	}
+}
+
+// S1: the user replaced the image while we worked, with one that normalises to
+// the SAME new extension. newKey is now their live object: it must survive, and
+// so must the row that points at it.
+func TestLostSwapNeverDeletesTheUsersLiveObjectAtTheNewKey(t *testing.T) {
+	m, f := newMem(), &fakeSource{}
+	r := m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	users := []byte("the user's fresh upload, already normalised")
+	r.beforeSwap = func() {
+		m.mu.Lock()
+		m.objs["a1.png"] = users
+		m.mu.Unlock()
+		f.mu.Lock()
+		r.key, r.moved = "a1.png", true
+		f.mu.Unlock()
+	}
+	rep := run(t, true, m, f, func(_ *Config, d *Deps) { d.Normalize = pngNormalizer(pngBytes(t, 10, 10)) })
+	if rep.Classes[imagenorm.Avatar].Skipped[ReasonRowChanged] != 1 {
+		t.Fatalf("report: %+v", rep.Classes[imagenorm.Avatar])
+	}
+	if !bytes.Equal(m.objs["a1.png"], users) || r.key != "a1.png" || len(m.deletes) != 0 {
+		t.Fatalf("live upload destroyed: deletes=%v key=%s", m.deletes, r.key)
+	}
+}
+
+// The cleanup that remains: the row moved on to something that is NOT newKey,
+// so the object we wrote is ours alone and is removed.
+func TestLostSwapRemovesOurOwnOrphanWhenTheRowProvablyMovedElsewhere(t *testing.T) {
+	m, f := newMem(), &fakeSource{}
+	r := m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	r.beforeSwap = func() { f.mu.Lock(); r.moved = true; f.mu.Unlock() } // key stays a1.jpg
+	run(t, true, m, f, func(_ *Config, d *Deps) { d.Normalize = pngNormalizer(pngBytes(t, 10, 10)) })
+	if _, ok := m.objs["a1.png"]; ok || len(m.deletes) != 1 || m.deletes[0] != "a1.png" {
+		t.Fatalf("our orphan not cleaned: deletes=%v", m.deletes)
+	}
+	if _, ok := m.objs["a1.jpg"]; !ok {
+		t.Fatal("the row's object was deleted")
+	}
+}
+
+// S2: a user's upload lands between our read and our write.
+func TestReplacementBetweenReadAndPutWritesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		class imagenorm.Class
+		size  int64
+	}{"avatar": {imagenorm.Avatar, -1}, "cover": {imagenorm.Cover, -1}} {
+		t.Run(name, func(t *testing.T) {
+			m, f := newMem(), &fakeSource{}
+			r := m.seed(t, f, "x1", tc.class, jpegBytes(t, 2400, 1000))
+			r.size = tc.size // a cover's row records no size: the row compare is blind
+			fresh := []byte("a fresh same-extension upload")
+			rep := run(t, true, m, f, func(_ *Config, d *Deps) {
+				d.Normalize = func(ctx context.Context, c imagenorm.Class, b []byte) (imagenorm.Result, error) {
+					m.mu.Lock()
+					m.objs["x1.jpg"] = fresh // lands while we decode
+					m.mu.Unlock()
+					return imagenorm.Normalize(ctx, c, b)
+				}
+			})
+			if rep.Classes[tc.class].Skipped[ReasonRowChanged] != 1 || len(m.puts) != 0 || r.swaps != 0 || !bytes.Equal(m.objs["x1.jpg"], fresh) {
+				t.Fatalf("overwrote the upload: %+v puts=%v", rep.Classes[tc.class], m.puts)
+			}
+		})
+	}
+}
+
+// Put strictly before swap, swap before announce, announce before Delete: a
+// reviewer moved the delete ahead of the put and nothing failed.
+func TestWriteOrderIsPutSwapAnnounceDelete(t *testing.T) {
+	m := newMem()
+	f := &fakeSource{m: m}
+	m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	rep, err := Run(context.Background(), Config{Apply: true}, Deps{Blobs: m, Sources: []Source{eagerSource{f}}, Log: quiet(),
+		Normalize: pngNormalizer(pngBytes(t, 10, 10))})
+	if err != nil || rep.Errors() != 0 {
+		t.Fatal(err, rep.Errors())
+	}
+	want := []string{"put:a1.png", "swap", "announce", "delete:a1.jpg"}
+	if fmt.Sprint(m.ops) != fmt.Sprint(want) {
+		t.Fatalf("ops = %v, want %v", m.ops, want)
+	}
+	if f.finished != 1 {
+		t.Fatalf("announced %d times (once per swap, not again at the end)", f.finished)
+	}
+}
+
+// S3: when the announcement fails the old object stays (replicas may still hold
+// its key), the end-of-run Finish retries, and it is reported as a leftover.
+func TestFailedAnnouncementKeepsTheOldInstanceObject(t *testing.T) {
+	m := newMem()
+	f := &fakeSource{m: m, finishErr: errors.New("settings version unreachable")}
+	m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	rep, _ := Run(context.Background(), Config{Apply: true}, Deps{Blobs: m, Sources: []Source{eagerSource{f}}, Log: quiet(),
+		Normalize: pngNormalizer(pngBytes(t, 10, 10))})
+	if _, ok := m.objs["a1.jpg"]; !ok || len(m.deletes) != 0 || len(rep.Leftovers) != 1 || f.finished != 2 {
+		t.Fatalf("deletes=%v leftovers=%v finished=%d", m.deletes, rep.Leftovers, f.finished)
+	}
+}
+
+// S5: a failed delete of the superseded object is reported by KEY.
+func TestFailedOldObjectDeleteIsLoggedByKeyAndCounted(t *testing.T) {
+	m, f := newMem(), &fakeSource{}
+	m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	m.delErr = errors.New("permission denied")
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	rep, _ := Run(context.Background(), Config{Apply: true}, Deps{Blobs: m, Sources: []Source{f}, Log: log, Normalize: pngNormalizer(pngBytes(t, 10, 10))})
+	if len(rep.Leftovers) != 1 || rep.Leftovers[0] != "a1.jpg" || !bytes.Contains(buf.Bytes(), []byte("old_key=a1.jpg")) {
+		t.Fatalf("leftovers=%v log=%s", rep.Leftovers, buf.String())
+	}
+	if !strings.Contains(rep.Text(), "LEFTOVER OBJECTS: 1") {
+		t.Fatal(rep.Text())
+	}
+}
+
+// A storage call that never returns must not stall the run forever.
+func TestStorageCallsAreBoundedByAnOperationTimeout(t *testing.T) {
+	m, f := newMem(), &fakeSource{}
+	m.seed(t, f, "a1", imagenorm.Avatar, big(t))
+	h := hangingBlobs{m}
+	done := make(chan struct{})
+	go func() {
+		_, _ = Run(context.Background(), Config{Apply: true, OpTimeout: 50 * time.Millisecond}, Deps{Blobs: h, Sources: []Source{f}, Log: quiet()})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("run hung on a stalled store")
+	}
+}
+
+type hangingBlobs struct{ *memBlobs }
+
+func (hangingBlobs) Open(ctx context.Context, _ string) (io.ReadCloser, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }

@@ -142,6 +142,20 @@ func (s identitySource) Page(ctx context.Context, after string, n int) ([]Item, 
 				cur, err := s.q.GetChannelImage(ctx, sqlcgen.GetChannelImageParams{ChannelID: r.id, Kind: r.kind})
 				return err == nil && cur.StorageKey == r.key && cur.SizeBytes == r.size, notNoRows(err)
 			},
+			KeyNow: func(ctx context.Context) (string, bool, error) {
+				if s.owner == "users" {
+					cur, err := s.q.GetUserImage(ctx, sqlcgen.GetUserImageParams{UserID: r.id, Kind: r.kind})
+					if errors.Is(err, pgx.ErrNoRows) {
+						return "", false, nil
+					}
+					return cur.StorageKey, err == nil, err
+				}
+				cur, err := s.q.GetChannelImage(ctx, sqlcgen.GetChannelImageParams{ChannelID: r.id, Kind: r.kind})
+				if errors.Is(err, pgx.ErrNoRows) {
+					return "", false, nil
+				}
+				return cur.StorageKey, err == nil, err
+			},
 			Swap: func(ctx context.Context, n Replacement) (bool, error) {
 				var rows int64
 				var err error
@@ -169,6 +183,10 @@ type instanceSource struct {
 }
 
 func (instanceSource) Name() string { return "instance_images" }
+
+// EagerFinish: replicas cache instance images by key, so the announcement
+// follows each swap and precedes the delete of the old object.
+func (instanceSource) EagerFinish() bool { return true }
 
 func (s instanceSource) Finish(ctx context.Context) error {
 	if s.bump == nil {
@@ -208,6 +226,13 @@ func (s instanceSource) Page(ctx context.Context, after string, _ int) ([]Item, 
 			Current: func(ctx context.Context) (bool, error) {
 				cur, err := s.q.GetInstanceImage(ctx, r.Kind)
 				return err == nil && cur.StorageKey == r.StorageKey && cur.SizeBytes == r.SizeBytes, notNoRows(err)
+			},
+			KeyNow: func(ctx context.Context) (string, bool, error) {
+				cur, err := s.q.GetInstanceImage(ctx, r.Kind)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return "", false, nil
+				}
+				return cur.StorageKey, err == nil, err
 			},
 			Swap: func(ctx context.Context, n Replacement) (bool, error) {
 				rows, err := s.q.SwapInstanceImageForBackfill(ctx, sqlcgen.SwapInstanceImageForBackfillParams{
@@ -250,6 +275,13 @@ func (s posterSource) Page(ctx context.Context, after string, n int) ([]Item, er
 			Current: func(ctx context.Context) (bool, error) {
 				cur, err := s.q.GetPosterRowForBackfill(ctx, r.ID)
 				return err == nil && cur.StorageKey == r.StorageKey && cur.SizeBytes == r.SizeBytes && cur.Sha256 == r.Sha256, notNoRows(err)
+			},
+			KeyNow: func(ctx context.Context) (string, bool, error) {
+				cur, err := s.q.GetPosterRowForBackfill(ctx, r.ID)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return "", false, nil
+				}
+				return cur.StorageKey, err == nil, err
 			},
 			Swap: func(ctx context.Context, n Replacement) (bool, error) {
 				rows, err := s.q.SwapPosterRowForBackfill(ctx, sqlcgen.SwapPosterRowForBackfillParams{
@@ -294,6 +326,16 @@ func (s coverSource) Page(ctx context.Context, after string, n int) ([]Item, err
 			Current: func(ctx context.Context) (bool, error) {
 				cur, err := s.q.GetPlaylistCoverExtForBackfill(ctx, r.ID)
 				return err == nil && cur != nil && *cur == old, notNoRows(err)
+			},
+			KeyNow: func(ctx context.Context) (string, bool, error) {
+				cur, err := s.q.GetPlaylistCoverExtForBackfill(ctx, r.ID)
+				if errors.Is(err, pgx.ErrNoRows) || (err == nil && cur == nil) {
+					return "", false, nil
+				}
+				if err != nil {
+					return "", false, err
+				}
+				return media.PlaylistThumbnailKey(r.ID, *cur), true, nil
 			},
 			Swap: func(ctx context.Context, n Replacement) (bool, error) {
 				newExt := strings.TrimPrefix(n.Key[strings.LastIndex(n.Key, "."):], ".")
