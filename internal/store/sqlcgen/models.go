@@ -1224,6 +1224,7 @@ type SearchOutbox struct {
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 	LastError     string    `json:"last_error"`
 	CreatedAt     time.Time `json:"created_at"`
+	HoldsOrder    bool      `json:"holds_order"`
 }
 
 type Session struct {

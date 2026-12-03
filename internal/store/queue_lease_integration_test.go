@@ -179,6 +179,12 @@ func TestSearchOutboxClaimIsExclusive(t *testing.T) {
 	q := st.Queries()
 	ctx := context.Background()
 
+	// The claim is head-of-line (0197): a pending row another test left leased
+	// or backing off would hold back every row below, and the race would prove
+	// nothing. Start from an empty pending queue.
+	if _, err := st.Pool.Exec(ctx, `DELETE FROM search_outbox WHERE state = 'pending'`); err != nil {
+		t.Fatalf("clear pending outbox: %v", err)
+	}
 	marker := uuid.NewString()
 	for range 6 {
 		if err := q.EnqueueSearchEvent(ctx, sqlcgen.EnqueueSearchEventParams{

@@ -14,16 +14,25 @@ import (
 )
 
 const claimDueSearchEvents = `-- name: ClaimDueSearchEvents :many
-WITH claimed AS (
+WITH head AS (
+    SELECT o.id, o.next_attempt_at <= now() AS due
+    FROM search_outbox o
+    WHERE o.state = 'pending'
+      AND (o.holds_order OR o.next_attempt_at <= now())
+    ORDER BY o.id
+    LIMIT $1
+    FOR UPDATE
+), prefix AS (
+    SELECT h.id FROM head h
+    WHERE h.due
+      AND NOT EXISTS (SELECT 1 FROM head b WHERE NOT b.due AND b.id < h.id)
+), claimed AS (
     UPDATE search_outbox
-    SET next_attempt_at = now() + ($1::int * interval '1 second')
-    WHERE id IN (
-        SELECT id FROM search_outbox
-        WHERE state = 'pending' AND next_attempt_at <= now()
-        ORDER BY id
-        LIMIT $2
-        FOR UPDATE SKIP LOCKED
-    )
+    SET next_attempt_at = now() + ($2::int * interval '1 second'),
+        holds_order = true
+    WHERE id IN (SELECT id FROM prefix)
+      AND state = 'pending'
+      AND next_attempt_at <= now()
     RETURNING id, event_id, event_type, payload, attempts, created_at
 )
 SELECT id, event_id, event_type, payload, attempts, created_at
@@ -32,8 +41,8 @@ ORDER BY id
 `
 
 type ClaimDueSearchEventsParams struct {
-	LeaseSeconds int32 `json:"lease_seconds"`
 	BatchSize    int32 `json:"batch_size"`
+	LeaseSeconds int32 `json:"lease_seconds"`
 }
 
 type ClaimDueSearchEventsRow struct {
@@ -45,26 +54,42 @@ type ClaimDueSearchEventsRow struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// LEASES due, still-pending events oldest first, building the batched
-// /internal/v1/events envelope.
+// LEASES the leading run of due pending events, oldest first, building the
+// batched /internal/v1/events envelope.
 //
-// Previously a bare SELECT: two nodes would build two envelopes from the same
-// rows and both POST them. The search service dedupes on event_id so the index
-// stays correct, which is why this is the least harmful of the three -- but it is
-// still double the requests and double the payload for no benefit.
-// The lease is next_attempt_at pushed forward: a claimed row stops being due for
-// lease_seconds, so a second worker's claim skips it and a CRASHED worker's row
-// becomes due again by itself. FOR UPDATE SKIP LOCKED makes concurrent claimers
-// take disjoint rows without blocking each other.
-// search_outbox has no updated_at column, so only the lease is written.
-// The claim is wrapped in a CTE with an OUTER ORDER BY because UPDATE ...
-// RETURNING does not preserve the order of the subquery that chose the rows --
-// PostgreSQL returns them in whatever order it updated them. The "oldest first"
-// contract is real: these rows carry ordered side effects (an index mutation
-// applied out of order leaves the index stale; activities delivered out of order
-// are visible to the remote server), so the ordering has to be restated here.
+// HEAD-OF-LINE (migration 0197, vidra-core#267). The "oldest first" contract is
+// real: these rows carry ordered side effects (an index mutation applied out of
+// order leaves the index stale), and it has to survive the RETRY path, not just
+// the first attempt. Ordering only among DUE rows did not: a drain that failed
+// rescheduled reconcile.begin/page/end 30 s out, a video.upsert enqueued a
+// moment later was due at once, and it was delivered first. So the claim walks
+// pending rows in id order and stops at the first one that is not due and
+// holds_order -- a row that was never received (a transport failure, or a live
+// lease: another drainer has it in flight). Everything behind it waits, which
+// is exactly the order the rows were enqueued in. A row the receiver REJECTED
+// individually is rescheduled with holds_order = false and stepped over (the
+// receiver already applied the rest of its batch; see 0197), and a dead row is
+// not pending at all, so neither can stall the queue.
+//
+// The lease is next_attempt_at pushed forward (and holds_order set: the row is
+// now in flight), so a crashed worker's rows become due again by themselves.
+//
+// CONCURRENCY. `head` takes plain FOR UPDATE, not SKIP LOCKED: skipping a
+// locked row would step over a possible head of line. A claimer that collides
+// with another's rows waits, re-evaluates each against the version the other
+// committed, finds it leased (not due, holds_order) and stops there -- so
+// claims stay disjoint AND a second claimer cannot take the rows after an
+// in-flight batch. What row locks cannot cover is a row this statement's
+// snapshot FILTERS OUT without ever locking it (a rejected row that another
+// drainer has just re-leased reads here as not-due, not-holding), so
+// production claims through store.SearchOutboxRepo, which serialises every
+// claim behind one transaction advisory lock and so gives each a snapshot
+// that already contains the previous claimer's leases.
+//
+// UPDATE ... RETURNING does not preserve the subquery's order, hence the outer
+// ORDER BY.
 func (q *Queries) ClaimDueSearchEvents(ctx context.Context, arg ClaimDueSearchEventsParams) ([]ClaimDueSearchEventsRow, error) {
-	rows, err := q.db.Query(ctx, claimDueSearchEvents, arg.LeaseSeconds, arg.BatchSize)
+	rows, err := q.db.Query(ctx, claimDueSearchEvents, arg.BatchSize, arg.LeaseSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -375,9 +400,14 @@ func (q *Queries) PruneSearchOutbox(ctx context.Context, arg PruneSearchOutboxPa
 
 const purgeUserSearchOutbox = `-- name: PurgeUserSearchOutbox :execrows
 DELETE FROM search_outbox
-WHERE payload->>'user_id' = $1::text
-  AND event_type <> 'user.suppress'
-  AND event_type <> 'user.history_deleted'
+WHERE id IN (
+    SELECT o.id FROM search_outbox o
+    WHERE o.payload->>'user_id' = $1::text
+      AND o.event_type <> 'user.suppress'
+      AND o.event_type <> 'user.history_deleted'
+    ORDER BY o.id
+    FOR UPDATE
+)
 `
 
 // Erase one user's own search data from core's PRIMARY database (migration 0123).
@@ -418,6 +448,12 @@ WHERE payload->>'user_id' = $1::text
 // via search_outbox_user_purge_idx and runs a handful of times a day. One
 // statement also makes an erasure atomic: a partially applied erasure that
 // reported success is worse than one that failed and can be retried.
+//
+// The rows are locked in id ORDER first. The drainer's claim locks pending rows
+// in id order too (plain FOR UPDATE, since 0197), and a DELETE locks in
+// whatever order its plan visits rows -- so the two could invert lock order and
+// deadlock, and the loser could be a user's erasure request. Same order, no
+// cycle.
 func (q *Queries) PurgeUserSearchOutbox(ctx context.Context, userID string) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeUserSearchOutbox, userID)
 	if err != nil {
@@ -426,9 +462,25 @@ func (q *Queries) PurgeUserSearchOutbox(ctx context.Context, userID string) (int
 	return result.RowsAffected(), nil
 }
 
+const releaseSearchEvents = `-- name: ReleaseSearchEvents :exec
+UPDATE search_outbox
+SET next_attempt_at = now()
+WHERE id = ANY($1::bigint[]) AND state = 'pending'
+`
+
+// Hands back the lease on claimed rows that were never SENT, because an earlier
+// request in the same drain failed and sending them would deliver them ahead of
+// the rows now backing off. They become due at once but stay behind those rows
+// (head-of-line), so they go out right after them instead of waiting out the
+// whole lease. Not an attempt: attempts and last_error are untouched.
+func (q *Queries) ReleaseSearchEvents(ctx context.Context, ids []int64) error {
+	_, err := q.db.Exec(ctx, releaseSearchEvents, ids)
+	return err
+}
+
 const rescheduleSearchEvent = `-- name: RescheduleSearchEvent :exec
 UPDATE search_outbox
-SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3
+SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3, holds_order = $4
 WHERE id = $1
 `
 
@@ -436,10 +488,19 @@ type RescheduleSearchEventParams struct {
 	ID            int64     `json:"id"`
 	NextAttemptAt time.Time `json:"next_attempt_at"`
 	LastError     string    `json:"last_error"`
+	HoldsOrder    bool      `json:"holds_order"`
 }
 
+// holds_order: true when the receiver never got the row (transport failure) --
+// everything behind it waits; false when the receiver rejected it individually
+// -- it retries on its own backoff without holding the queue. See 0197.
 func (q *Queries) RescheduleSearchEvent(ctx context.Context, arg RescheduleSearchEventParams) error {
-	_, err := q.db.Exec(ctx, rescheduleSearchEvent, arg.ID, arg.NextAttemptAt, arg.LastError)
+	_, err := q.db.Exec(ctx, rescheduleSearchEvent,
+		arg.ID,
+		arg.NextAttemptAt,
+		arg.LastError,
+		arg.HoldsOrder,
+	)
 	return err
 }
 
@@ -465,6 +526,54 @@ func (q *Queries) SearchOutboxDepth(ctx context.Context) ([]SearchOutboxDepthRow
 	for rows.Next() {
 		var i SearchOutboxDepthRow
 		if err := rows.Scan(&i.State, &i.Depth); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchOutboxHead = `-- name: SearchOutboxHead :many
+SELECT o.id, o.event_type, o.attempts, o.next_attempt_at, o.holds_order,
+       (SELECT count(*) FROM search_outbox p WHERE p.state = 'pending')::bigint AS pending
+FROM search_outbox o
+WHERE o.state = 'pending'
+ORDER BY o.id
+LIMIT 1
+`
+
+type SearchOutboxHeadRow struct {
+	ID            int64     `json:"id"`
+	EventType     string    `json:"event_type"`
+	Attempts      int32     `json:"attempts"`
+	NextAttemptAt time.Time `json:"next_attempt_at"`
+	HoldsOrder    bool      `json:"holds_order"`
+	Pending       int64     `json:"pending"`
+}
+
+// The lowest-id pending row plus the pending count, for the drainer's "queue is
+// held" log when a claim comes back empty. Zero or one row; rides
+// search_outbox_pending_id_idx.
+func (q *Queries) SearchOutboxHead(ctx context.Context) ([]SearchOutboxHeadRow, error) {
+	rows, err := q.db.Query(ctx, searchOutboxHead)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchOutboxHeadRow
+	for rows.Next() {
+		var i SearchOutboxHeadRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventType,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.HoldsOrder,
+			&i.Pending,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
