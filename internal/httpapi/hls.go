@@ -1,20 +1,18 @@
 package httpapi
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
+	"github.com/vidra/vidra-core/internal/cdnpurge"
 	"github.com/vidra/vidra-core/internal/delivery"
 	"github.com/vidra/vidra-core/internal/hlsmanifest"
 	"github.com/vidra/vidra-core/internal/media"
@@ -55,10 +53,6 @@ const (
 // mirror pins exactly the files this route serves and must read the same list.
 // Anything else — including any traversal attempt — is 404.
 var (
-	hlsRenditionName     = mediaroute.HLSRenditionName
-	hlsFileName          = mediaroute.HLSFileName
-	hlsCMAFFileName      = mediaroute.HLSCMAFFileName
-	hlsPeerTubeFileName  = mediaroute.HLSPeerTubeFileName
 	hlsPlaylistURIAttrRE = regexp.MustCompile(`URI="([^"]+)"`)
 )
 
@@ -402,15 +396,10 @@ func rewritePlaylistURI(raw, uriPrefix, escapedQuery string, forceBasename bool)
 	return out + sep + escapedQuery + frag, true
 }
 
-// hlsCacheVersion identifies one persisted HLS generation. UpdatedAt changes on
-// every playlist upsert; the hash fallback keeps hand-built/import fixtures and
-// legacy zero timestamps deterministic without exposing a storage key.
+// hlsCacheVersion identifies one persisted HLS generation; the definition is
+// cdnpurge's because the purge that names these URLs must tag them identically.
 func hlsCacheVersion(sp sqlcgen.StreamingPlaylist) string {
-	if !sp.UpdatedAt.IsZero() {
-		return strconv.FormatInt(sp.UpdatedAt.UnixNano(), 36)
-	}
-	sum := sha256.Sum256([]byte(sp.MasterKey))
-	return hex.EncodeToString(sum[:8])
+	return cdnpurge.HLSCacheVersion(sp)
 }
 
 func validateHLSVersion(c *echo.Context, sp sqlcgen.StreamingPlaylist) error {

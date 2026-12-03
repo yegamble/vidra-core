@@ -124,7 +124,7 @@ const (
 )
 
 // maxJobPaths bounds one enqueued URL set. It matches media_purge.go's
-// maxVideoPurgePaths for the same reason that cap exists — every path is a
+// MaxVideoPurgePaths (hls_tree.go) for the same reason that cap exists — every path is a
 // third-party HTTP call — and additionally keeps the jsonb column inside the
 // size CHECK 0137 declares.
 const maxJobPaths = 5000
@@ -482,7 +482,7 @@ func (s *Service) runURLJob(ctx context.Context, row sqlcgen.ClaimDueCDNPurgeJob
 			// Every URL this job could NAME is gone from the edge, and the job
 			// still leaves something behind. Saying so is the difference between
 			// "the takedown is finished" and "the takedown is as finished as it
-			// can be" — see expandEdgePurgePaths for what cannot be named.
+			// can be" — see AddHLSTreePaths for what cannot be named.
 			s.logger.WarnContext(ctx, "cdn purge finished from an incomplete URL set; the edge may still hold objects this instance cannot name",
 				"job_id", row.ID.String(), "reason", row.Reason, "purged", total)
 		}
@@ -708,10 +708,22 @@ const enqueueTimeout = 15 * time.Second
 const hookBreakerThreshold = 5
 
 // hookTimeout bounds one hook call once it no longer follows the run's context.
-// A set is a handful of URLs — two for a poster, a few dozen for a withdrawn
-// video — so this is generous for a healthy edge and still ends. A variable
-// only so a test can shorten it.
+// A set this bounds is at most hookSyncMax URLs — two for a poster, up to a few
+// hundred for a withdrawn video's ladder — so this is generous for a healthy
+// edge and still ends. A variable only so a test can shorten it.
 var hookTimeout = 2 * time.Minute
+
+// hookSyncMax is the largest set the hook sweeps itself. A withdrawn video's
+// set can now run to MaxVideoPurgePaths (the ladder's segments are named by
+// listing), which one sequential pass inside hookTimeout could not finish — and
+// the caller has already committed, so URLs not attempted when a killed run dies
+// are never re-derived. A larger set goes straight to the durable queue, due at
+// once, where a restart cannot lose it.
+const hookSyncMax = 200
+
+// MaxVideoPurgePaths is also the queue's per-job bound; a set built to the one
+// must fit the other, or the enqueue would truncate what the cap admitted.
+const _ = uint(maxJobPaths-MaxVideoPurgePaths) + uint(MaxVideoPurgePaths-maxJobPaths)
 
 // PurgeHook is PurgeNow in the shape a writer outside the request path takes as
 // an optional dependency (peertubeimport.Options.PurgeEdge). It is nil for a nil
@@ -748,7 +760,8 @@ func (s *Service) PurgeHook() func(ctx context.Context, paths []string, complete
 		mu.Lock()
 		tripped := refused >= hookBreakerThreshold
 		mu.Unlock()
-		if tripped {
+		if tripped || len(paths) > hookSyncMax {
+			// Tripped breaker, or a set too large to sweep here (hookSyncMax).
 			// Due now, at attempt 0: the queue's first try is the first try.
 			// Counted as not-yet-purged, like a refused pass, so the admin
 			// counters do not go quiet exactly when the edge is down.
@@ -883,13 +896,13 @@ type VideoFacts interface {
 // kinds a shared cache can hold and the official downloads.
 //
 // It is for a caller that withdraws a video from the public with no
-// httpapi.Server to ask — the PeerTube importer's re-sync, which also runs as a
-// CLI. The request path's own snapshot (httpapi's videoEdgePurgeSnapshot) names
-// the same URLs through the same builders and then adds the ladder's children
-// from a storage listing; that expansion is NOT made here, so complete is false
-// whenever the video has a ladder. A short set that says so is the honest
-// outcome: the queue carries the flag to the operator instead of a takedown
-// that reads as finished while the segments stay cached.
+// httpapi.Server to ask. The request path's own snapshot (httpapi's
+// videoEdgePurgeSnapshot) names the same URLs through the same builders and then
+// adds the ladder's children from a storage listing; that expansion is NOT made
+// here, so complete is false whenever the video has a ladder — a short set that
+// says so, never a takedown that reads as finished while the segments stay
+// cached. A caller that can list the video's storage uses VideoPathsWithTree,
+// which adds the expansion (hls_tree.go) and so can report complete.
 //
 // The caller applies the public+published fence; this function does not know
 // what the video used to be.

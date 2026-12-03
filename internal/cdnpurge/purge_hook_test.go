@@ -264,3 +264,38 @@ func TestPurgeHookBreakerTripsOnceUnderConcurrency(t *testing.T) {
 		t.Errorf("recorder counted %d unpurged URLs, want %d: the tripped path must still feed it", recFailed, total)
 	}
 }
+
+// A withdrawn video's ladder can name thousands of URLs. One sequential pass
+// inside the hook's timeout could not finish them, and the caller has already
+// committed — so a set over hookSyncMax goes to the durable queue untouched.
+func TestPurgeHookQueuesAnOversizedSetInsteadOfSweepingIt(t *testing.T) {
+	now := time.Now
+	repo := newFakeRepo(now)
+	edge := &recordingEdge{}
+	hook := newTestService(t, repo, edge, now).PurgeHook()
+
+	paths := make([]string, hookSyncMax+1)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("/p%d", i)
+	}
+	hook(context.Background(), paths, true)
+	if len(edge.calls) != 0 {
+		t.Errorf("the edge was called %d times for an oversized set, want 0 (queued instead)", len(edge.calls))
+	}
+	if len(repo.rows) != 1 {
+		t.Fatalf("%d queued jobs, want the whole set in one", len(repo.rows))
+	}
+	for _, r := range repo.rows {
+		if len(r.urls) != len(paths) || r.attempts != 0 || !r.urlSetComplete {
+			t.Errorf("queued job = %d urls attempts=%d complete=%v, want all %d at attempt 0, complete", len(r.urls), r.attempts, r.urlSetComplete, len(paths))
+		}
+	}
+
+	// And at the threshold itself the hook still sweeps.
+	repo2 := newFakeRepo(now)
+	edge2 := &recordingEdge{}
+	newTestService(t, repo2, edge2, now).PurgeHook()(context.Background(), paths[:hookSyncMax], true)
+	if len(edge2.calls) != hookSyncMax || len(repo2.rows) != 0 {
+		t.Errorf("a set of exactly hookSyncMax made %d calls and queued %d jobs, want a full sweep", len(edge2.calls), len(repo2.rows))
+	}
+}
