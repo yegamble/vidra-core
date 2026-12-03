@@ -676,6 +676,10 @@ func TestDrainRequestRejectionDoesNotHoldTheQueue(t *testing.T) {
 	}{
 		{"413 payload too large", statusErr(413), false},
 		{"400 bad request", fmt.Errorf("wrapped: %w", statusErr(400)), false},
+		{"422 unprocessable", statusErr(422), false},
+		{"401 HMAC clock skew", statusErr(401), true},
+		{"403 secret rotation", statusErr(403), true},
+		{"404 proxy mid-rollout", statusErr(404), true},
 		{"408 request timeout", statusErr(408), true},
 		{"429 too many requests", statusErr(429), true},
 		{"500 via status", statusErr(500), true},

@@ -166,24 +166,23 @@ func (d *Drainer) Drain(ctx context.Context, limit int32) (int, error) {
 // holdsAfter reports whether rows whose whole request failed with err must hold
 // every later event behind them (see the ClaimDueSearchEvents query).
 //
-// They hold when the receiver may simply not have got them -- a network
-// error, a timeout, a 5xx, an open circuit breaker, a shutdown -- because
-// nothing behind them has been applied either. They do NOT hold when the
-// receiver answered and refused THIS request: a 4xx (a lone reconcile.page over
-// the body limit answered 413, a framing 400) or a row that cannot even be
-// encoded. Those are deterministic; holding the queue behind one would stop
-// every upload being indexed and every video.suppress being delivered until it
-// dead-lettered, hours later -- and a daily reconcile carrying the same bad
-// page would repeat that daily. 408 and 429 are the receiver saying "later",
-// not "no", and keep holding.
+// They do NOT hold only when the receiver refused THIS PAYLOAD -- a status in
+// payloadRejections (a lone reconcile.page over the body limit answered 413, a
+// framing 400) or a row that cannot even be encoded. Those are deterministic;
+// holding the queue behind one would stop every upload being indexed and every
+// video.suppress being delivered until it dead-lettered, hours later -- and a
+// daily reconcile carrying the same bad page would repeat that daily.
+//
+// EVERYTHING else holds, because nothing behind these rows has been applied
+// either and letting later events go first is the #267 overtake: a network
+// error, a timeout, a 5xx, an open circuit breaker, a shutdown -- and every
+// other 4xx. 408/429 mean "later". 401/403 are an HMAC clock skew or a secret
+// or allowlist mid-rotation; 404/421/425 are a proxy during a search rollout.
+// All transient, none a verdict on the payload.
 func holdsAfter(err error) bool {
 	var status interface{ HTTPStatus() int }
 	if errors.As(err, &status) {
-		code := status.HTTPStatus()
-		if code >= 400 && code < 500 {
-			return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests
-		}
-		return true
+		return !payloadRejections[status.HTTPStatus()]
 	}
 	var marshalErr *json.MarshalerError
 	var syntaxErr *json.SyntaxError
@@ -191,6 +190,17 @@ func holdsAfter(err error) bool {
 		return false
 	}
 	return true
+}
+
+// payloadRejections are the statuses that judge the request BODY, and so will
+// come back the same on every retry. See holdsAfter.
+var payloadRejections = map[int]bool{
+	http.StatusBadRequest:                  true, // 400
+	http.StatusRequestEntityTooLarge:       true, // 413
+	http.StatusRequestURITooLong:           true, // 414
+	http.StatusUnsupportedMediaType:        true, // 415
+	http.StatusUnprocessableEntity:         true, // 422
+	http.StatusRequestHeaderFieldsTooLarge: true, // 431
 }
 
 // detached is ctx without its cancellation, bounded by bookkeepingTimeout.
@@ -282,13 +292,22 @@ func (d *Drainer) sendChunk(ctx context.Context, rows []sqlcgen.ClaimDueSearchEv
 			d.recordFailure(ctx, r, f.Code+": "+f.Message, false)
 			continue
 		}
-		if err := d.repo.MarkSearchEventDelivered(ctx, r.ID); err != nil {
+		if err := d.markDelivered(ctx, r.ID); err != nil {
 			d.logger.WarnContext(ctx, "search event mark-delivered failed", "id", r.ID, "error", err)
 			continue
 		}
 		delivered++
 	}
 	return delivered, nil, false
+}
+
+// markDelivered records a delivery on the detached context: the receiver has
+// applied the event, so a shutdown landing now must not leave the row to be
+// re-sent after its lease, holding the queue meanwhile.
+func (d *Drainer) markDelivered(ctx context.Context, id int64) error {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	return d.repo.MarkSearchEventDelivered(ctx, id)
 }
 
 func envelopeFromRow(r sqlcgen.ClaimDueSearchEventsRow) Envelope {
