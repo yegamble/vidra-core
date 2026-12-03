@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,5 +122,37 @@ func TestHandleReservedRendersOneConflictForBothKinds(t *testing.T) {
 	if bodies[0].Error.Message != bodies[1].Error.Message {
 		t.Errorf("the two directions must answer identically:\n  %q\n  %q",
 			bodies[0].Error.Message, bodies[1].Error.Message)
+	}
+}
+
+// TestClientCancelIsNot5xx: a viewer's player aborting a request (HLS playlist
+// or segment, mid-read) cancels the REQUEST context, and the handler returns
+// that error. It must be recorded as 499 (client closed request), never as a
+// server 500 -- but only when the request context itself was cancelled.
+func TestClientCancelIsNot5xx(t *testing.T) {
+	srv := New(testConfig(), nil, nil)
+	srv.echo.GET("/abort", func(c *echo.Context) error {
+		return fmt.Errorf("read playlist: %w", context.Canceled)
+	})
+	// An internal/upstream context cancelled while the client is still there is
+	// a server fault and must stay a 5xx.
+	srv.echo.GET("/internal-cancel", func(c *echo.Context) error {
+		return fmt.Errorf("upstream: %w", context.Canceled)
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/abort", nil).WithContext(ctx)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != 499 {
+		t.Fatalf("client-cancelled status = %d, want 499", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/internal-cancel", nil)
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("live-client internal cancel status = %d, want 500", rec.Code)
 	}
 }

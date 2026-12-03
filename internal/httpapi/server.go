@@ -1445,6 +1445,8 @@ func (s *Server) requestLogger() echo.MiddlewareFunc {
 			switch {
 			case v.Status >= 500 && c.Get(federationOffKey) == nil && c.Get(imageBusyKey) == nil:
 				level = slog.LevelError
+			case v.Status == statusClientClosedRequest:
+				// A viewer aborting a request is routine, not a warning.
 			case v.Status >= 400:
 				level = slog.LevelWarn
 			}
@@ -1542,6 +1544,11 @@ func requestDeadline(d, stream time.Duration) echo.MiddlewareFunc {
 				// exemption exists to prevent.
 				setSocketDeadlines(c, time.Now().Add(stream))
 			}
+			// Remember the CLIENT's context: this middleware's own cancel() fires
+			// on return, i.e. BEFORE the central error handler (which runs in the
+			// request logger, further out), so the derived context always reads
+			// as cancelled by then. See clientCancelled.
+			c.Set(clientContextKey, c.Request().Context())
 			ctx, cancel := context.WithTimeout(c.Request().Context(), timeout)
 			defer cancel()
 			c.SetRequest(c.Request().WithContext(ctx))
