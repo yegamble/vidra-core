@@ -41,6 +41,7 @@ import (
 	"github.com/vidra/vidra-core/internal/instancedocs"
 	"github.com/vidra/vidra-core/internal/instancemod"
 	"github.com/vidra/vidra-core/internal/instancesettings"
+	"github.com/vidra/vidra-core/internal/jobstatus"
 	"github.com/vidra/vidra-core/internal/live"
 	"github.com/vidra/vidra-core/internal/mediagc"
 	"github.com/vidra/vidra-core/internal/messaging"
@@ -1468,7 +1469,13 @@ func (s *Server) requestLogger() echo.MiddlewareFunc {
 				attrs = append(attrs, "trace_id", sc.TraceID().String(), "span_id", sc.SpanID().String())
 			}
 			if v.Error != nil {
-				attrs = append(attrs, "error", v.Error)
+				if v.Status == statusClientClosedRequest {
+					// A wrapped storage error can carry an object key; redact it
+					// as the 5xx path in the error handler does.
+					attrs = append(attrs, "error", jobstatus.RedactDetail(v.Error.Error()))
+				} else {
+					attrs = append(attrs, "error", v.Error)
+				}
 			}
 			s.logger.Log(c.Request().Context(), level, "request", attrs...)
 			// RED metrics ride this same choke point (gated by METRICS_ENABLED, like
