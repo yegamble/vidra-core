@@ -230,7 +230,23 @@ func (s *Server) serveMediaAsset(c *echo.Context, a mediaAsset) error {
 			demoted := s.deliverysvc.Resolve(c.Request().Context(), req)
 			header.Set("Cache-Control", demoted[len(demoted)-1].CacheControl)
 		}
-		return s.serveStoredObjectSlice(c, a.key, a.contentType, a.notFound, a.slice)
+		if src.EdgeCacheControl != "" && a.pinnedSHA256 == "" {
+			// The edge-only lifetime is for the verified bytes, a part of
+			// them, or a 304; verifiedOnlyWriter takes it back off any other
+			// status ServeContent chooses (a 416, a failed precondition).
+			header.Set(delivery.EdgeCacheControlHeader, src.EdgeCacheControl)
+			orig := c.Response()
+			c.SetResponse(verifiedOnlyWriter{orig})
+			defer c.SetResponse(orig)
+		}
+		err := s.serveStoredObjectSlice(c, a.key, a.contentType, a.notFound, a.slice)
+		if err != nil {
+			// A failure after the lifetime was stamped (a store error, no
+			// store at all) is not an answer anyone may remember.
+			header.Del(delivery.EdgeCacheControlHeader)
+			header.Set("Cache-Control", delivery.CacheNoStore)
+		}
+		return err
 	}
 	// Unreachable: Resolve always terminates with the api-proxy source. Serving
 	// the bytes is the only safe interpretation if that contract were ever

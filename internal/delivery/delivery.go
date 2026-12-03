@@ -187,6 +187,13 @@ const (
 	// Cache-Control and keeps the poster for the day, which is the safe way to
 	// be wrong.
 	CacheEdgeVersionedPoster = "max-age=31536000"
+	// CacheEdgeIdentityImage is the EdgeCacheControlHeader value for an avatar,
+	// banner or public playlist cover: the edge may keep one for an hour
+	// because a replacement or removal is purged at the edge by name
+	// (httpapi/media_purge.go). Nothing a browser or intermediary reads moves —
+	// it cannot be purged and the URL is not versioned — and an edge that
+	// ignores the header simply stays at the short window.
+	CacheEdgeIdentityImage = "max-age=3600"
 	// EdgeCacheControlHeader is the targeted cache header of RFC 9213, read by
 	// CDN caches and by nothing else.
 	EdgeCacheControlHeader      = "CDN-Cache-Control"

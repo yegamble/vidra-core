@@ -744,6 +744,27 @@ func (s *Server) accountEdgePurgePaths(ctx context.Context, userID uuid.UUID) ([
 			paths = append(paths, p)
 		}
 	}
+	// The cascade deletes the owner's playlists too, and a PUBLIC one's cover is
+	// served at a stable URL the edge may hold. Bounded like the rest: a listing
+	// that fails or runs past the cap says so through `complete`.
+	if s.playlistsvc != nil {
+		const page, maxPages = 100, 50
+		for i := int32(0); ; i++ {
+			rows, _, err := s.playlistsvc.ListOwn(ctx, userID, page, i*page)
+			if err != nil || i >= maxPages {
+				complete = false
+				break
+			}
+			for _, p := range rows {
+				if p.Visibility == "public" && p.ThumbnailExt != nil && *p.ThumbnailExt != "" {
+					paths = append(paths, playlistCoverPath(p.ID))
+				}
+			}
+			if len(rows) < page {
+				break
+			}
+		}
+	}
 	return paths, complete
 }
 
