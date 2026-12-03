@@ -330,6 +330,35 @@ func (s *Server) peertubeImportRateLimit() echo.MiddlewareFunc {
 	})
 }
 
+// Identity-image uploads (account, channel and instance avatars, banners and
+// logos): 10 per user per minute, one budget across all of those routes. Each
+// upload is decoded and re-encoded (identity_image_normalize.go), which costs
+// far more CPU than an ordinary API write, so a per-user budget sits under the
+// general per-IP one. Ten leaves room to set every image an account and its
+// channel have, plus a few retries, in one sitting.
+const (
+	defaultIdentityImageRateLimit  = 10
+	defaultIdentityImageRateWindow = time.Minute
+)
+
+// identityImageRateLimit throttles identity-image uploads PER USER, admins
+// included. It runs after requireAuth, requireRole (instance routes) and the
+// scanner gate, and before the body is read. A no-op when RATE_LIMIT_ENABLED is
+// off, which leaves the limiter unwired.
+func (s *Server) identityImageRateLimit() echo.MiddlewareFunc {
+	return s.limitBy(limitRule{
+		resolve: func(c *echo.Context) (*ratelimit.Limiter, string, bool) {
+			userID, _, ok := principalFromContext(c)
+			if !ok || s.identityImageLimit == nil {
+				return nil, "", false
+			}
+			return s.identityImageLimit, "identity-image:" + userID.String(), true
+		},
+		unavailable: "identity image rate limiter unavailable, failing open",
+		denied:      "too many image uploads; wait a minute and try again",
+	})
+}
+
 // limiterIPKey collapses an IPv6 address to its /64 for rate-limit keying: a
 // single IPv6 host controls a /64 (or far more) of source addresses, so keying
 // on the full address gives an attacker an effectively unlimited budget. IPv4
