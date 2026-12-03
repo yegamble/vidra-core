@@ -114,7 +114,7 @@ type pinnedPoster struct {
 	size              int64
 }
 
-// verifiedOnlyWriter stands between http.ServeContent and the client. The
+// verifiedOnlyWriter (also used for identity images, see serveMediaAsset) stands between http.ServeContent and the client. The
 // lifetimes are set before ServeContent decides what to answer, and it answers
 // some requests with an error of its own (a Range nothing satisfies, a failed
 // precondition) without clearing headers it did not set. Only the verified

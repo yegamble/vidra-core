@@ -278,15 +278,24 @@ func responseCacheControl(req Request, shared bool) string {
 	return CacheShortLived
 }
 
-// edgeCacheControl is the lifetime addressed to the edge alone, for the one
-// response that has one: a versioned poster the edge may hold at all. It is
+// edgeCacheControl is the lifetime addressed to the edge alone, for the
+// responses that have one: a versioned poster, and an identity image, the
+// edge may hold at all. It is
 // granted on exactly the conditions the shared Cache-Control is, so the two
 // headers can never disagree about whether the response is storable.
 func edgeCacheControl(req Request, shared bool) string {
-	if req.Class != ClassThumbnail || responseCacheControl(req, shared) != CacheSharedVersionedPoster {
-		return ""
+	switch req.Class {
+	case ClassThumbnail:
+		if responseCacheControl(req, shared) == CacheSharedVersionedPoster {
+			return CacheEdgeVersionedPoster
+		}
+	case ClassAvatar, ClassBanner, ClassPlaylistCover:
+		// Only a URL a purge can name, so the lifetime is bounded by eviction.
+		if shared && !req.Unpurgeable {
+			return CacheEdgeIdentityImage
+		}
 	}
-	return CacheEdgeVersionedPoster
+	return ""
 }
 
 // sharedCache decides whether THIS response may be stored by a shared cache.

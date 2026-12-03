@@ -397,3 +397,43 @@ func ownerIDFromToken(t *testing.T, srv *Server, token string) uuid.UUID {
 	}
 	return id
 }
+
+// The account cascade deletes the owner's playlists with their covers, at stable
+// URLs the edge may hold, through no handler that purges. The snapshot names the
+// covers of the public ones — the only covers that ever reach the edge — and
+// not an unlisted or private playlist's, nor a playlist with no cover.
+func TestAccountSnapshotNamesPublicPlaylistCovers(t *testing.T) {
+	srv, _, _, _, _ := queuedPurgeServer(t)
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	covered := map[string]string{}
+	for _, vis := range []string{"public", "unlisted", "private"} {
+		pl := createPlaylist(t, srv, tok, `{"title":"`+vis+`","visibility":"`+vis+`"}`)
+		if rec := uploadPlaylistThumbnail(srv, pl.ID, "cover.jpg", "cover-bytes", tok); rec.Code != http.StatusCreated {
+			t.Fatalf("cover upload = %d; body=%s", rec.Code, rec.Body.String())
+		}
+		covered[vis] = pl.ID
+	}
+	bare := createPlaylist(t, srv, tok, `{"title":"bare","visibility":"public"}`)
+
+	got, complete := srv.accountEdgePurgePaths(context.Background(), ownerIDFromToken(t, srv, tok))
+	if !complete {
+		t.Error("the snapshot reported itself incomplete for a fully readable account")
+	}
+	has := func(id string) bool {
+		want := playlistCoverPath(uuid.MustParse(id))
+		for _, p := range got {
+			if p == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(covered["public"]) {
+		t.Errorf("public playlist cover missing from %v", got)
+	}
+	for _, id := range []string{covered["unlisted"], covered["private"], bare.ID} {
+		if has(id) {
+			t.Errorf("snapshot named %s, which never reached the edge", id)
+		}
+	}
+}
