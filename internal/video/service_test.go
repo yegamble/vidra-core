@@ -516,14 +516,14 @@ func (f *fakeRepo) DeleteVideoFilesByVideoAndKind(_ context.Context, a sqlcgen.D
 	return nil
 }
 
-// DeleteVideoFilesByVideoAndKindReturningSHA256 mirrors DELETE … RETURNING
-// sha256: the digests it answers with are those of the rows THIS call removed,
-// so a second caller racing the first gets nothing back for the same row.
+// DeleteOtherVideoFilesByKindReturningSHA256 mirrors the delete of every row
+// older than the given (created_at, id).
 func (f *fakeRepo) DeleteOtherVideoFilesByKindReturningSHA256(_ context.Context, a sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
 	var removed []string
 	kept := f.files[a.VideoID][:0]
 	for _, vf := range f.files[a.VideoID] {
-		if vf.Kind != a.Kind || vf.ID == a.ID {
+		older := vf.CreatedAt.Before(a.CreatedAt) || (vf.CreatedAt.Equal(a.CreatedAt) && vf.ID.String() < a.FileID.String())
+		if vf.Kind != a.Kind || !older {
 			kept = append(kept, vf)
 			continue
 		}
@@ -533,6 +533,9 @@ func (f *fakeRepo) DeleteOtherVideoFilesByKindReturningSHA256(_ context.Context,
 	return removed, nil
 }
 
+// DeleteVideoFilesByVideoAndKindReturningSHA256 mirrors DELETE … RETURNING
+// sha256: the digests it answers with are those of the rows THIS call removed,
+// so a second caller racing the first gets nothing back for the same row.
 func (f *fakeRepo) DeleteVideoFilesByVideoAndKindReturningSHA256(_ context.Context, a sqlcgen.DeleteVideoFilesByVideoAndKindReturningSHA256Params) ([]string, error) {
 	if f.deleteReturningErr != nil {
 		return nil, f.deleteReturningErr

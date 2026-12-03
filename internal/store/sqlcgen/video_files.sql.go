@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -56,20 +57,31 @@ func (q *Queries) CreateVideoFile(ctx context.Context, arg CreateVideoFileParams
 }
 
 const deleteOtherVideoFilesByKindReturningSHA256 = `-- name: DeleteOtherVideoFilesByKindReturningSHA256 :many
-DELETE FROM video_files WHERE video_id = $1 AND kind = $2 AND id <> $3 RETURNING sha256
+DELETE FROM video_files
+WHERE video_id = $1 AND kind = $2
+  AND (created_at, id) < ($3::timestamptz, $4::uuid)
+RETURNING sha256
 `
 
 type DeleteOtherVideoFilesByKindReturningSHA256Params struct {
-	VideoID uuid.UUID `json:"video_id"`
-	Kind    string    `json:"kind"`
-	ID      uuid.UUID `json:"id"`
+	VideoID   uuid.UUID `json:"video_id"`
+	Kind      string    `json:"kind"`
+	CreatedAt time.Time `json:"created_at"`
+	FileID    uuid.UUID `json:"file_id"`
 }
 
-// Every row of a kind EXCEPT the one just written, reporting each digest. A
-// replacement that finishes calls it so concurrent replacements converge on one
-// row, and so the versions of the rows they leave are named for the edge purge.
+// Every row of a kind OLDER than the one just written ((created_at, id) order,
+// the order GetVideoFileByKind uses to pick the newest), reporting each digest.
+// Concurrent replacements converge on the newest row and the versions of the
+// rows they remove are named for the edge purge. "Every row but mine" would let
+// two replacements each delete the other's row and leave none.
 func (q *Queries) DeleteOtherVideoFilesByKindReturningSHA256(ctx context.Context, arg DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
-	rows, err := q.db.Query(ctx, deleteOtherVideoFilesByKindReturningSHA256, arg.VideoID, arg.Kind, arg.ID)
+	rows, err := q.db.Query(ctx, deleteOtherVideoFilesByKindReturningSHA256,
+		arg.VideoID,
+		arg.Kind,
+		arg.CreatedAt,
+		arg.FileID,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +151,7 @@ const getVideoFileByKind = `-- name: GetVideoFileByKind :one
 SELECT id, video_id, kind, storage_key, content_type, original_name, size_bytes, created_at, sha256
 FROM video_files
 WHERE video_id = $1 AND kind = $2
-ORDER BY created_at DESC
+ORDER BY created_at DESC, id DESC
 LIMIT 1
 `
 

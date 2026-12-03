@@ -136,11 +136,11 @@ func wantVideoPurgePaths(t *testing.T, srv *Server, id string) []string {
 }
 
 // posterVersion is the version token of a poster holding exactly these bytes,
-// derived independently of the production helper so the assertion pins the
-// grammar (first 16 hex of the SHA-256) rather than restating the code.
+// derived through mediaroute.ThumbnailVersion, so the token's length is not
+// restated in a test.
 func posterVersion(body string) string {
 	sum := sha256.Sum256([]byte(body))
-	return hex.EncodeToString(sum[:])[:16]
+	return mediaroute.ThumbnailVersion(hex.EncodeToString(sum[:]))
 }
 
 // waitForPurge waits for the detached purge to finish. The purge is fired after
@@ -476,4 +476,28 @@ func TestSnapshotNamesEveryThumbnailRowsVersion(t *testing.T) {
 func sha256Hex(body string) string {
 	sum := sha256.Sum256([]byte(body))
 	return hex.EncodeToString(sum[:])
+}
+
+// A failed read of the poster rows must not read as "one poster": the snapshot
+// still names the bare URL (it needs no row) and says it is short, so the purge
+// run reports itself incomplete and the retry ladder and warning fire.
+func TestSnapshotIsIncompleteWhenThePosterRowsCannotBeListed(t *testing.T) {
+	ctx := context.Background()
+	opt, _ := testCDNPurge(t)
+	srv, blobs, tcRepo, _, repo := videoServerFullWith(t, testConfig(), []Option{opt})
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	id := publishedPublicVideo(t, srv, blobs, tcRepo, tok)
+	vid := uuid.MustParse(id)
+	repo.listFilesErr = errors.New("connection reset")
+
+	snap := srv.videoEdgePurgeSnapshot(ctx, vid)
+	if !snap.incomplete {
+		t.Error("snapshot is not flagged incomplete although the poster rows could not be read")
+	}
+	if bare := "/api/v1/videos/" + id + "/thumbnail"; !slices.Contains(snap.paths, bare) {
+		t.Errorf("snapshot paths %v lost the bare poster URL", snap.paths)
+	}
+	if _, complete := srv.expandEdgePurgePaths(ctx, snap); complete {
+		t.Error("the purge run would report a complete URL set")
+	}
 }

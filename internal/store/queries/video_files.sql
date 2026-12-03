@@ -16,7 +16,7 @@ ORDER BY created_at;
 SELECT id, video_id, kind, storage_key, content_type, original_name, size_bytes, created_at, sha256
 FROM video_files
 WHERE video_id = $1 AND kind = $2
-ORDER BY created_at DESC
+ORDER BY created_at DESC, id DESC
 LIMIT 1;
 
 -- name: ListUnhashedVideoFiles :many
@@ -56,10 +56,15 @@ DELETE FROM video_files WHERE video_id = $1 AND kind = $2;
 DELETE FROM video_files WHERE video_id = $1 AND kind = $2 RETURNING sha256;
 
 -- name: DeleteOtherVideoFilesByKindReturningSHA256 :many
--- Every row of a kind EXCEPT the one just written, reporting each digest. A
--- replacement that finishes calls it so concurrent replacements converge on one
--- row, and so the versions of the rows they leave are named for the edge purge.
-DELETE FROM video_files WHERE video_id = $1 AND kind = $2 AND id <> $3 RETURNING sha256;
+-- Every row of a kind OLDER than the one just written ((created_at, id) order,
+-- the order GetVideoFileByKind uses to pick the newest), reporting each digest.
+-- Concurrent replacements converge on the newest row and the versions of the
+-- rows they remove are named for the edge purge. "Every row but mine" would let
+-- two replacements each delete the other's row and leave none.
+DELETE FROM video_files
+WHERE video_id = $1 AND kind = $2
+  AND (created_at, id) < (sqlc.arg(created_at)::timestamptz, sqlc.arg(file_id)::uuid)
+RETURNING sha256;
 
 -- name: SumUserStorageUsage :one
 -- A user's storage usage: the total stored bytes of every video file

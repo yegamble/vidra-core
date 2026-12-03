@@ -177,3 +177,47 @@ func TestReplacedImagePathsFailsTheReplacementWhenTheDisplacedRowCannotBeRead(t 
 		t.Errorf("no CDN still read the displaced row: %v", err)
 	}
 }
+
+type fakeImageRows struct {
+	files []sqlcgen.VideoFile
+	video sqlcgen.GetVideoByIDRow
+}
+
+func (f fakeImageRows) ListVideoFiles(context.Context, uuid.UUID) ([]sqlcgen.VideoFile, error) {
+	return f.files, nil
+}
+
+func (f fakeImageRows) GetVideoByID(context.Context, uuid.UUID) (sqlcgen.GetVideoByIDRow, error) {
+	return f.video, nil
+}
+
+// The transaction deletes EVERY poster row, so every row's ?v= URL is erased
+// from the only place that records it. Naming just the newest would leave an
+// older duplicate's versioned URL cached with nothing left to purge it by.
+func TestReplacedImagePathsNamesEveryPosterRowsVersion(t *testing.T) {
+	var calls [][]string
+	im, _ := edgePurgeTestImporter(&calls)
+	id := uuid.New()
+	older, newer := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	rows := fakeImageRows{
+		video: sqlcgen.GetVideoByIDRow{Privacy: "public", State: "published"},
+		files: []sqlcgen.VideoFile{
+			{Kind: "thumbnail", Sha256: older},
+			{Kind: "original", Sha256: strings.Repeat("ef", 32)},
+			{Kind: "thumbnail", Sha256: newer},
+		},
+	}
+	paths, err := im.replacedImagePaths(context.Background(), rows, id, "thumbnail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		mediaroute.VideoThumbnail(id, ""),
+		mediaroute.VideoThumbnail(id, mediaroute.ThumbnailVersion(older)),
+		mediaroute.VideoThumbnail(id, mediaroute.ThumbnailVersion(newer)),
+	} {
+		if !slices.Contains(paths, want) {
+			t.Errorf("stale set %v does not name %s", paths, want)
+		}
+	}
+}

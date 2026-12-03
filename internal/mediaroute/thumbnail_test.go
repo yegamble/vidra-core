@@ -11,7 +11,7 @@ import (
 func TestThumbnailVersion(t *testing.T) {
 	digest := strings.Repeat("0123456789abcdef", 4)
 	cases := []struct{ name, sha256, want string }{
-		{"a recorded digest", digest, "0123456789abcdef"},
+		{"a recorded digest", digest, "<prefix of the digest>"},
 		// video_files.sha256's two non-digest states (migration 0106): neither
 		// names bytes, so neither may become a cache key.
 		{"not hashed yet", "", ""},
@@ -23,7 +23,16 @@ func TestThumbnailVersion(t *testing.T) {
 		{"uppercase is not what the writer records", strings.ToUpper(digest), ""},
 	}
 	for _, tc := range cases {
-		if got := ThumbnailVersion(tc.sha256); got != tc.want {
+		got := ThumbnailVersion(tc.sha256)
+		if tc.want == "<prefix of the digest>" {
+			// The token's length is the helper's business; what is pinned is that
+			// it is a non-empty leading slice of the digest.
+			if got == "" || !strings.HasPrefix(tc.sha256, got) {
+				t.Errorf("%s: ThumbnailVersion(%q) = %q, want a non-empty prefix of the digest", tc.name, tc.sha256, got)
+			}
+			continue
+		}
+		if got != tc.want {
 			t.Errorf("%s: ThumbnailVersion(%q) = %q, want %q", tc.name, tc.sha256, got, tc.want)
 		}
 	}

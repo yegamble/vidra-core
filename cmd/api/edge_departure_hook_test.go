@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,7 +34,7 @@ func TestEdgeDepartureHookWithoutAServerPurgesPosterAndStoryboard(t *testing.T) 
 	purger := &recordingAssetPurger{}
 	hook := edgeDepartureHook(
 		func() edgeDepartureServer { return nil },
-		func(context.Context, uuid.UUID) []string { return versions },
+		func(context.Context, uuid.UUID) ([]string, error) { return versions, nil },
 		purger)
 
 	purge := hook(context.Background(), uuid.New())
@@ -54,9 +58,9 @@ func TestEdgeDepartureHookWithAServerDelegates(t *testing.T) {
 	purger := &recordingAssetPurger{}
 	hook := edgeDepartureHook(
 		func() edgeDepartureServer { return server },
-		func(context.Context, uuid.UUID) []string {
+		func(context.Context, uuid.UUID) ([]string, error) {
 			t.Error("read the poster versions although the server takes its own snapshot")
-			return nil
+			return nil, nil
 		},
 		purger)
 
@@ -75,10 +79,32 @@ func TestEdgeDepartureHookWithoutVersionsStillPurgesTheBarePoster(t *testing.T) 
 	purger := &recordingAssetPurger{}
 	hook := edgeDepartureHook(
 		func() edgeDepartureServer { return nil },
-		func(context.Context, uuid.UUID) []string { return nil },
+		func(context.Context, uuid.UUID) ([]string, error) { return nil, nil },
 		purger)
 	hook(context.Background(), uuid.New())()
 	if want := []string{"thumbnail@", "storyboard@"}; !reflect.DeepEqual(purger.calls, want) {
 		t.Fatalf("purged %v, want %v", purger.calls, want)
+	}
+}
+
+// A failed read of the poster rows is logged at error level with the video id
+// and still purges the bare URL: it needs no row.
+func TestEdgeDepartureHookLogsAFailedVersionReadAndStillPurgesTheBarePoster(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	purger := &recordingAssetPurger{}
+	id := uuid.New()
+	hook := edgeDepartureHook(
+		func() edgeDepartureServer { return nil },
+		func(context.Context, uuid.UUID) ([]string, error) { return nil, errors.New("connection reset") },
+		purger)
+	hook(context.Background(), id)()
+	if want := []string{"thumbnail@", "storyboard@"}; !reflect.DeepEqual(purger.calls, want) {
+		t.Fatalf("purged %v, want %v", purger.calls, want)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=ERROR") || !strings.Contains(out, id.String()) {
+		t.Fatalf("want an error-level line naming the video, got %q", out)
 	}
 }

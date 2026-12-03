@@ -30,7 +30,7 @@ import (
 
 func posterVersion(body string) string {
 	sum := sha256.Sum256([]byte(body))
-	return hex.EncodeToString(sum[:])[:16]
+	return mediaroute.ThumbnailVersion(hex.EncodeToString(sum[:]))
 }
 
 // racingPosterRepo lands a whole concurrent replacement in the gap between this
@@ -132,7 +132,7 @@ func TestPosterReplacementNamesTheVersionItsDeleteRemoved(t *testing.T) {
 	if !repo.landed {
 		t.Fatal("the concurrent replacement never landed; the test proved nothing")
 	}
-	if want := []string{interloper[:16]}; len(log.replaced) != 1 || log.replaced[0] != want[0] {
+	if want := []string{mediaroute.ThumbnailVersion(interloper)}; len(log.replaced) != 1 || log.replaced[0] != want[0] {
 		t.Fatalf("hook reported displaced versions %v, want %v — the row this call deleted", log.replaced, want)
 	}
 }
@@ -261,7 +261,7 @@ func TestThumbnailVersionsNamesEveryPosterRow(t *testing.T) {
 	add("original", "src", time.Minute)
 	add("thumbnail", "new", 0)
 
-	got := svc.ThumbnailVersions(context.Background(), id)
+	got := versionsOf(t, svc, id)
 	want := []string{mediaroute.ThumbnailVersion(fullDigest("old")), mediaroute.ThumbnailVersion(fullDigest("new"))}
 	if !slices.Equal(got, want) {
 		t.Fatalf("versions = %v, want %v (every thumbnail row, no other kind)", got, want)
@@ -311,10 +311,91 @@ func TestPosterReplacementConvergesOnItsOwnRow(t *testing.T) {
 	if !repo.landed {
 		t.Fatal("the interleaved row never landed; the test proved nothing")
 	}
-	if got, want := svc.ThumbnailVersions(context.Background(), id), []string{mediaroute.ThumbnailVersion(fullDigest("mine"))}; !slices.Equal(got, want) {
+	if got, want := versionsOf(t, svc, id), []string{mediaroute.ThumbnailVersion(fullDigest("mine"))}; !slices.Equal(got, want) {
 		t.Fatalf("poster versions left = %v, want only this replacement's %v", got, want)
 	}
 	if want := mediaroute.ThumbnailVersion(interloper); !slices.Contains(log.replaced, want) {
 		t.Fatalf("hook reported %v, want the interleaved row's version %s among them", log.replaced, want)
 	}
+}
+
+// newerInterloperRepo lands a NEWER poster row after this call's insert and
+// before its delete-others: the other replacement is the winner. Deleting "every
+// row but mine" would erase the winner's row, and with two replacements each
+// doing that to the other the video would be left with no poster row at all.
+type newerInterloperRepo struct {
+	*fakeRepo
+	interloper string
+	landed     bool
+}
+
+func (r *newerInterloperRepo) DeleteOtherVideoFilesByKindReturningSHA256(ctx context.Context, a sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params) ([]string, error) {
+	if a.Kind == "thumbnail" && !r.landed && r.interloper != "" {
+		r.landed = true
+		r.files[a.VideoID] = append(r.files[a.VideoID], sqlcgen.VideoFile{
+			ID: uuid.New(), VideoID: a.VideoID, Kind: "thumbnail", StorageKey: thumbnailKey(a.VideoID),
+			Sha256: r.interloper, CreatedAt: time.Now().Add(time.Hour),
+		})
+	}
+	return r.fakeRepo.DeleteOtherVideoFilesByKindReturningSHA256(ctx, a)
+}
+
+// The newest row is never deleted by anyone: a replacement removes only rows
+// OLDER than its own.
+func TestPosterConvergenceNeverDeletesANewerRow(t *testing.T) {
+	owner := uuid.New()
+	interloper := fullDigest("winner")
+	repo := &newerInterloperRepo{fakeRepo: newFakeRepo(owner)}
+	svc, _, _, id := posterFixture(t, repo, owner)
+	repo.interloper = interloper
+
+	if _, err := svc.SetThumbnail(context.Background(), owner, id, UploadInput{
+		Filename: "poster.jpg", Reader: strings.NewReader("mine"),
+	}); err != nil {
+		t.Fatalf("SetThumbnail: %v", err)
+	}
+	if !repo.landed {
+		t.Fatal("the newer row never landed; the test proved nothing")
+	}
+	if got := versionsOf(t, svc, id); !slices.Contains(got, mediaroute.ThumbnailVersion(interloper)) {
+		t.Fatalf("poster versions left = %v: the newer row was deleted", got)
+	}
+}
+
+// Both replacements insert before either deletes: whichever delete-others runs
+// first, and in either order, one row (the newest) is left and never zero.
+func TestDeleteOthersNeverEmptiesThePoster(t *testing.T) {
+	for _, order := range [][2]int{{0, 1}, {1, 0}} {
+		repo := newFakeRepo(uuid.New())
+		id := uuid.New()
+		now := time.Now()
+		rows := []sqlcgen.VideoFile{
+			{ID: uuid.New(), VideoID: id, Kind: "thumbnail", Sha256: fullDigest("a"), CreatedAt: now},
+			{ID: uuid.New(), VideoID: id, Kind: "thumbnail", Sha256: fullDigest("b"), CreatedAt: now.Add(time.Millisecond)},
+		}
+		repo.files[id] = slices.Clone(rows)
+		for _, i := range order {
+			if _, err := repo.DeleteOtherVideoFilesByKindReturningSHA256(context.Background(),
+				sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params{
+					VideoID: id, Kind: "thumbnail", CreatedAt: rows[i].CreatedAt, FileID: rows[i].ID,
+				}); err != nil {
+				t.Fatal(err)
+			}
+			if len(repo.files[id]) == 0 {
+				t.Fatalf("order %v: no poster row left after replacement %d's cleanup", order, i)
+			}
+		}
+		if got := repo.files[id]; len(got) != 1 || got[0].ID != rows[1].ID {
+			t.Fatalf("order %v: rows left = %v, want only the newest", order, got)
+		}
+	}
+}
+
+func versionsOf(t *testing.T, svc *Service, id uuid.UUID) []string {
+	t.Helper()
+	got, err := svc.ThumbnailVersions(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }

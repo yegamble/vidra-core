@@ -675,14 +675,12 @@ func (s *Service) ThumbnailVersion(ctx context.Context, videoID uuid.UUID) strin
 
 // ThumbnailVersions is ThumbnailVersion for EVERY poster row the video holds:
 // concurrent replacements can leave duplicates, and an edge may hold any one of
-// their versioned URLs. A failed read answers nil and is logged, which leaves a
-// caller with the bare URL — the same degraded answer ThumbnailVersion gives.
-func (s *Service) ThumbnailVersions(ctx context.Context, videoID uuid.UUID) []string {
+// their versioned URLs. A failed read is returned, so the caller can say its
+// URL set is short rather than pass it off as complete; the bare URL needs no row — the same degraded answer ThumbnailVersion gives.
+func (s *Service) ThumbnailVersions(ctx context.Context, videoID uuid.UUID) ([]string, error) {
 	files, err := s.repo.ListVideoFiles(ctx, videoID)
 	if err != nil {
-		slog.WarnContext(ctx, "could not list the poster rows' versions; treating them as unversioned",
-			"video_id", videoID.String(), "error", err)
-		return nil
+		return nil, err
 	}
 	var sums []string
 	for _, f := range files {
@@ -690,7 +688,7 @@ func (s *Service) ThumbnailVersions(ctx context.Context, videoID uuid.UUID) []st
 			sums = append(sums, f.Sha256)
 		}
 	}
-	return mediaroute.ThumbnailVersions(sums)
+	return mediaroute.ThumbnailVersions(sums), nil
 }
 
 // edgeServableVideo is delivery.Request.Eligible's fence, re-derived here rather
@@ -2054,7 +2052,7 @@ func (s *Service) replacePoster(ctx context.Context, v sqlcgen.GetVideoByIDRow, 
 	// row after our delete, which nothing read. Remove every row but ours and
 	// report their versions with the rest.
 	if others, oerr := s.repo.DeleteOtherVideoFilesByKindReturningSHA256(ctx, sqlcgen.DeleteOtherVideoFilesByKindReturningSHA256Params{
-		VideoID: v.ID, Kind: "thumbnail", ID: file.ID,
+		VideoID: v.ID, Kind: "thumbnail", CreatedAt: file.CreatedAt, FileID: file.ID,
 	}); oerr != nil {
 		slog.WarnContext(ctx, "could not remove other poster rows after a replacement",
 			"video_id", v.ID.String(), "error", oerr)
