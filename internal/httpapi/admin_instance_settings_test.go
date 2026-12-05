@@ -213,9 +213,11 @@ func TestInstanceSettingsAdminFlow(t *testing.T) {
 	// account may open a sensitive video; default open, exactly as before).
 	// + age_gate_enabled (ask a visitor without an account to confirm the
 	// minimum age before any page; default OFF, exactly as before).
+	// + 4 verified IPFS playback knobs (hold-back days, daily budget, viewer
+	// gateway ceiling, verified-by-default); nothing reads them yet.
 	got := instanceSettings(t, srv, adminTok)
-	if len(got.Settings) != 152 {
-		t.Fatalf("settings count = %d, want 152", len(got.Settings))
+	if len(got.Settings) != 156 {
+		t.Fatalf("settings count = %d, want 156", len(got.Settings))
 	}
 	nameView := settingView(t, got, instancesettings.KeyInstanceName)
 	if nameView.Value != "Vidra Test" || nameView.Overridden {
