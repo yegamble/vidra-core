@@ -455,6 +455,41 @@ const (
 	// stops collection on the very next beacon and leaves the rollups already
 	// written intact; retention still ages them out on its own schedule.
 	KeyQoECollectionEnabled = "qoe_collection_enabled"
+
+	// The verified IPFS playback knobs (owner rulings of 2026-12-05). In this
+	// design every byte is served by the instance's own reference node reading
+	// the instance's own storage: it moves no load off the instance and saves
+	// no bandwidth, so nothing here may be described as peer-to-peer delivery.
+	// They are registered before anything reads them so the defaults are fixed
+	// in one place; the enroller, origin and instance endpoint consume them.
+
+	// KeyIPFSReferenceHoldbackDays is K: a video is enrolled only after it has
+	// been public and published for K days with no open report (ruling 2).
+	// 0 enrols on the next pass.
+	KeyIPFSReferenceHoldbackDays = "ipfs_reference_holdback_days"
+
+	// KeyIPFSReferenceDailyBudgetBytes caps the bytes the reference node may
+	// read from storage per day for enrolment and for other IPFS nodes
+	// (rulings 4 and 6). Viewer reads through this site's gateway are NOT
+	// counted: they replace regular HLS bytes one for one, so they get the
+	// throughput ceiling below instead of a daily cap.
+	KeyIPFSReferenceDailyBudgetBytes = "ipfs_reference_daily_budget_bytes"
+
+	// KeyIPFSReferenceGatewayBytesPerSecond is the total throughput ceiling,
+	// across all viewers, for verified playback through this site's gateway
+	// (ruling 12: 100 Mbit/s).
+	KeyIPFSReferenceGatewayBytesPerSecond = "ipfs_reference_gateway_bytes_per_second"
+
+	// KeyPlayerIPFSVerifiedDefault makes verified IPFS playback the player's
+	// default instead of a viewer opt-in (ruling 7). Off: viewers choose it.
+	KeyPlayerIPFSVerifiedDefault = "player_ipfs_verified_default"
+)
+
+// Defaults for the verified IPFS playback knobs, as ruled.
+const (
+	DefaultIPFSReferenceHoldbackDays          int64 = 7
+	DefaultIPFSReferenceDailyBudgetBytes      int64 = 25 << 30        // 25 GiB
+	DefaultIPFSReferenceGatewayBytesPerSecond int64 = 100_000_000 / 8 // 100 Mbit/s
 )
 
 // SearchSettingKeys are the settings whose change pushes a search.config_updated
@@ -1303,6 +1338,22 @@ var specs = []spec{
 	// same operator, in the same minute. Default ON — see the key's comment.
 	{key: KeyQoECollectionEnabled, kind: KindBool, defBool: func(Defaults) bool { return true }, validate: validateBool,
 		page: PageAdvanced, section: "delivery"},
+
+	// Verified IPFS playback (see the keys' comment). One section, so the four
+	// knobs the owner was promised are found together. Floors: a daily budget
+	// under 1 GiB cannot enrol a typical video, and a viewer ceiling under
+	// 1 Mbit/s cannot play the lowest rendition.
+	{key: KeyIPFSReferenceHoldbackDays, kind: KindInt,
+		defInt: func(Defaults) int64 { return DefaultIPFSReferenceHoldbackDays }, validate: intRange(0, 365),
+		page: PageAdvanced, section: "ipfs_reference"},
+	{key: KeyIPFSReferenceDailyBudgetBytes, kind: KindInt,
+		defInt: func(Defaults) int64 { return DefaultIPFSReferenceDailyBudgetBytes }, validate: intMin(1 << 30),
+		page: PageAdvanced, section: "ipfs_reference"},
+	{key: KeyIPFSReferenceGatewayBytesPerSecond, kind: KindInt,
+		defInt: func(Defaults) int64 { return DefaultIPFSReferenceGatewayBytesPerSecond }, validate: intMin(125_000),
+		page: PageAdvanced, section: "ipfs_reference"},
+	{key: KeyPlayerIPFSVerifiedDefault, kind: KindBool, defBool: func(Defaults) bool { return false }, validate: validateBool,
+		page: PageAdvanced, section: "ipfs_reference"},
 }
 
 var specByKey = func() map[string]spec {
