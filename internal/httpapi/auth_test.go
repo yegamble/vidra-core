@@ -107,6 +107,9 @@ type authFakeRepo struct {
 	// selfDeactivated mirrors user_self_deactivations (0198); see
 	// auth_reactivate_fake_test.go. Nil reads as empty.
 	selfDeactivated map[uuid.UUID]bool
+	// lostReactivationRace: the next ReactivateSelfDeactivatedAccount loses a
+	// double submit (another request reactivates first; this one changes nothing).
+	lostReactivationRace bool
 }
 
 // SearchPublicAccounts mirrors the real query's visibility gate EXACTLY —

@@ -53,6 +53,13 @@ func (f *fakeRepo) GetSelfReactivationState(_ context.Context, id uuid.UUID) (sq
 // ReactivateSelfDeactivatedAccount mirrors the store's transaction: the
 // conditional write, the marker consumed, every session revoked.
 func (f *fakeRepo) ReactivateSelfDeactivatedAccount(ctx context.Context, id uuid.UUID) (bool, error) {
+	if f.lostReactivationRace {
+		f.lostReactivationRace = false
+		if _, err := f.ReactivateSelfDeactivatedAccount(ctx, id); err != nil { // the winner
+			return false, err
+		}
+		return false, nil
+	}
 	k, u, ok := f.userByID(id)
 	if !ok || u.IsActive || u.DeletedAt.Valid || !f.selfDeactivated[id] || f.banned[id] || f.mfaEnrolled[id] {
 		return false, nil

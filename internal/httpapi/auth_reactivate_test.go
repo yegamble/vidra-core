@@ -204,16 +204,33 @@ func TestReactivateValidatesItsBody(t *testing.T) {
 	}
 }
 
+// TestReactivateSharesTheStrictAuthLimiter: /reactivate and /login draw from
+// ONE per-IP bucket. Each mix below stays within a per-route budget of 2, so it
+// is throttled only if the two routes share the bucket.
 func TestReactivateSharesTheStrictAuthLimiter(t *testing.T) {
-	var buf bytes.Buffer
-	srv := newAuthLimitedServer(t, &buf, 2, &fakeCounter{})
-	for i := 1; i <= 2; i++ {
-		if rec := postTo(srv, "/api/v1/auth/reactivate", adaWrongCreds); rec.Code == http.StatusTooManyRequests {
-			t.Fatalf("attempt #%d throttled too early", i)
-		}
-	}
-	if rec := postTo(srv, "/api/v1/auth/reactivate", adaWrongCreds); rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("attempt #3 = %d, want 429 from the strict auth limiter", rec.Code)
+	login := `{"email":"ada@example.test","password":"wrong"}`
+	for name, seq := range map[string][]string{
+		"login, reactivate, then reactivate": {"/api/v1/auth/login", "/api/v1/auth/reactivate", "/api/v1/auth/reactivate"},
+		"reactivate, login, then login":      {"/api/v1/auth/reactivate", "/api/v1/auth/login", "/api/v1/auth/login"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			srv := newAuthLimitedServer(t, &buf, 2, &fakeCounter{})
+			for i, path := range seq {
+				body := adaWrongCreds
+				if path == "/api/v1/auth/login" {
+					body = login
+				}
+				rec := postTo(srv, path, body)
+				last := i == len(seq)-1
+				if last && rec.Code != http.StatusTooManyRequests {
+					t.Fatalf("call #%d (%s) = %d, want 429: the routes must share one bucket", i+1, path, rec.Code)
+				}
+				if !last && rec.Code == http.StatusTooManyRequests {
+					t.Fatalf("call #%d (%s) throttled too early", i+1, path)
+				}
+			}
+		})
 	}
 }
 
@@ -232,5 +249,25 @@ func TestReactivateQueuesTheIPFSReevaluation(t *testing.T) {
 	}
 	if mirror.reevalHits != 1 {
 		t.Fatalf("re-evaluations queued = %d, want exactly 1 (none for the no-op)", mirror.reevalHits)
+	}
+}
+
+// TestReactivateDoubleSubmitAnswersSuccess: the losing request of a double
+// submit (the other one reactivated the account first) gets the same 204 and is
+// audited as already_active, not as a refusal.
+func TestReactivateDoubleSubmitAnswersSuccess(t *testing.T) {
+	env, _ := reactivateEnv(t)
+	_, id := selfDeactivate(t, env)
+	env.authRepo.lostReactivationRace = true
+	if rec := postTo(env.srv, "/api/v1/auth/reactivate", adaCreds); rec.Code != http.StatusNoContent {
+		t.Fatalf("losing a double submit = %d; body=%s, want 204", rec.Code, rec.Body.String())
+	}
+	events := auditEvents(t, env.logs)
+	ok := findAudit(events, observability.ActionAccountReactivate, observability.ResultSuccess)
+	if ok == nil || ok["reason"] != "already_active" || ok["actor_id"] != id.String() {
+		t.Fatalf("audit = %v, want a success with reason already_active", ok)
+	}
+	if findAudit(events, observability.ActionAccountReactivate, observability.ResultFailure) != nil {
+		t.Fatal("the losing request must not be audited as a refusal")
 	}
 }

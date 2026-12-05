@@ -56,6 +56,13 @@ func (f *authFakeRepo) GetSelfReactivationState(_ context.Context, id uuid.UUID)
 }
 
 func (f *authFakeRepo) ReactivateSelfDeactivatedAccount(ctx context.Context, id uuid.UUID) (bool, error) {
+	if f.lostReactivationRace {
+		f.lostReactivationRace = false
+		if _, err := f.ReactivateSelfDeactivatedAccount(ctx, id); err != nil { // the winner
+			return false, err
+		}
+		return false, nil
+	}
 	k, u, ok := f.userKeyByID(id)
 	if _, banned := f.bans[id]; !ok || u.IsActive || u.DeletedAt.Valid || !f.selfDeactivated[id] || banned || f.hasMFA(id) {
 		return false, nil

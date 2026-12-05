@@ -177,3 +177,47 @@ func TestLoginHintsSelfDeactivationOnlyAfterThePassword(t *testing.T) {
 		t.Fatal("the hint must still read as ErrAccountDisabled to callers that only know that")
 	}
 }
+
+// TestReactivateAccountDoubleSubmitIsASuccess: two concurrent reactivations of
+// the same account both pass the checks; one wins the conditional write. The
+// loser must not tell its caller "account is disabled" about an account that
+// is now active — it gets the idempotent success.
+func TestReactivateAccountDoubleSubmitIsASuccess(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeRepo()
+	svc := newReactivationService(repo)
+	u, _ := selfDeactivated(t, repo, svc)
+	repo.lostReactivationRace = true
+	res, err := svc.ReactivateAccount(ctx, reactivateInput("supersecret"), "test-agent")
+	if err != nil {
+		t.Fatalf("losing a double submit = %v, want success", err)
+	}
+	if res.Reactivated || res.UserID != u.ID {
+		t.Fatalf("result = %+v, want the already-active answer for %s", res, u.ID)
+	}
+}
+
+// TestReactivateAttemptsShareLoginsBackoff: reactivation runs Login's own
+// credential check, so failed reactivations advance the SAME per-account
+// backoff — they are not a second, unthrottled password-guessing door — and a
+// lock earned on either route holds on both.
+func TestReactivateAttemptsShareLoginsBackoff(t *testing.T) {
+	e := newLockEnv(t)
+	reactivate := func(ip, pw string) error {
+		_, err := e.svc.ReactivateAccount(context.Background(), LoginInput{Identifier: "alice", Password: pw, ClientIP: ip}, "ua")
+		return err
+	}
+	for i := 0; i < prefixThreshold; i++ {
+		if err := reactivate("203.0.113.7", "wrong"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Fatalf("reactivate attempt %d: %v", i, err)
+		}
+	}
+	// Login from that prefix is now locked, even with the right password.
+	if err := e.login("203.0.113.7", "supersecret"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("login after %d failed reactivations = %v, want the lock's ErrInvalidCredentials", prefixThreshold, err)
+	}
+	// And the lock holds on the reactivation route too.
+	if err := reactivate("203.0.113.7", "supersecret"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("reactivate while locked = %v, want ErrInvalidCredentials", err)
+	}
+}

@@ -27,7 +27,9 @@ const (
 	// ReactivationRefusedUnavailable: no SelfReactivator is wired (fail closed).
 	ReactivationRefusedUnavailable = "unavailable"
 	// ReactivationRefusedStateChanged: every check passed but the conditional
-	// write changed nothing — a concurrent staff action won the row.
+	// write changed nothing and the account is still inactive — a concurrent
+	// staff action won the row. (A concurrent reactivation that won is a
+	// success, not this.)
 	ReactivationRefusedStateChanged = "state_changed"
 	// ReactivationRefusedUnreadable: the account's state could not be read.
 	ReactivationRefusedUnreadable = "state_unreadable"
@@ -101,8 +103,14 @@ func (s *Service) ReactivateAccount(ctx context.Context, in LoginInput, userAgen
 		return ReactivateResult{}, err
 	}
 	if !ok {
-		// Eligible a moment ago, not now: something else wrote the row. Report
-		// what changed if it can be read; otherwise say only that it did.
+		// Eligible a moment ago, not now: something else wrote the row. The
+		// common case is a double submit whose other request won — the account
+		// is active, so this caller gets the same idempotent success rather
+		// than a 403 about an account that is open.
+		if now, err := s.repo.GetUserByID(ctx, user.ID); err == nil && now.IsActive && !now.DeletedAt.Valid {
+			return ReactivateResult{UserID: user.ID}, nil
+		}
+		// Otherwise report what changed if it can be read, or only that it did.
 		reason := s.selfReactivationRefusal(ctx, user)
 		if reason == "" {
 			reason = ReactivationRefusedStateChanged

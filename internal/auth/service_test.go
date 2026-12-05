@@ -82,6 +82,10 @@ type fakeRepo struct {
 	selfDeactivated map[uuid.UUID]bool
 	banned          map[uuid.UUID]bool
 	mfaEnrolled     map[uuid.UUID]bool
+	// lostReactivationRace makes ReactivateSelfDeactivatedAccount behave as the
+	// loser of a double submit: a concurrent request reactivated the account
+	// first, so this one's conditional write changes nothing.
+	lostReactivationRace bool
 	// failCreateResetToken, when set, is what CreatePasswordResetToken returns
 	// instead of storing — the in-memory stand-in for "the database refused",
 	// which must stay distinguishable from "the relay refused".
