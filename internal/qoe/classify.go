@@ -63,6 +63,12 @@ func NewClassifier(cdnBase, ipfsGateway, objectStore, publicBase string) *Classi
 			c.bases = append(c.bases, classifierBase{prefix: p, source: source})
 		}
 	}
+	// Same-origin /ipfs/ is verified IPFS playback. It is added FIRST so that,
+	// should IPFS_GATEWAY_URL name this very origin's /ipfs, the equal-length
+	// tie resolves the same way the origin-relative rule in Classify does.
+	if p := normalizeBase(publicBase); p != "" {
+		c.bases = append(c.bases, classifierBase{prefix: p + ipfsVerifiedPath, source: SourceIPFSVerified})
+	}
 	add(cdnBase, SourceCDN)
 	add(ipfsGateway, SourceIPFSGateway)
 	add(objectStore, SourcePresigned)
@@ -78,7 +84,9 @@ func NewClassifier(cdnBase, ipfsGateway, objectStore, publicBase string) *Classi
 // An ORIGIN-RELATIVE URL ("/api/v1/videos/.../master.m3u8") is api-proxy by
 // definition — a relative fetch cannot have gone anywhere but this origin — and
 // is classified that way even on an instance with no PUBLIC_BASE_URL set, which
-// is the default local install.
+// is the default local install. The one exception is the same-origin /ipfs/
+// route, which is verified IPFS playback whether it is written relative or
+// under PUBLIC_BASE_URL.
 //
 // Everything unrecognised is SourceOther. That includes the case an operator
 // will hit first: a CDN in front of the API that nobody told Vidra about. It
@@ -91,6 +99,9 @@ func (c *Classifier) Classify(raw string) DeliverySource {
 		return SourceOther
 	}
 	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+		if u, err := url.Parse(raw); err == nil && matchesBase(strings.TrimRight(u.Path, "/"), ipfsVerifiedPath) {
+			return SourceIPFSVerified
+		}
 		return SourceAPIProxy
 	}
 	u, err := url.Parse(raw)
@@ -115,6 +126,9 @@ func (c *Classifier) Classify(raw string) DeliverySource {
 	}
 	return SourceOther
 }
+
+// ipfsVerifiedPath is where verified IPFS playback is served on this origin.
+const ipfsVerifiedPath = "/ipfs"
 
 // matchesBase reports whether candidate is base or lives under it. The boundary
 // check is what stops "https://cdn.example.com.attacker.test/x" from matching a

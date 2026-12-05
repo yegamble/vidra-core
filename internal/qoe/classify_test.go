@@ -99,3 +99,64 @@ func TestClassifyNeverInventsOriginLive(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyIPFSVerified: verified IPFS playback is served SAME-ORIGIN under
+// /ipfs/, so without its own rule it would be counted as api-proxy and the
+// first-frame comparison the ruling asks for (§0.4) could never be made.
+func TestClassifyIPFSVerified(t *testing.T) {
+	c := NewClassifier(
+		"https://cdn.example.com/media",
+		"https://gateway.example.org",
+		"https://s3.example.net",
+		"https://example.com",
+	)
+	cases := []struct {
+		name string
+		url  string
+		want DeliverySource
+	}{
+		{"origin-relative playlist", "/ipfs/bafybeigdyrzt/master.m3u8", SourceIPFSVerified},
+		{"origin-relative segment with query", "/ipfs/bafybeigdyrzt/720p/seg-1.m4s?v=2", SourceIPFSVerified},
+		{"absolute under the public base", "https://example.com/ipfs/bafybeigdyrzt/master.m3u8", SourceIPFSVerified},
+		{"absolute, host casing", "https://EXAMPLE.com/ipfs/bafybeigdyrzt/seg.m4s", SourceIPFSVerified},
+
+		// The API-proxied reference route stays what it is: bytes through the API.
+		{"api-proxied reference route", "/api/v1/videos/a/ipfs-reference/master.m3u8", SourceAPIProxy},
+		{"api-proxied reference route, absolute", "https://example.com/api/v1/videos/a/ipfs-reference/master.m3u8", SourceAPIProxy},
+		// A path that merely starts with the letters is not the route.
+		{"relative lookalike path", "/ipfsx/bafy/master.m3u8", SourceAPIProxy},
+		{"absolute lookalike path", "https://example.com/ipfs-old/bafy/master.m3u8", SourceAPIProxy},
+		// The configured gateway keeps its own name; only same-origin is verified.
+		{"configured gateway", "https://gateway.example.org/ipfs/bafy/seg.ts", SourceIPFSGateway},
+		// The prefix-boundary trap, again: an attacker-chosen host is not ours.
+		{"lookalike host", "https://example.com.attacker.test/ipfs/x", SourceOther},
+		{"protocol-relative", "//example.com/ipfs/x", SourceOther},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := c.Classify(tc.url); got != tc.want {
+				t.Errorf("Classify(%q) = %q, want %q", tc.url, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestClassifyIPFSVerifiedWithoutPublicBase is the default local install: no
+// PUBLIC_BASE_URL. A relative /ipfs/ fetch still cannot have left this origin.
+func TestClassifyIPFSVerifiedWithoutPublicBase(t *testing.T) {
+	c := NewClassifier("", "", "", "")
+	if got := c.Classify("/ipfs/bafy/master.m3u8"); got != SourceIPFSVerified {
+		t.Errorf("relative /ipfs/ with nothing configured = %q, want %q", got, SourceIPFSVerified)
+	}
+}
+
+// TestClassifyIPFSVerifiedBeatsASameOriginGateway: if IPFS_GATEWAY_URL is set to
+// this origin's own /ipfs, the two bases are the same length. Same-origin /ipfs/
+// is the verified route by ruling, and the relative rule already says so, so the
+// absolute form must agree rather than depend on sort order.
+func TestClassifyIPFSVerifiedBeatsASameOriginGateway(t *testing.T) {
+	c := NewClassifier("", "https://example.com/ipfs", "", "https://example.com")
+	if got := c.Classify("https://example.com/ipfs/bafy/seg.m4s"); got != SourceIPFSVerified {
+		t.Errorf("same-origin gateway base = %q, want %q", got, SourceIPFSVerified)
+	}
+}

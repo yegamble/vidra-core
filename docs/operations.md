@@ -1455,6 +1455,11 @@ With no parameters it reports time-to-first-frame and rebuffer percentiles per
 delivery source for the last 24 hours, so `cdn` and `api-proxy` sit next to each
 other in the same table.
 
+Verified IPFS playback, served same-origin under `/ipfs/`, reports as its own
+source, `ipfs-verified`, rather than as `api-proxy` — so its first-frame time can
+be compared with the proxy's before it is made the default. The API-proxied
+reference route (`/api/v1/videos/…/ipfs-reference/…`) stays `api-proxy`.
+
 Nothing is sent anywhere. There is no analytics provider, no external service and
 no egress; the measurements are stored in this instance's own database and aged
 out on a fixed schedule.
