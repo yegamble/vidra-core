@@ -31512,7 +31512,7 @@ components:
       properties:
         delivery_source:
           type: string
-          enum: [api-proxy, presigned, cdn, ipfs-gateway, origin-live, other]
+          enum: [api-proxy, presigned, cdn, ipfs-gateway, ipfs-verified, origin-live, other]
         event_count: { type: integer, format: int64 }
         start_count: { type: integer, format: int64 }
         rebuffer_count: { type: integer, format: int64 }
@@ -31565,7 +31565,7 @@ components:
         hour_bucket: { type: string, format: date-time }
         delivery_source:
           type: string
-          enum: [api-proxy, presigned, cdn, ipfs-gateway, origin-live, other]
+          enum: [api-proxy, presigned, cdn, ipfs-gateway, ipfs-verified, origin-live, other]
         engine: { type: string, enum: [hls-js, native-hls, progressive, shaka] }
         packaging_format: { type: string, enum: [hls-ts, cmaf, progressive] }
         event_count: { type: integer, format: int64 }

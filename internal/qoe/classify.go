@@ -35,6 +35,12 @@ type Classifier struct {
 	// matching the public origin first would classify every one of those as
 	// api-proxy while looking entirely correct.
 	bases []classifierBase
+
+	// sameOriginGateway is set when IPFS_GATEWAY_URL shares PUBLIC_BASE_URL's
+	// origin. Same-origin /ipfs/ is then the trusted gateway (the copy mirror's
+	// redirect, ipfs_hls_url, the hls_cid switch — no hash check), and a beacon
+	// carries only a path, so verified playback cannot be told apart from it.
+	sameOriginGateway bool
 }
 
 type classifierBase struct {
@@ -63,6 +69,20 @@ func NewClassifier(cdnBase, ipfsGateway, objectStore, publicBase string) *Classi
 			c.bases = append(c.bases, classifierBase{prefix: p, source: source})
 		}
 	}
+	// Same-origin /ipfs/ is verified IPFS playback — unless the configured
+	// gateway lives on this origin too, in which case it is the gateway's and
+	// stays ipfs-gateway: unverified bytes must never pollute the verified
+	// bucket's first-frame numbers. The explicit /ipfs base keeps that answer
+	// independent of how equal-length bases happen to sort.
+	gw, pub := normalizeBase(ipfsGateway), normalizeBase(publicBase)
+	c.sameOriginGateway = gw != "" && pub != "" && originOf(gw) == originOf(pub)
+	if pub != "" {
+		source := SourceIPFSVerified
+		if c.sameOriginGateway {
+			source = SourceIPFSGateway
+		}
+		c.bases = append(c.bases, classifierBase{prefix: pub + ipfsVerifiedPath, source: source})
+	}
 	add(cdnBase, SourceCDN)
 	add(ipfsGateway, SourceIPFSGateway)
 	add(objectStore, SourcePresigned)
@@ -78,7 +98,10 @@ func NewClassifier(cdnBase, ipfsGateway, objectStore, publicBase string) *Classi
 // An ORIGIN-RELATIVE URL ("/api/v1/videos/.../master.m3u8") is api-proxy by
 // definition — a relative fetch cannot have gone anywhere but this origin — and
 // is classified that way even on an instance with no PUBLIC_BASE_URL set, which
-// is the default local install.
+// is the default local install. The one exception is the same-origin /ipfs/
+// route, which is verified IPFS playback whether it is written relative or
+// under PUBLIC_BASE_URL — or the gateway's, when IPFS_GATEWAY_URL shares this
+// origin (see MeasuresIPFSVerified).
 //
 // Everything unrecognised is SourceOther. That includes the case an operator
 // will hit first: a CDN in front of the API that nobody told Vidra about. It
@@ -91,6 +114,12 @@ func (c *Classifier) Classify(raw string) DeliverySource {
 		return SourceOther
 	}
 	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") {
+		if u, err := url.Parse(raw); err == nil && matchesBase(strings.TrimRight(u.Path, "/"), ipfsVerifiedPath) {
+			if c != nil && c.sameOriginGateway {
+				return SourceIPFSGateway
+			}
+			return SourceIPFSVerified
+		}
 		return SourceAPIProxy
 	}
 	u, err := url.Parse(raw)
@@ -115,6 +144,23 @@ func (c *Classifier) Classify(raw string) DeliverySource {
 	}
 	return SourceOther
 }
+
+// MeasuresIPFSVerified reports whether verified IPFS playback can be measured
+// as its own source on this configuration. It is false when IPFS_GATEWAY_URL
+// shares PUBLIC_BASE_URL's origin; the caller warns about that once at boot.
+func (c *Classifier) MeasuresIPFSVerified() bool {
+	return c == nil || !c.sameOriginGateway
+}
+
+// originOf cuts a normalized base down to scheme://host.
+func originOf(base string) string {
+	scheme, rest, _ := strings.Cut(base, "://")
+	host, _, _ := strings.Cut(rest, "/")
+	return scheme + "://" + host
+}
+
+// ipfsVerifiedPath is where verified IPFS playback is served on this origin.
+const ipfsVerifiedPath = "/ipfs"
 
 // matchesBase reports whether candidate is base or lives under it. The boundary
 // check is what stops "https://cdn.example.com.attacker.test/x" from matching a

@@ -260,7 +260,7 @@ type ListQoERollupsParams struct {
 
 // The admin playback-health window, oldest hour first. Bounded by the caller's
 // window and by a row cap; the closed vocabularies cap how many rows an hour can
-// ever produce, so a 24h window is at most 24 x 72 rows.
+// ever produce, so a 24h window is at most 24 x 84 rows.
 func (q *Queries) ListQoERollups(ctx context.Context, arg ListQoERollupsParams) ([]QoeRollup, error) {
 	rows, err := q.db.Query(ctx, listQoERollups,
 		arg.WindowStart,

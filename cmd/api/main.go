@@ -3137,10 +3137,14 @@ func run() error {
 		qoeOpts = append(qoeOpts, qoe.WithMetrics(metrics))
 	}
 	qoeSvc := qoe.NewService(db.Queries(), logger, qoeOpts...)
+	qoeClassifier := qoe.NewClassifier(cfg.DeliveryCDNBaseURL, cfg.IPFSGatewayURL, objectStorePublicBase(cfg), cfg.PublicBaseURL)
+	if !qoeClassifier.MeasuresIPFSVerified() {
+		logger.Warn("IPFS_GATEWAY_URL shares PUBLIC_BASE_URL's origin: same-origin /ipfs/ playback is counted as ipfs-gateway, so verified IPFS playback cannot be measured separately on this configuration")
+	}
 	opts = append(opts, httpapi.WithQoEService(
 		qoeSvc,
 		qoe.NewDigester([]byte(cfg.JWTSecret)),
-		qoe.NewClassifier(cfg.DeliveryCDNBaseURL, cfg.IPFSGatewayURL, objectStorePublicBase(cfg), cfg.PublicBaseURL),
+		qoeClassifier,
 	))
 	playbackSvc := playbackstats.NewService(db.Queries())
 	opts = append(opts, httpapi.WithPlaybackStats(playbackSvc))
