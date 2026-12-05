@@ -44,6 +44,9 @@ type Repository interface {
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, error)
 	AnonymizeDeletedUser(ctx context.Context, arg sqlcgen.AnonymizeDeletedUserParams) (int64, error)
 	RevokeAllUserSessions(ctx context.Context, userID uuid.UUID) error
+	// ClearSelfDeactivation drops the owner's self-deactivation marker (0198);
+	// Delete runs it first so a half-finished delete can never be reopened.
+	ClearSelfDeactivation(ctx context.Context, userID uuid.UUID) error
 
 	// Owned content (channels → videos) + their recorded blob keys.
 	ListChannelsByOwner(ctx context.Context, ownerID uuid.UUID) ([]sqlcgen.Channel, error)

@@ -115,6 +115,13 @@ type Repository interface {
 	CountUsers(ctx context.Context) (int64, error)
 	UpdateUserProfile(ctx context.Context, arg sqlcgen.UpdateUserProfileParams) (sqlcgen.User, error)
 	DeactivateUser(ctx context.Context, id uuid.UUID) error
+	// SelfDeactivateUser is the OWNER closing their account: the flag and the
+	// self-deactivation marker (0198) in one statement, only for an account
+	// that is active right now. Returns the rows changed.
+	SelfDeactivateUser(ctx context.Context, id uuid.UUID) (int64, error)
+	// GetSelfReactivationState explains whether an inactive account's owner may
+	// reopen it (reactivate.go). Read only after the password is proven.
+	GetSelfReactivationState(ctx context.Context, id uuid.UUID) (sqlcgen.GetSelfReactivationStateRow, error)
 
 	CreateSession(ctx context.Context, arg sqlcgen.CreateSessionParams) (sqlcgen.CreateSessionRow, error)
 	GetSessionByRefreshHash(ctx context.Context, refreshHash string) (sqlcgen.GetSessionByRefreshHashRow, error)
@@ -260,7 +267,10 @@ type Service struct {
 
 	// TOTP MFA collaborators (WithMFA). mfaRepo nil = feature not wired: the
 	// MFA endpoints answer ErrMFAUnavailable and login is unchanged.
-	mfaRepo       MFARepository
+	mfaRepo MFARepository
+	// reactivator runs the self-reactivation write (reactivate.go). nil =
+	// not wired: every reactivation is refused and login gives no hint.
+	reactivator   SelfReactivator
 	mfaCipher     *secretbox.Cipher // nil in dev → secrets stored raw
 	mfaIssuerName string            // otpauth:// issuer label
 	mfaTokens     *TokenIssuer      // single-purpose mfa_token minting/parsing
@@ -622,27 +632,18 @@ type LoginResult struct {
 // runs the dummy compare, and the disabled/verification/MFA gates all stay
 // behind the compare so none of them answers before a credential is proven.
 func (s *Service) Login(ctx context.Context, in LoginInput, userAgent string) (LoginResult, error) {
-	user, err := s.repo.GetUserByLoginIdentifier(ctx, in.loginIdentifier())
+	user, err := s.authenticatePassword(ctx, in, userAgent)
 	if err != nil {
-		// Run a dummy compare to keep timing roughly constant whether or not the
-		// account exists, reducing user-enumeration via response time.
-		dummyPasswordCompare(in.Password)
-		return LoginResult{}, ErrInvalidCredentials
+		return LoginResult{}, err
 	}
-	// Backoff (loginlock.go): a locked (account, prefix) is refused BEFORE the
-	// password is looked at, with the same error and the same bcrypt cost as an
-	// unknown account, so a lock cannot be told apart from either.
-	gate := s.gateLogin(ctx, user, in.ClientIP, userAgent)
-	if gate.refuse {
-		dummyPasswordCompare(in.Password)
-		return LoginResult{}, ErrInvalidCredentials
-	}
-	if err := CheckPassword(user.PasswordHash, in.Password); err != nil {
-		s.loginFailed(ctx, user, gate)
-		return LoginResult{}, ErrInvalidCredentials
-	}
-	s.loginSucceeded(ctx, user, gate)
 	if !user.IsActive {
+		// The password is proven, so the account holder may learn that THEY
+		// closed this account and can reopen it (POST /auth/reactivate). Every
+		// other inactive account — banned, deleted, imported suspended, closed
+		// before 0198 — keeps the one generic answer.
+		if s.selfReactivationRefusal(ctx, user) == "" {
+			return LoginResult{}, ErrAccountDeactivatedSelf
+		}
 		return LoginResult{}, ErrAccountDisabled
 	}
 	// Email-verification hold (config-parity W7): an account created while the

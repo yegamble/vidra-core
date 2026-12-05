@@ -31,6 +31,25 @@ type fakeRepo struct {
 	dailyUsed map[uuid.UUID]int64
 	// failUpdate makes AdminUpdateUser fail (the second write of an edit).
 	failUpdate bool
+	// selfDeactivated mirrors user_self_deactivations (0198).
+	selfDeactivated map[uuid.UUID]bool
+	// inTx is set by the tx runner a test wires; ops records each write and
+	// whether it ran inside that transaction.
+	inTx bool
+	ops  []string
+}
+
+func (f *fakeRepo) record(op string) {
+	if f.inTx {
+		op += "@tx"
+	}
+	f.ops = append(f.ops, op)
+}
+
+func (f *fakeRepo) ClearSelfDeactivation(_ context.Context, id uuid.UUID) error {
+	f.record("clear_self_deactivation")
+	delete(f.selfDeactivated, id)
+	return nil
 }
 
 func (f *fakeRepo) GetUserDailyQuota(_ context.Context, id uuid.UUID) (int64, error) {
@@ -64,6 +83,8 @@ func newFakeRepo() *fakeRepo {
 		revoked: map[uuid.UUID]bool{},
 		bans:    map[uuid.UUID]sqlcgen.UserBan{},
 		mfa:     map[uuid.UUID]bool{},
+
+		selfDeactivated: map[uuid.UUID]bool{},
 	}
 }
 
@@ -91,10 +112,12 @@ func (f *fakeRepo) CountPublicVideos(_ context.Context) (int64, error) {
 }
 func (f *fakeRepo) CountComments(_ context.Context) (int64, error) { return f.comments, nil }
 func (f *fakeRepo) UpsertUserBan(_ context.Context, a sqlcgen.UpsertUserBanParams) error {
+	f.record("upsert_ban")
 	f.bans[a.UserID] = sqlcgen.UserBan{UserID: a.UserID, Reason: a.Reason, BannedBy: a.BannedBy}
 	return nil
 }
 func (f *fakeRepo) DeleteUserBan(_ context.Context, id uuid.UUID) error {
+	f.record("delete_ban")
 	delete(f.bans, id)
 	return nil
 }
@@ -152,6 +175,7 @@ func (f *fakeRepo) AdminUpdateUser(_ context.Context, a sqlcgen.AdminUpdateUserP
 	if f.failUpdate {
 		return sqlcgen.User{}, errors.New("boom")
 	}
+	f.record("update_user")
 	u := f.users[a.ID]
 	if a.Role != nil {
 		u.Role = *a.Role
@@ -715,4 +739,60 @@ func TestUpdateUserDailyQuotaRollsBackWithFailedUserWrite(t *testing.T) {
 	if got, _ := svc.DailyOverride(ctx, userID); got == nil || *got != 100 {
 		t.Fatalf("override after failed edit = %v, want the untouched 100", got)
 	}
+}
+
+// TestStaffActiveWritesClearTheSelfDeactivationMarker: every staff write of
+// is_active takes the account out of its owner's hands (0198). The marker
+// delete runs AFTER the users write and INSIDE the same transaction — that
+// ordering is what lets it see a self-deactivation that committed while the
+// write waited on the row — and so does the ban row, so a reactivation can
+// never land between "disabled" and "explained".
+func TestStaffActiveWritesClearTheSelfDeactivationMarker(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		active    bool
+		wantOrder []string
+	}{
+		{"disable", false, []string{"update_user@tx", "clear_self_deactivation@tx", "upsert_ban@tx"}},
+		{"re-enable", true, []string{"update_user@tx", "clear_self_deactivation@tx", "delete_ban@tx"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakeRepo()
+			adminID := repo.add("root", RoleAdmin)
+			userID := repo.add("ada", RoleUser)
+			u := repo.users[userID]
+			u.IsActive = false // the owner closed it
+			repo.users[userID] = u
+			repo.selfDeactivated[userID] = true
+			svc := NewService(repo, WithTx(func(ctx context.Context, _ pgx.TxOptions, fn func(Repository) error) error {
+				repo.inTx = true
+				defer func() { repo.inTx = false }()
+				return fn(repo)
+			}))
+			if _, err := svc.UpdateUser(ctx, adminID, userID, UpdateUserInput{IsActive: boolptr(tc.active)}); err != nil {
+				t.Fatal(err)
+			}
+			if repo.selfDeactivated[userID] {
+				t.Fatal("a staff write of is_active must clear the self-deactivation marker")
+			}
+			if strings.Join(repo.ops, ",") != strings.Join(tc.wantOrder, ",") {
+				t.Fatalf("writes = %v, want %v", repo.ops, tc.wantOrder)
+			}
+		})
+	}
+
+	t.Run("an edit that leaves is_active alone keeps the marker", func(t *testing.T) {
+		repo := newFakeRepo()
+		adminID := repo.add("root", RoleAdmin)
+		userID := repo.add("ada", RoleUser)
+		repo.selfDeactivated[userID] = true
+		svc := NewService(repo)
+		if _, err := svc.UpdateUser(ctx, adminID, userID, UpdateUserInput{EmailVerified: boolptr(true)}); err != nil {
+			t.Fatal(err)
+		}
+		if !repo.selfDeactivated[userID] {
+			t.Fatal("an edit that does not touch is_active must not clear the marker")
+		}
+	})
 }

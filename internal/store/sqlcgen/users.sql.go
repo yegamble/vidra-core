@@ -83,6 +83,9 @@ func (q *Queries) AdminUpdateUser(ctx context.Context, arg AdminUpdateUserParams
 }
 
 const anonymizeDeletedUser = `-- name: AnonymizeDeletedUser :execrows
+WITH cleared AS (
+    DELETE FROM user_self_deactivations WHERE user_id = $3
+)
 UPDATE users
 SET username      = $1,
     email         = $2,
@@ -108,7 +111,9 @@ type AnonymizeDeletedUserParams struct {
 // the caller, the password hash is CLEARED (nothing verifies against ""), the
 // profile is wiped, and the account is deactivated + stamped deleted_at.
 // Guarded on deleted_at IS NULL so it runs at most once (0 rows = already
-// deleted / unknown id).
+// deleted / unknown id). The self-deactivation marker (0198) goes in the same
+// statement; reactivation also refuses any row with deleted_at set, so the
+// marker is never what keeps a tombstone shut.
 func (q *Queries) AnonymizeDeletedUser(ctx context.Context, arg AnonymizeDeletedUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, anonymizeDeletedUser, arg.Username, arg.Email, arg.ID)
 	if err != nil {
@@ -325,12 +330,19 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 }
 
 const deactivateUser = `-- name: DeactivateUser :exec
+WITH cleared AS (
+    DELETE FROM user_self_deactivations WHERE user_id = $1
+)
 UPDATE users
 SET is_active  = FALSE,
     updated_at = now()
 WHERE id = $1
 `
 
+// The STAFF-side deactivation (AdminDiscardAccount). It is not the owner
+// closing their account — that is SelfDeactivateUser — so any self-deactivation
+// marker (0198) goes in the same statement: an account an admin switched off is
+// not its owner's to reopen.
 func (q *Queries) DeactivateUser(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deactivateUser, id)
 	return err

@@ -143,6 +143,13 @@ WHERE id = sqlc.arg('id')
 RETURNING id, username, email, password_hash, role, email_verified, is_active, created_at, updated_at, display_name, bio, storage_quota_bytes, unlisted, bypass_quarantine, deleted_at, pending_email_verification, history_enabled, profile_public, search_history_enabled, personalized_search_enabled, personalized_recommendations_enabled, sensitive_content_policy, show_bluesky, is_owner;
 
 -- name: DeactivateUser :exec
+-- The STAFF-side deactivation (AdminDiscardAccount). It is not the owner
+-- closing their account — that is SelfDeactivateUser — so any self-deactivation
+-- marker (0198) goes in the same statement: an account an admin switched off is
+-- not its owner's to reopen.
+WITH cleared AS (
+    DELETE FROM user_self_deactivations WHERE user_id = $1
+)
 UPDATE users
 SET is_active  = FALSE,
     updated_at = now()
@@ -220,7 +227,12 @@ RETURNING id, username, email, password_hash, role, email_verified, is_active, c
 -- the caller, the password hash is CLEARED (nothing verifies against ""), the
 -- profile is wiped, and the account is deactivated + stamped deleted_at.
 -- Guarded on deleted_at IS NULL so it runs at most once (0 rows = already
--- deleted / unknown id).
+-- deleted / unknown id). The self-deactivation marker (0198) goes in the same
+-- statement; reactivation also refuses any row with deleted_at set, so the
+-- marker is never what keeps a tombstone shut.
+WITH cleared AS (
+    DELETE FROM user_self_deactivations WHERE user_id = sqlc.arg('id')
+)
 UPDATE users
 SET username      = sqlc.arg('username'),
     email         = sqlc.arg('email'),

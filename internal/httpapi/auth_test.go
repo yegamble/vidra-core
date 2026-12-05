@@ -104,6 +104,12 @@ type authFakeRepo struct {
 	// harness points it at its own fake repo so the admin list and the reset
 	// route read the SAME state the /auth/mfa endpoints write.
 	mfaOf func(uuid.UUID) bool
+	// selfDeactivated mirrors user_self_deactivations (0198); see
+	// auth_reactivate_fake_test.go. Nil reads as empty.
+	selfDeactivated map[uuid.UUID]bool
+	// lostReactivationRace: the next ReactivateSelfDeactivatedAccount loses a
+	// double submit (another request reactivates first; this one changes nothing).
+	lostReactivationRace bool
 }
 
 // SearchPublicAccounts mirrors the real query's visibility gate EXACTLY —
@@ -252,6 +258,8 @@ func (f *authFakeRepo) DeactivateUser(_ context.Context, id uuid.UUID) error {
 	if f.failDeactivate {
 		return errors.New("deactivate refused")
 	}
+	// Mirrors the SQL: the staff-side deactivation clears the 0198 marker.
+	delete(f.selfDeactivated, id)
 	for k, u := range f.users {
 		if u.ID == id {
 			u.IsActive = false
@@ -933,7 +941,7 @@ func authServerWithFakeRepo(t *testing.T) (*Server, *authFakeRepo) {
 	t.Helper()
 	repo := newAuthFakeRepo()
 	issuer := auth.NewTokenIssuer("test-secret-test-secret-test-secret-0", "vidra", "vidra", 15*time.Minute)
-	svc := auth.NewService(repo, issuer, 720*time.Hour)
+	svc := auth.NewService(repo, issuer, 720*time.Hour, auth.WithSelfReactivation(repo))
 	return New(testConfig(), nil, nil, WithAuthService(svc, 15*time.Minute)), repo
 }
 

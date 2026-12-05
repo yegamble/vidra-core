@@ -48,8 +48,13 @@ const (
 	ActionEmailChangeConfirm = "auth.email_change.confirm"
 	ActionEmailChangeCancel  = "auth.email_change.cancel"
 	ActionAccountDeactivate  = "auth.account.deactivate"
-	ActionAccountDelete      = "auth.account.delete"
-	ActionAdminUserDelete    = "admin.user.delete"
+	// ActionAccountReactivate: the owner of an account THEY deactivated
+	// switched it back on (POST /auth/reactivate). A refusal after the password
+	// was proven is recorded too, with a reason code (banned, no_marker,
+	// mfa_enrolled, deleted, …) that never reaches the HTTP response.
+	ActionAccountReactivate = "auth.account.reactivate"
+	ActionAccountDelete     = "auth.account.delete"
+	ActionAdminUserDelete   = "admin.user.delete"
 	// ActionAdminUserCreate: an administrator created an account. The address,
 	// password and set-password token are never recorded.
 	ActionAdminUserCreate = "admin.user.create"
