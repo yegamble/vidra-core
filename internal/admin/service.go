@@ -93,6 +93,9 @@ type Repository interface {
 	// factor (a pending enrollment does not count). The list carries the same
 	// fact inline; this is for the single-user views.
 	UserHasMFAEnabled(ctx context.Context, userID uuid.UUID) (bool, error)
+	// ClearSelfDeactivation drops the owner's self-deactivation marker (0198);
+	// every staff write of is_active runs it in the same transaction.
+	ClearSelfDeactivation(ctx context.Context, userID uuid.UUID) error
 	// The ban explanation (0155): written with a deactivation, cleared with a reactivation.
 	UpsertUserBan(ctx context.Context, arg sqlcgen.UpsertUserBanParams) error
 	DeleteUserBan(ctx context.Context, userID uuid.UUID) error
@@ -303,32 +306,45 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 			SetStorageQuota:   in.SetStorageQuota,
 			StorageQuotaBytes: in.StorageQuotaBytes,
 		})
-		return uerr
+		if uerr != nil || in.IsActive == nil {
+			return uerr
+		}
+		// A staff write of is_active — ban, unban or re-enable — takes the
+		// account out of its owner's hands: the self-deactivation marker (0198)
+		// goes, so POST /auth/reactivate can no longer reopen it. It runs AFTER
+		// the users write, as a separate statement in this transaction: that
+		// write holds the row lock, so this statement's snapshot includes a
+		// self-deactivation that committed while the write waited, and the
+		// reactivation (which takes the same lock first) cannot land between
+		// the two.
+		if err := repo.ClearSelfDeactivation(ctx, targetID); err != nil {
+			return err
+		}
+		if !*in.IsActive {
+			// The explanation is written in the same transaction, BEFORE
+			// sessions are revoked, so a failure here can leave neither a
+			// revoked-but-unexplained ban nor a disabled account with no ban
+			// row. An already-banned account keeps its ORIGINAL reason, time
+			// and actor.
+			if _, banned := repo.GetUserBan(ctx, targetID); target.IsActive || banned != nil {
+				reason := ""
+				if in.BanReason != nil {
+					reason = strings.TrimSpace(*in.BanReason)
+				}
+				return repo.UpsertUserBan(ctx, sqlcgen.UpsertUserBanParams{
+					UserID: targetID, Reason: reason, BannedBy: pgtype.UUID{Bytes: callerID, Valid: true},
+				})
+			}
+			return nil
+		}
+		return repo.DeleteUserBan(ctx, targetID)
 	})
 	if err != nil {
 		return UpdateResult{}, err
 	}
 	if in.IsActive != nil && !*in.IsActive {
-		// The explanation is written BEFORE sessions are revoked, so a failure
-		// here cannot leave a revoked-but-unexplained ban. An already-banned
-		// account keeps its ORIGINAL reason, time and actor.
-		if _, banned := s.repo.GetUserBan(ctx, targetID); target.IsActive || banned != nil {
-			reason := ""
-			if in.BanReason != nil {
-				reason = strings.TrimSpace(*in.BanReason)
-			}
-			if err := s.repo.UpsertUserBan(ctx, sqlcgen.UpsertUserBanParams{
-				UserID: targetID, Reason: reason, BannedBy: pgtype.UUID{Bytes: callerID, Valid: true},
-			}); err != nil {
-				return UpdateResult{}, err
-			}
-		}
 		// Best-effort: a disabled account's tokens stop resolving anyway.
 		_ = s.repo.RevokeAllUserSessions(ctx, targetID)
-	} else if in.IsActive != nil {
-		if err := s.repo.DeleteUserBan(ctx, targetID); err != nil {
-			return UpdateResult{}, err
-		}
 	}
 	return UpdateResult{Before: target, After: updated, DailyBefore: dailyBefore, DailyAfter: dailyAfter}, nil
 }
