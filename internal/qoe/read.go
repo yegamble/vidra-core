@@ -36,7 +36,7 @@ const (
 	DefaultWindow = 24 * time.Hour
 
 	// maxSummaryRows caps the rows one request will merge. The closed
-	// vocabularies cap an hour at 72 rows, so this is ~70 hours of an instance
+	// vocabularies cap an hour at 84 rows, so this is ~60 hours of an instance
 	// using every source, engine and format simultaneously — far past anything
 	// real, and a hard stop rather than a slow page if it is ever reached.
 	maxSummaryRows = 5000
