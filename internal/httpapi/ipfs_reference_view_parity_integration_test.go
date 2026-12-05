@@ -1,0 +1,254 @@
+//go:build integration
+
+// Fence for migration 0194's ipfs_public_reference_videos: the view is the gate
+// for publishing a video's HLS to the public IPFS network by reference, and
+// that publication cannot be taken back. So the view must never admit a video
+// the API itself refuses to an anonymous caller. Every seeded row is asked both
+// questions — "is it in the view?" over the real database, and "does an
+// anonymous GET of its HLS master playlist answer 200?" through the real router
+// and handler — under every value of the setting that moves the anonymous gate.
+// The view may be STRICTER than the gate; those rows are logged, not failed.
+//
+// Run with:
+//
+//	DATABASE_URL=postgres://vidra:vidra@localhost:5432/vidra?sslmode=disable \
+//	go test -tags=integration ./internal/httpapi/ -run TestIPFSReferenceViewNeverWiderThanAnonymousGate
+package httpapi
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/vidra/vidra-core/internal/channel"
+	"github.com/vidra/vidra-core/internal/instancesettings"
+	"github.com/vidra/vidra-core/internal/media"
+	"github.com/vidra/vidra-core/internal/moderation"
+	"github.com/vidra/vidra-core/internal/storage"
+	"github.com/vidra/vidra-core/internal/store"
+	"github.com/vidra/vidra-core/internal/transcode"
+	"github.com/vidra/vidra-core/internal/video"
+)
+
+// refParityCase is one seeded video. The zero value of every field after the
+// first block is the view's "admitted" shape, so a case names only what it varies.
+type refParityCase struct {
+	privacy, state         string
+	sensitive              bool
+	flags                  []string
+	password, drm, blocked bool
+	owner                  string // "" (active), inactive, unlisted, deleted, banned
+	generation             int32  // transcode_generation; 0 is a real value, so set explicitly
+	key                    string // native, stale, legacy, imported
+	playlist               string // ready, pending, failed, none
+	format                 string // hls-ts, cmaf
+}
+
+func (c refParityCase) name() string {
+	return fmt.Sprintf("privacy=%s state=%s sensitive=%v flags=%v password=%v drm=%v blocked=%v owner=%q gen=%d key=%s playlist=%s format=%s",
+		c.privacy, c.state, c.sensitive, c.flags, c.password, c.drm, c.blocked, c.owner, c.generation, c.key, c.playlist, c.format)
+}
+
+func refParityCases() []refParityCase {
+	base := refParityCase{privacy: "public", state: "published", generation: 1, key: "native", playlist: "ready", format: "hls-ts"}
+	with := func(f func(*refParityCase)) refParityCase { c := base; f(&c); return c }
+	cases := []refParityCase{base} // cases[0] is the admitted shape, by construction
+	// Every privacy x every state x sensitive on/off: the anonymous gate's own axes.
+	for _, p := range []string{"public", "unlisted", "private", "password", video.PrivacyInternal} {
+		for _, s := range []string{"draft", "processing", "scheduled", "quarantined", "transcoding", "published", "failed"} {
+			for _, sens := range []bool{false, true} {
+				cases = append(cases, with(func(c *refParityCase) { c.privacy, c.state, c.sensitive = p, s, sens }))
+			}
+		}
+	}
+	// One factor at a time off the admitted shape: every other clause of the view.
+	cases = append(cases,
+		with(func(c *refParityCase) { c.flags = []string{"violent"} }),
+		with(func(c *refParityCase) { c.flags, c.sensitive = []string{"sex", "shocking"}, true }),
+		with(func(c *refParityCase) { c.password = true }),
+		with(func(c *refParityCase) { c.password, c.privacy = true, "password" }),
+		with(func(c *refParityCase) { c.drm = true }),
+		with(func(c *refParityCase) { c.blocked = true }),
+		with(func(c *refParityCase) { c.owner = "inactive" }),
+		with(func(c *refParityCase) { c.owner = "unlisted" }),
+		with(func(c *refParityCase) { c.owner = "deleted" }),
+		with(func(c *refParityCase) { c.owner = "banned" }),
+		with(func(c *refParityCase) { c.generation = 0 }),
+		with(func(c *refParityCase) { c.generation = 0; c.key = "legacy" }),
+		with(func(c *refParityCase) { c.generation = 3 }),
+		with(func(c *refParityCase) { c.generation = 3; c.key = "stale" }),
+		with(func(c *refParityCase) { c.key = "legacy" }),
+		with(func(c *refParityCase) { c.key = "imported" }),
+		with(func(c *refParityCase) { c.generation = 0; c.key = "imported" }),
+		with(func(c *refParityCase) { c.format = "cmaf" }),
+		with(func(c *refParityCase) { c.playlist = "pending" }),
+		with(func(c *refParityCase) { c.playlist = "failed" }),
+		with(func(c *refParityCase) { c.playlist = "none" }),
+	)
+	return cases
+}
+
+func refParityMasterKey(c refParityCase, id uuid.UUID) string {
+	switch c.key {
+	case "stale":
+		return fmt.Sprintf("%s/r%d/master.m3u8", media.HLSKeyPrefix(id), c.generation-1)
+	case "legacy":
+		return media.HLSKeyPrefix(id) + "/master.m3u8"
+	case "imported":
+		return "streaming-playlists/hls/" + id.String() + "/master.m3u8"
+	}
+	return fmt.Sprintf("%s/r%d/master.m3u8", media.HLSKeyPrefix(id), c.generation)
+}
+
+func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping integration test")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	st, err := store.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(st.Close)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed %q: %v", sql, err)
+		}
+	}
+
+	// One owner (and channel) per owner state. Deleting the users cascades to
+	// every channel, video and side-table row seeded below.
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	channels := map[string]uuid.UUID{}
+	for _, state := range []string{"", "inactive", "unlisted", "deleted", "banned"} {
+		name := fmt.Sprintf("rp%s%s", suffix, state)
+		var userID, channelID uuid.UUID
+		if err := st.Pool.QueryRow(ctx, `INSERT INTO users (username, email, password_hash, is_active, unlisted, deleted_at)
+			VALUES ($1, $1 || '@example.test', 'x', $2, $3, CASE WHEN $4 THEN now() END) RETURNING id`,
+			name, state != "inactive", state == "unlisted", state == "deleted").Scan(&userID); err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := st.Pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, userID); err != nil {
+				t.Errorf("cleanup user: %v", err)
+			}
+		})
+		if state == "banned" {
+			exec(`INSERT INTO user_bans (user_id, reason) VALUES ($1, 'parity test')`, userID)
+		}
+		if err := st.Pool.QueryRow(ctx, `INSERT INTO channels (owner_id, handle, display_name) VALUES ($1, $2, $2) RETURNING id`,
+			userID, "c"+name).Scan(&channelID); err != nil {
+			t.Fatalf("seed channel: %v", err)
+		}
+		channels[state] = channelID
+	}
+
+	blobs, err := storage.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := refParityCases()
+	ids := make([]uuid.UUID, len(cases))
+	for i, c := range cases {
+		flags := c.flags
+		if flags == nil {
+			flags = []string{}
+		}
+		if err := st.Pool.QueryRow(ctx, `INSERT INTO videos (channel_id, title, privacy, state, is_sensitive, sensitive_flags, transcode_generation)
+			VALUES ($1, 'parity', $2, $3, $4, $5, $6) RETURNING id`,
+			channels[c.owner], c.privacy, c.state, c.sensitive, flags, c.generation).Scan(&ids[i]); err != nil {
+			t.Fatalf("seed video %s: %v", c.name(), err)
+		}
+		id := ids[i]
+		if c.password {
+			exec(`INSERT INTO video_passwords (video_id, password_hash) VALUES ($1, 'x')`, id)
+		}
+		if c.drm {
+			exec(`INSERT INTO video_drm_keys (video_id, key_id, content_key_sealed) VALUES ($1, gen_random_uuid(), 'x')`, id)
+		}
+		if c.blocked {
+			exec(`INSERT INTO video_blocks (video_id, reason) VALUES ($1, 'parity test')`, id)
+		}
+		if c.playlist != "none" {
+			key := refParityMasterKey(c, id)
+			exec(`INSERT INTO streaming_playlists (video_id, master_key, state, format) VALUES ($1, $2, $3, $4)`, id, key, c.playlist, c.format)
+			if _, err := blobs.Put(ctx, key, strings.NewReader("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n240p/playlist.m3u8\n")); err != nil {
+				t.Fatalf("seed master playlist: %v", err)
+			}
+		}
+	}
+
+	admitted := map[uuid.UUID]bool{}
+	rows, err := st.Pool.Query(ctx, `SELECT video_id FROM ipfs_public_reference_videos WHERE video_id = ANY($1)`, ids)
+	if err != nil {
+		t.Fatalf("read view: %v", err)
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		admitted[id] = true
+	}
+	if rows.Close(); rows.Err() != nil {
+		t.Fatalf("read view: %v", rows.Err())
+	}
+	// Not vacuous: the admitted shape must be in the view (and, below, served),
+	// or every assertion would pass by the view or the gate admitting nothing.
+	if !admitted[ids[0]] {
+		t.Fatalf("the admitted shape %s is not in the view; the fixture no longer exercises it", cases[0].name())
+	}
+
+	q := st.Queries()
+	for _, access := range []string{instancesettings.SensitiveAnonymousAccessOpen, instancesettings.SensitiveAnonymousAccessSignIn} {
+		cfg := testConfig()
+		settings := instancesettings.NewService(newInstanceSettingsFakeRepo(), settingsDefaultsFromConfig(cfg))
+		if err := settings.Apply(ctx, map[string]instancesettings.Update{
+			instancesettings.KeySensitiveAnonymousAccess: {Value: access},
+		}, uuid.Nil); err != nil {
+			t.Fatalf("apply %s: %v", access, err)
+		}
+		srv := New(cfg, st, nil,
+			WithChannelService(channel.NewService(q)), // the video routes mount only with it
+			WithVideoService(video.NewService(q, blobs)),
+			WithModerationService(moderation.NewService(q)),
+			WithTranscodeService(transcode.NewService(q, nil)),
+			WithMediaStorage(blobs),
+			WithSettingsService(settings),
+		)
+		var stricter []string
+		for i, c := range cases {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/videos/"+ids[i].String()+"/hls/master.m3u8", nil))
+			switch rec.Code {
+			case http.StatusOK, http.StatusUnauthorized, http.StatusNotFound:
+			default:
+				t.Fatalf("[%s] %s: anonymous master = %d, want 200/401/404; body=%s", access, c.name(), rec.Code, rec.Body.String())
+			}
+			allowed := rec.Code == http.StatusOK
+			if i == 0 && !allowed {
+				t.Fatalf("[%s] the admitted shape is refused (%d); the harness is not reaching the gate: %s", access, rec.Code, rec.Body.String())
+			}
+			switch {
+			case admitted[ids[i]] && !allowed:
+				t.Errorf("[sensitive_anonymous_access=%s] view ADMITS but the anonymous gate REFUSES (%d): %s", access, rec.Code, c.name())
+			case allowed && !admitted[ids[i]]:
+				stricter = append(stricter, c.name())
+			}
+		}
+		t.Logf("[sensitive_anonymous_access=%s] %d cases the anonymous gate allows and the view excludes (permitted):", access, len(stricter))
+		for _, s := range stricter {
+			t.Logf("  gate-allows/view-excludes: %s", s)
+		}
+	}
+}
