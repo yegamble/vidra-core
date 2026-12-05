@@ -611,6 +611,12 @@ func (s *Server) handleLogin(c *echo.Context) error {
 			// caller may have signed in with a username.
 			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "invalid_credentials")
 			return echo.NewHTTPError(http.StatusUnauthorized, "invalid credentials")
+		case errors.Is(err, auth.ErrAccountDeactivatedSelf):
+			// Checked BEFORE the generic case it wraps. The password is proven
+			// and the owner closed this account themselves, so the login form
+			// can offer "reactivate" instead of a dead end.
+			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "account_deactivated_self")
+			return &AccountDeactivatedSelfError{}
 		case errors.Is(err, auth.ErrAccountDisabled):
 			// Login returns an empty user on this path, so no actor_id is available.
 			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "account_disabled")
@@ -634,6 +640,73 @@ func (s *Server) handleLogin(c *echo.Context) error {
 	s.setDeviceCookie(c, deviceTok)
 	cookieMode := in.CookieMode || refreshCookieToken(c) != ""
 	return s.authResponse(http.StatusOK, c, res.User, res.Tokens, cookieMode)
+}
+
+// reactivateRequest is the POST /api/v1/auth/reactivate body: login's
+// identifier + password, without cookie_mode (no session is issued).
+type reactivateRequest struct {
+	Email      string `json:"email"`
+	Identifier string `json:"identifier,omitempty"`
+	Password   string `json:"password"`
+}
+
+func (r reactivateRequest) Validate() []FieldError {
+	return loginRequest{Email: r.Email, Identifier: r.Identifier, Password: r.Password}.Validate()
+}
+
+// handleReactivateAccount lets the owner of an account THEY deactivated switch
+// it back on with the account's password (auth.Service.ReactivateAccount). It
+// answers 204 and issues NO session, cookie or token: the owner then signs in
+// through the ordinary login, so its email-verification and MFA gates apply and
+// this route cannot be used to bypass them.
+//
+// The answers are login's: an unknown account or a wrong password is the same
+// flat 401, and every refusal after the password is proven — banned, deleted,
+// closed by staff or before this feature, MFA-enrolled — is login's generic 403
+// "account is disabled". Why it was refused goes to the audit trail only. An
+// account that is already active gets the same 204: someone holding its
+// password learns nothing new from that.
+func (s *Server) handleReactivateAccount(c *echo.Context) error {
+	var in reactivateRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	res, err := s.authsvc.ReactivateAccount(ctx, auth.LoginInput{
+		Email:      in.Email,
+		Identifier: in.Identifier,
+		Password:   in.Password,
+		ClientIP:   c.RealIP(),
+	}, c.Request().UserAgent())
+	if err != nil {
+		var refused *auth.ReactivationRefusedError
+		switch {
+		case errors.Is(err, auth.ErrInvalidCredentials):
+			// No actor_id: nothing is proven, and the identifier may be an email.
+			s.audit(c, observability.ActionAccountReactivate, observability.ResultFailure, "", "invalid_credentials")
+			return echo.NewHTTPError(http.StatusUnauthorized, "invalid credentials")
+		case errors.As(err, &refused):
+			s.audit(c, observability.ActionAccountReactivate, observability.ResultFailure, refused.UserID.String(), refused.Reason)
+			return echo.NewHTTPError(http.StatusForbidden, "account is disabled")
+		case errors.Is(err, auth.ErrAccountDisabled):
+			s.audit(c, observability.ActionAccountReactivate, observability.ResultFailure, "", "account_disabled")
+			return echo.NewHTTPError(http.StatusForbidden, "account is disabled")
+		}
+		return err
+	}
+	if !res.Reactivated {
+		s.audit(c, observability.ActionAccountReactivate, observability.ResultSuccess, res.UserID.String(), "already_active")
+		return c.NoContent(http.StatusNoContent)
+	}
+	// The same follow-up the admin re-enable queues: the account's content may
+	// be mirrored again. Best-effort — the reactivation is committed.
+	if s.ipfsmirrorsvc != nil {
+		if err := s.ipfsmirrorsvc.EnqueueUserReeval(ctx, res.UserID); err != nil {
+			s.logger.Warn("ipfs mirror reeval enqueue failed", "user_id", res.UserID, "error", err)
+		}
+	}
+	s.audit(c, observability.ActionAccountReactivate, observability.ResultSuccess, res.UserID.String(), "")
+	return c.NoContent(http.StatusNoContent)
 }
 
 // refreshRequest is the POST /api/v1/auth/refresh and /logout body. The token

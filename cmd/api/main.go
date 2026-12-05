@@ -648,6 +648,9 @@ func run() error {
 		logger.Warn("MFA_KEY_KEK unset — TOTP secrets are stored UNENCRYPTED; set a KEK outside dev (MFA_KEY_KEK, or share FEDERATION_KEY_KEK)")
 	}
 	authOpts = append(authOpts, auth.WithMFA(db.Queries(), mfaCipher, cfg.TOTPIssuer))
+	// Self-service reactivation (POST /auth/reactivate, 0198): the lock-then-
+	// write transaction lives in the store; unwired, every attempt is refused.
+	authOpts = append(authOpts, auth.WithSelfReactivation(db.SelfReactivationRepository()))
 	// Sign-up & new users (config-parity W7): seed the per-user watch-history
 	// preference from the live setting, and wire the EFFECTIVE registration
 	// email-verification gate — the runtime toggle AND an outbound mail path

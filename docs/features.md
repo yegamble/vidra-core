@@ -106,7 +106,13 @@ fields (username/email) are not editable there pending a re-verification flow.
 ### Account lifecycle
 
 Account lifecycle: `POST /api/v1/auth/me/deactivate` (`{password}`) reversibly
-disables the account (an admin can re-enable). `DELETE /api/v1/auth/me`
+disables the account. The owner can switch it back on with
+`POST /api/v1/auth/reactivate` (login's identifier + password; 204, no session
+issued, every old session revoked) — only while the self-deactivation marker
+(0198) is present, so accounts suspended or re-touched by staff, deleted,
+deactivated before 0198, imported inactive, or two-factor-enrolled stay
+admin-only; login answers 403 `account_deactivated_self` exactly when it would
+succeed. An admin can always re-enable. `DELETE /api/v1/auth/me`
 (`{password}`) is the IRREVERSIBLE hard delete: owned
 channels/videos are purged (federated `Delete` fan-out for previously-public
 videos; media blobs removed best-effort, including the HLS ladder via the
