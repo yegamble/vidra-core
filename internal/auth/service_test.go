@@ -76,6 +76,12 @@ type fakeRepo struct {
 	// database is unreachable", which is a different answer from "no such
 	// session" and must stay different all the way to the HTTP status.
 	sessionLookupErr error
+	// selfDeactivated, banned and mfaEnrolled mirror user_self_deactivations
+	// (0198), user_bans and confirmed user_mfa rows for the self-reactivation
+	// rule (reactivate_fake_test.go). Nil maps read as empty.
+	selfDeactivated map[uuid.UUID]bool
+	banned          map[uuid.UUID]bool
+	mfaEnrolled     map[uuid.UUID]bool
 	// failCreateResetToken, when set, is what CreatePasswordResetToken returns
 	// instead of storing — the in-memory stand-in for "the database refused",
 	// which must stay distinguishable from "the relay refused".
@@ -365,6 +371,8 @@ func (f *fakeRepo) SetUserEmailVerified(_ context.Context, id uuid.UUID) error {
 }
 
 func (f *fakeRepo) DeactivateUser(_ context.Context, id uuid.UUID) error {
+	// Mirrors the SQL: the staff-side deactivation clears the 0198 marker.
+	delete(f.selfDeactivated, id)
 	for k, u := range f.byEmail {
 		if u.ID == id {
 			u.IsActive = false
