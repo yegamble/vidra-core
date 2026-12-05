@@ -99,6 +99,8 @@ type fakeRepo struct {
 	deletedChannels []uuid.UUID
 	anonymized      []sqlcgen.AnonymizeDeletedUserParams
 	anonymizeErrs   int // fail the first N anonymize calls
+	// selfDeactivated mirrors the account's user_self_deactivations row (0198).
+	selfDeactivated bool
 
 	exports []sqlcgen.AccountExport
 
@@ -217,6 +219,11 @@ func (f *fakeRepo) GetChannelImage(_ context.Context, arg sqlcgen.GetChannelImag
 func (f *fakeRepo) TombstoneUserComments(_ context.Context, id pgtype.UUID) error {
 	f.tombstoned = append(f.tombstoned, uuid.UUID(id.Bytes))
 	return nil
+}
+
+func (f *fakeRepo) ClearSelfDeactivation(context.Context, uuid.UUID) error {
+	f.selfDeactivated = false
+	return f.purge("self_deactivation")
 }
 
 func (f *fakeRepo) purge(name string) error {
@@ -671,6 +678,29 @@ func TestDeleteRetriesAnonymizeOnCollision(t *testing.T) {
 	}
 	if len(repo.anonymized) != 1 {
 		t.Fatalf("anonymized = %d calls recorded, want 1 success", len(repo.anonymized))
+	}
+}
+
+// TestDeleteClearsTheSelfDeactivationMarkerFirst: Delete is not one
+// transaction, and it removes the account's second factor and ban row long
+// before the anonymise step. If anonymise then fails, a self-deactivated
+// account must NOT be left with its marker, no MFA and no ban — its owner could
+// reopen it with the password alone. The marker goes before anything else.
+func TestDeleteClearsTheSelfDeactivationMarkerFirst(t *testing.T) {
+	user := testUser()
+	user.IsActive = false
+	repo := newFakeRepo(user)
+	repo.selfDeactivated = true
+	repo.anonymizeErrs = anonymizeAttempts // every anonymise attempt fails
+	svc := NewService(repo, newFakeBlobs(), &fakeVideoDeleter{})
+	if err := svc.Delete(context.Background(), user.ID); err == nil {
+		t.Fatal("Delete succeeded although every anonymise attempt failed")
+	}
+	if repo.selfDeactivated {
+		t.Fatal("a half-finished delete left the self-deactivation marker in place")
+	}
+	if len(repo.purged) == 0 || repo.purged[0] != "self_deactivation" {
+		t.Fatalf("purges = %v, want the marker cleared before every other purge", repo.purged)
 	}
 }
 

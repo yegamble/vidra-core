@@ -57,6 +57,16 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 		return ErrNotFound
 	}
 
+	// 0. Take the account out of its owner's hands BEFORE anything else.
+	// Delete is not one transaction, and it removes the second factor and the
+	// ban row long before the anonymise step that sets deleted_at. If a later
+	// step failed with the self-deactivation marker (0198) still present, a
+	// half-deleted account would be left inactive, marked, unbanned and without
+	// MFA — reopenable with the password alone (POST /auth/reactivate).
+	if err := s.repo.ClearSelfDeactivation(ctx, userID); err != nil {
+		return fmt.Errorf("account: clear self-deactivation: %w", err)
+	}
+
 	// 1. Owned channels + videos (existing DB cascades clean the rows hanging
 	// off each video; the explicit per-video delete fires the federation hook).
 	channels, err := s.repo.ListChannelsByOwner(ctx, userID)
