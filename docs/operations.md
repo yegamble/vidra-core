@@ -1458,7 +1458,11 @@ other in the same table.
 Verified IPFS playback, served same-origin under `/ipfs/`, reports as its own
 source, `ipfs-verified`, rather than as `api-proxy` — so its first-frame time can
 be compared with the proxy's before it is made the default. The API-proxied
-reference route (`/api/v1/videos/…/ipfs-reference/…`) stays `api-proxy`.
+reference route (`/api/v1/videos/…/ipfs-reference/…`) stays `api-proxy`. If
+`IPFS_GATEWAY_URL` shares `PUBLIC_BASE_URL`'s origin, same-origin `/ipfs/` is the
+trusted (unverified) gateway and is counted as `ipfs-gateway` instead; the api
+logs one warning at boot, because on that configuration verified playback cannot
+be measured separately.
 
 Nothing is sent anywhere. There is no analytics provider, no external service and
 no egress; the measurements are stored in this instance's own database and aged
