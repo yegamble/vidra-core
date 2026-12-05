@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -187,11 +188,17 @@ func TestVocabulariesMatchTheSchemaChecks(t *testing.T) {
 	}
 	check("event type", types)
 
+	// delivery_source's CHECK has been widened since 0109 (0199: ipfs-verified),
+	// so it is checked against the NEWEST migration that restates it. The old
+	// file still holding the old set is correct: migrations are append-only.
 	sources := make([]string, 0, len(DeliverySources))
 	for _, v := range DeliverySources {
 		sources = append(sources, string(v))
 	}
+	sourceSQL := sql
+	sql = latestMigrationNaming(t, "qoe_events_delivery_source_check")
 	check("delivery source", sources)
+	sql = sourceSQL
 
 	engines := make([]string, 0, len(Engines))
 	for _, v := range Engines {
@@ -210,6 +217,28 @@ func TestVocabulariesMatchTheSchemaChecks(t *testing.T) {
 		classes = append(classes, string(v))
 	}
 	check("error class", classes)
+}
+
+// latestMigrationNaming returns the newest up migration whose text contains
+// needle — the one whose statement of a widened constraint is current.
+func latestMigrationNaming(t *testing.T, needle string) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "migrations", "*.up.sql"))
+	if err != nil {
+		t.Fatalf("glob migrations: %v", err)
+	}
+	sort.Strings(files)
+	for i := len(files) - 1; i >= 0; i-- {
+		raw, err := os.ReadFile(files[i])
+		if err != nil {
+			t.Fatalf("read %s: %v", files[i], err)
+		}
+		if strings.Contains(string(raw), needle) {
+			return string(raw)
+		}
+	}
+	t.Fatalf("no up migration names %q", needle)
+	return ""
 }
 
 // TestRenditionReportingSupported states the permanent native-HLS gap as code.

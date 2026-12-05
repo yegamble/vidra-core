@@ -42,7 +42,7 @@
 // source, which the server derives itself by classifying the origin the client
 // reports (classify.go) so that an unrecognised host collapses into one 'other'
 // bucket instead of becoming a value of its own. That is what caps a rollup hour
-// at 6 x 4 x 3 = 72 rows no matter what arrives. None of this ever becomes a
+// at 7 x 4 x 3 = 84 rows no matter what arrives. None of this ever becomes a
 // Prometheus label.
 //
 // # What is deliberately unknowable
@@ -105,7 +105,7 @@ func ValidEventType(v EventType) bool {
 }
 
 // DeliverySource names which of the delivery chain's sources served the bytes.
-// It mirrors delivery.SourceKind and adds the two members that chain has no
+// It mirrors delivery.SourceKind and adds the three members that chain has no
 // reason to know about.
 //
 // This type is a STRING COPY of delivery.SourceKind's values rather than an
@@ -129,6 +129,13 @@ const (
 	// segment, and item 5's whole premise (health, priority, failover are worth
 	// building) is unfalsifiable until somebody has.
 	SourceIPFSGateway DeliverySource = "ipfs-gateway"
+	// SourceIPFSVerified is verified IPFS playback: the client fetched the bytes
+	// SAME-ORIGIN under /ipfs/ and checked them against their CID itself. It is
+	// not a delivery-chain source — the server never redirects to it — so it
+	// has no delivery.SourceKind twin. Without its own value it would classify
+	// as api-proxy, and its first-frame time could not be compared with the
+	// proxy's before it is made the default (spec §0.4).
+	SourceIPFSVerified DeliverySource = "ipfs-verified"
 	// SourceOriginLive is the live plane's ephemeral segment path. RESERVED by
 	// phase-4 item 7 and not yet produced by anything: live segments never enter
 	// storage.Backend, have no ObjectKey and never reach the resolver, so no
@@ -145,7 +152,7 @@ const (
 
 // DeliverySources is the closed vocabulary, in schema order.
 var DeliverySources = []DeliverySource{
-	SourceAPIProxy, SourcePresigned, SourceCDN, SourceIPFSGateway, SourceOriginLive, SourceOther,
+	SourceAPIProxy, SourcePresigned, SourceCDN, SourceIPFSGateway, SourceIPFSVerified, SourceOriginLive, SourceOther,
 }
 
 // ValidDeliverySource reports membership. Note that no client ever supplies one
@@ -153,7 +160,7 @@ var DeliverySources = []DeliverySource{
 // Classifier). This validates the derivation, not an input.
 func ValidDeliverySource(v DeliverySource) bool {
 	switch v {
-	case SourceAPIProxy, SourcePresigned, SourceCDN, SourceIPFSGateway, SourceOriginLive, SourceOther:
+	case SourceAPIProxy, SourcePresigned, SourceCDN, SourceIPFSGateway, SourceIPFSVerified, SourceOriginLive, SourceOther:
 		return true
 	}
 	return false

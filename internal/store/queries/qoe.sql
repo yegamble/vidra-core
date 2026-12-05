@@ -98,7 +98,7 @@ ON CONFLICT (hour_bucket, delivery_source, engine, packaging_format) DO UPDATE S
 -- name: ListQoERollups :many
 -- The admin playback-health window, oldest hour first. Bounded by the caller's
 -- window and by a row cap; the closed vocabularies cap how many rows an hour can
--- ever produce, so a 24h window is at most 24 x 72 rows.
+-- ever produce, so a 24h window is at most 24 x 84 rows.
 SELECT hour_bucket, delivery_source, engine, packaging_format,
        event_count, start_count, rebuffer_count, bitrate_switch_count, error_count,
        verified_count,
