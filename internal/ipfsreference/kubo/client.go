@@ -27,6 +27,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"syscall"
+	"unicode"
 
 	"github.com/vidra/vidra-core/internal/ipfs"
 	"github.com/vidra/vidra-core/internal/ipfsreference"
@@ -66,24 +68,51 @@ func New(rpcURL, tokenFile string, hc *http.Client) (*Client, error) {
 		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("kubo: RPC URL must be http(s)://host:port with no credentials or path")
 	}
-	info, err := os.Lstat(tokenFile)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > 4096 {
-		return nil, errors.New("kubo: RPC token must be a private regular file of at most 4 KiB")
-	}
-	raw, err := os.ReadFile(tokenFile)
+	token, err := readToken(tokenFile)
 	if err != nil {
-		return nil, fmt.Errorf("kubo: read RPC token: %w", err)
+		return nil, err
+	}
+	// The transport is always one this package controls, with no proxy, so the
+	// token is never handed to a proxy named in the environment.
+	tr := &http.Transport{DisableCompression: true}
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	switch t := hc.Transport.(type) {
+	case nil:
+	case *http.Transport:
+		tr = t.Clone()
+	default:
+		return nil, fmt.Errorf("kubo: transport %T cannot be made proxy-free", t)
+	}
+	tr.Proxy = nil
+	client := *hc
+	client.Transport = tr
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{rpc: strings.TrimRight(rpcURL, "/"), token: token, http: &client}, nil
+}
+
+// readToken opens the token without following a symlink and checks the open
+// handle, so the file checked is the file read.
+func readToken(name string) (string, error) {
+	f, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", errors.New("kubo: RPC token must be a regular file, not a symlink")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() > 4096 {
+		return "", errors.New("kubo: RPC token must be a private regular file of at most 4 KiB")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil || len(raw) > 4096 {
+		return "", errors.New("kubo: cannot read the RPC token")
 	}
 	token := strings.TrimSpace(string(raw))
 	if token == "" || strings.ContainsAny(token, " \t\r\n") {
-		return nil, errors.New("kubo: RPC token file is empty or malformed")
+		return "", errors.New("kubo: RPC token file is empty or malformed")
 	}
-	if hc == nil {
-		hc = &http.Client{Transport: &http.Transport{Proxy: nil, DisableCompression: true}}
-	}
-	client := *hc
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{rpc: strings.TrimRight(rpcURL, "/"), token: token, http: &client}, nil
+	return token, nil
 }
 
 // Add streams parts to the node with the frozen nocopy query and returns the
@@ -110,7 +139,7 @@ func (c *Client) add(ctx context.Context, query string, parts []Part, nocopy boo
 				return "", fmt.Errorf("%w: name %q", ErrInvalidPart, p.Name)
 			}
 		}
-		if files[p.Name] || p.Open == nil || strings.ContainsAny(p.Abspath, "\r\n") || (nocopy && p.Abspath == "") {
+		if files[p.Name] || p.Open == nil || strings.ContainsFunc(p.Abspath, unicode.IsControl) || (nocopy && p.Abspath == "") {
 			return "", fmt.Errorf("%w: %q is duplicated or has no source", ErrInvalidPart, p.Name)
 		}
 		files[p.Name] = true
@@ -210,7 +239,7 @@ func (c *Client) PinLs(ctx context.Context, root string) (bool, error) {
 	if err := ipfs.ValidateCID(root); err != nil {
 		return false, err
 	}
-	var pinned bool
+	pinned := false
 	trailer, err := c.call(ctx, "pin/ls", "arg="+root+"&type=recursive", nil, "", func(raw json.RawMessage) error {
 		var row struct {
 			Keys map[string]struct{ Type string }
@@ -221,6 +250,11 @@ func (c *Client) PinLs(ctx context.Context, root string) (bool, error) {
 		pinned = pinned || row.Keys[root].Type == "recursive"
 		return nil
 	})
+	// A 200 must list the root as recursive. Anything else is an unexpected
+	// answer, not "unpinned", which would send the enroller back to the bucket.
+	if err == nil && trailer == "" && !pinned {
+		err = errors.New("kubo: pin/ls answered without the recursive root")
+	}
 	var rpcErr *rpcError
 	if errors.As(err, &rpcErr) && strings.Contains(rpcErr.message, "is not pinned") {
 		return false, nil
