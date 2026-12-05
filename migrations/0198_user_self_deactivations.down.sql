@@ -1,4 +1,11 @@
 -- 0198 down: drop the self-deactivation marker. is_active is untouched: an
 -- account deactivated by its owner stays inactive and becomes admin-only, the
 -- fail-closed answer.
+--
+-- Run this ONLY together with rolling the binary back to a release that
+-- predates self-reactivation. A binary that includes the feature references
+-- this table from staff disable/ban/re-enable, the admin-create discard, the
+-- hard delete and the owner's own deactivation: against a schema without it,
+-- every one of those fails. (The reverse — an older binary against the new
+-- schema — is safe: it never reads the table.)
 DROP TABLE IF EXISTS user_self_deactivations;

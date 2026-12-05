@@ -199,12 +199,18 @@ func TestSelfReactivationConditionalWrite(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		tq := q.WithTx(tx)
+		var staffPID int32
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&staffPID); err != nil {
+			t.Fatal(err)
+		}
 		inactive := false
 		if _, err := tq.AdminUpdateUser(ctx, sqlcgen.AdminUpdateUserParams{ID: id, IsActive: &inactive}); err != nil {
 			t.Fatal(err)
 		}
 		// The staff transaction holds the row; start the reactivation now, while
-		// the marker is still committed, and wait until it is blocked on the lock.
+		// the marker is still committed, and wait until IT — a reactivation
+		// statement, blocked by THIS staff transaction — is waiting. Any other
+		// lock wait on a shared database must not satisfy the wait.
 		done := make(chan bool, 1)
 		go func() {
 			ok, err := st.SelfReactivationRepository().ReactivateSelfDeactivatedAccount(ctx, id)
@@ -217,7 +223,10 @@ func TestSelfReactivationConditionalWrite(t *testing.T) {
 		for {
 			var waiting int
 			if err := st.Pool.QueryRow(ctx,
-				`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`).Scan(&waiting); err != nil {
+				`SELECT count(*) FROM pg_stat_activity
+				 WHERE $1::int = ANY (pg_blocking_pids(pid))
+				   AND (query LIKE '-- name: LockUserForReactivation %'
+				        OR query LIKE '-- name: ReactivateSelfDeactivatedUser %')`, staffPID).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 			if waiting > 0 {

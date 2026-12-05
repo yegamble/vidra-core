@@ -326,7 +326,8 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 			// revoked-but-unexplained ban nor a disabled account with no ban
 			// row. An already-banned account keeps its ORIGINAL reason, time
 			// and actor.
-			if _, banned := repo.GetUserBan(ctx, targetID); target.IsActive || banned != nil {
+			// banErr != nil means there is no ban row yet.
+			if _, banErr := repo.GetUserBan(ctx, targetID); target.IsActive || banErr != nil {
 				reason := ""
 				if in.BanReason != nil {
 					reason = strings.TrimSpace(*in.BanReason)
