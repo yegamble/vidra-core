@@ -131,7 +131,12 @@ func treeReply(w http.ResponseWriter, _ *http.Request) {
 }
 
 func TestNewRefusesUnsafeToken(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(writeToken(t, testToken, 0o600), link); err != nil {
+		t.Fatal(err)
+	}
 	cases := map[string]string{
+		"symlink":        link,
 		"group-readable": writeToken(t, testToken, 0o640),
 		"empty":          writeToken(t, " ", 0o600),
 		"whitespace":     writeToken(t, "two words", 0o600),
@@ -220,10 +225,17 @@ func TestAddRefusesBadPartsBeforeCallingKubo(t *testing.T) {
 	noAbspath.Abspath = ""
 	injected := part("master.m3u8")
 	injected.Abspath += "\r\nAuthorization: x"
+	tab, nul, del := part("master.m3u8"), part("master.m3u8"), part("master.m3u8")
+	tab.Abspath += "\t"
+	nul.Abspath += "\x00"
+	del.Abspath += "\x7f"
 	cases := map[string][]Part{
 		"none":        nil,
 		"no abspath":  {noAbspath},
 		"header crlf": {injected},
+		"abspath tab": {tab},
+		"abspath nul": {nul},
+		"abspath del": {del},
 		"duplicate":   {part("a.ts"), part("a.ts")},
 		"traversal":   {part("../a.ts")},
 		"absolute":    {part("/a.ts")},
@@ -303,5 +315,53 @@ func TestPinLsDistinguishesNotPinnedFromFailure(t *testing.T) {
 	})
 	if _, err := c.PinLs(context.Background(), rootCID); err == nil {
 		t.Fatal("a failing pin/ls read as not pinned")
+	}
+}
+
+// The bearer token must never be handed to an environment proxy, whatever
+// client the caller passes.
+func TestNewNeverUsesAProxy(t *testing.T) {
+	token := writeToken(t, testToken, 0o600)
+	proxied := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	for name, hc := range map[string]*http.Client{
+		"nil client":        nil,
+		"nil transport":     {},
+		"proxied transport": {Transport: proxied},
+	} {
+		c, err := New("http://kubo.invalid:5001", token, hc)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		tr, ok := c.http.Transport.(*http.Transport)
+		if !ok || tr.Proxy != nil {
+			t.Errorf("%s: transport %T may use a proxy", name, c.http.Transport)
+		}
+	}
+	if proxied.Proxy == nil {
+		t.Error("New mutated the caller's transport")
+	}
+	if _, err := New("http://kubo.invalid:5001", token, &http.Client{Transport: roundTripFunc(nil)}); err == nil {
+		t.Error("New accepted a transport whose proxy it cannot control")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A 200 that does not list the root is not "unpinned": reading it that way
+// makes the enroller re-add the video from the bucket.
+func TestPinLsRefusesAnAnswerWithoutTheRoot(t *testing.T) {
+	for name, keys := range map[string]map[string]any{
+		"empty":    {},
+		"other":    {leafCID: map[string]string{"Type": "recursive"}},
+		"indirect": {rootCID: map[string]string{"Type": "indirect"}},
+	} {
+		_, c := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
+			rows(w, map[string]any{"Keys": keys})
+		})
+		if pinned, err := c.PinLs(context.Background(), rootCID); err == nil {
+			t.Errorf("%s: PinLs = %v, nil; want an error", name, pinned)
+		}
 	}
 }
