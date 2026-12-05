@@ -541,6 +541,43 @@ type IpfsPublicReferenceVideo struct {
 	MasterKey string    `json:"master_key"`
 }
 
+type IpfsReferenceBudgetDay struct {
+	Day       pgtype.Date `json:"day"`
+	Consumer  string      `json:"consumer"`
+	Bytes     int64       `json:"bytes"`
+	UpdatedAt time.Time   `json:"updated_at"`
+}
+
+type IpfsReferenceObject struct {
+	Oid       string `json:"oid"`
+	PinID     int64  `json:"pin_id"`
+	RelPath   string `json:"rel_path"`
+	ObjectKey string `json:"object_key"`
+	Size      int64  `json:"size"`
+	Sha256    string `json:"sha256"`
+}
+
+type IpfsReferencePin struct {
+	ID                  int64              `json:"id"`
+	VideoID             uuid.UUID          `json:"video_id"`
+	MasterKey           string             `json:"master_key"`
+	State               string             `json:"state"`
+	RootCid             *string            `json:"root_cid"`
+	Chunker             string             `json:"chunker"`
+	ChunkSize           int32              `json:"chunk_size"`
+	CidVersion          int16              `json:"cid_version"`
+	RawLeaves           bool               `json:"raw_leaves"`
+	WrapWithDirectory   bool               `json:"wrap_with_directory"`
+	Bytes               int64              `json:"bytes"`
+	Objects             int32              `json:"objects"`
+	LastErrorCode       string             `json:"last_error_code"`
+	EnrolledAt          pgtype.Timestamptz `json:"enrolled_at"`
+	WithdrawalStartedAt pgtype.Timestamptz `json:"withdrawal_started_at"`
+	WithdrawnAt         pgtype.Timestamptz `json:"withdrawn_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
+}
+
 type JobEvent struct {
 	Cursor          int64       `json:"cursor"`
 	ID              uuid.UUID   `json:"id"`
