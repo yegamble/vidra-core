@@ -106,6 +106,7 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var qe *QuotaExceededError
 	var dqe *DailyQuotaExceededError
 	var evr *EmailVerificationRequiredError
+	var ads *AccountDeactivatedSelfError
 	var ocr *OwnerClaimRequiredError
 	var oci *OwnerClaimInvalidError
 	var fd *FeatureDisabledError
@@ -306,6 +307,10 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 		status = http.StatusForbidden
 		message = "verify your email address to sign in; check your inbox for the verification link"
 		code = "email_verification_required"
+	case errors.As(err, &ads):
+		status = http.StatusForbidden
+		message = "you deactivated this account; confirm your password to reactivate it"
+		code = "account_deactivated_self"
 	case errors.As(err, &ocr):
 		status = http.StatusForbidden
 		message = "this instance is awaiting its owner; sign-ups open once first-run setup is complete"
@@ -564,6 +569,16 @@ func (e *DailyQuotaExceededError) Error() string { return "daily upload quota ex
 type EmailVerificationRequiredError struct{}
 
 func (e *EmailVerificationRequiredError) Error() string { return "email verification required" }
+
+// AccountDeactivatedSelfError renders as 403 with the stable code
+// "account_deactivated_self": the credentials are valid, and the account is
+// one its owner deactivated and may switch back on with POST /auth/reactivate.
+// Login returns it only AFTER the password is proven, and only when that
+// reactivation would be allowed; every other inactive account keeps the
+// generic 403 "account is disabled".
+type AccountDeactivatedSelfError struct{}
+
+func (e *AccountDeactivatedSelfError) Error() string { return "account deactivated by its owner" }
 
 // OwnerClaimRequiredError renders as 403 with the stable code
 // "owner_claim_required": the instance is awaiting its owner (empty users

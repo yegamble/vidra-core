@@ -10,7 +10,12 @@ import (
 // password. A disabled account cannot log in (Login → ErrAccountDisabled) and
 // its access tokens stop resolving (UserByID treats inactive as not-found); all
 // of its sessions are revoked, so it is signed out everywhere. Deactivation is
-// reversible by an administrator.
+// reversible by the owner (ReactivateAccount, which needs the password and is
+// refused for MFA-enrolled accounts) and by an administrator.
+//
+// The flag and the self-deactivation marker (0198) are written in ONE
+// statement: the marker is the only evidence ReactivateAccount accepts that
+// the owner, not staff, closed the account.
 //
 // Hard deletion (anonymising the account and purging its content) is the
 // separate, irreversible internal/account.Service.Delete flow
@@ -23,7 +28,10 @@ func (s *Service) DeactivateAccount(ctx context.Context, userID uuid.UUID, passw
 	if err != nil {
 		return err
 	}
-	if err := s.repo.DeactivateUser(ctx, user.ID); err != nil {
+	// Zero rows means the account stopped being active after the lookup above
+	// (a staff action got there first). It is off either way, and with no
+	// marker it stays admin-only, which is the answer that action wanted.
+	if _, err := s.repo.SelfDeactivateUser(ctx, user.ID); err != nil {
 		return err
 	}
 	// Best-effort: the account is already disabled; failing to revoke sessions

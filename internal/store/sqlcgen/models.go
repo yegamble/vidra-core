@@ -1495,6 +1495,11 @@ type UserSecurityPref struct {
 	LastNewDeviceEmailAt pgtype.Timestamptz `json:"last_new_device_email_at"`
 }
 
+type UserSelfDeactivation struct {
+	UserID        uuid.UUID `json:"user_id"`
+	DeactivatedAt time.Time `json:"deactivated_at"`
+}
+
 type Video struct {
 	ID                    uuid.UUID          `json:"id"`
 	ChannelID             uuid.UUID          `json:"channel_id"`

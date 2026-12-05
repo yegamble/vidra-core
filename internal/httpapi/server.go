@@ -1749,6 +1749,10 @@ func (s *Server) routes() {
 		}
 		authGroup.POST("/register", s.handleRegister, authMW...)
 		authGroup.POST("/login", s.handleLogin, authMW...)
+		// Self-service reactivation of an account its owner deactivated. A
+		// password-guessing surface exactly like login, so behind the same
+		// strict limiter; it issues no session (the owner signs in afterwards).
+		authGroup.POST("/reactivate", s.handleReactivateAccount, authMW...)
 		// First-run owner claim (0104): redeems the boot-logged setup token for
 		// THE admin account. Unauthenticated by design (the token is the
 		// credential) and behind the strict auth limiter — it is a
