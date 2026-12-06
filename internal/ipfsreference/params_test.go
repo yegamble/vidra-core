@@ -152,7 +152,7 @@ func TestOIDGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got != testOID {
-		t.Fatalf("OID = %q, want the frozen %q", got, testOID)
+		t.Fatalf("OID = %q, want the pinned golden %q", got, testOID)
 	}
 }
 
