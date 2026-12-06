@@ -22,9 +22,11 @@ import (
 // fakeLedger mirrors the SQL of internal/store/queries/ipfs_reference.sql:
 // InsertReferencePin's re-arm, SetReferencePinState's legal transitions, the
 // candidates anti-join with its failed-row retry delay. `offer` stands in for
-// the eligibility view plus the hold-back gate.
+// the eligibility view plus the hold-back gate. epoch is the stored fencing
+// token (0206): a write carrying another one changes nothing.
 type fakeLedger struct {
 	mu        sync.Mutex
+	epoch     int64
 	nextID    int64
 	pins      map[int64]*sqlcgen.IpfsReferencePin
 	objects   map[string]sqlcgen.InsertReferenceObjectParams
@@ -102,6 +104,8 @@ func (f *fakeLedger) InsertReferencePin(_ context.Context, a sqlcgen.InsertRefer
 	defer f.mu.Unlock()
 	p := f.find(a.VideoID, a.MasterKey)
 	switch {
+	case a.Epoch != f.epoch:
+		return sqlcgen.InsertReferencePinRow{}, pgx.ErrNoRows
 	case p == nil:
 		f.nextID++
 		p = &sqlcgen.IpfsReferencePin{ID: f.nextID, VideoID: a.VideoID, MasterKey: a.MasterKey}
@@ -126,7 +130,7 @@ func (f *fakeLedger) InsertReferenceObject(_ context.Context, a sqlcgen.InsertRe
 	if a.Sha256 != nil && *a.Sha256 == "" {
 		return 0, errors.New("fake: CHECK (sha256 ~ '^[0-9a-f]{64}$') violated by an empty hash")
 	}
-	if o, ok := f.objects[a.Oid]; ok && o.PinID != a.PinID {
+	if o, ok := f.objects[a.Oid]; a.Epoch != f.epoch || ok && o.PinID != a.PinID {
 		return 0, nil
 	}
 	f.objects[a.Oid] = a
@@ -136,7 +140,7 @@ func (f *fakeLedger) InsertReferenceObject(_ context.Context, a sqlcgen.InsertRe
 func (f *fakeLedger) RecordReferencePinRoot(_ context.Context, a sqlcgen.RecordReferencePinRootParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if p := f.pins[a.ID]; p != nil && p.State == "enrolling" && p.RootCid == nil {
+	if p := f.pins[a.ID]; a.Epoch == f.epoch && p != nil && p.State == "enrolling" && p.RootCid == nil {
 		root := a.RootCid
 		p.RootCid = &root
 		return 1, nil
@@ -147,7 +151,7 @@ func (f *fakeLedger) RecordReferencePinRoot(_ context.Context, a sqlcgen.RecordR
 func (f *fakeLedger) MarkReferencePinPinned(_ context.Context, a sqlcgen.MarkReferencePinPinnedParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if p := f.pins[a.ID]; p != nil && p.State == "enrolling" && p.RootCid != nil && *p.RootCid == a.RootCid {
+	if p := f.pins[a.ID]; a.Epoch == f.epoch && p != nil && p.State == "enrolling" && p.RootCid != nil && *p.RootCid == a.RootCid {
 		p.State, p.Bytes, p.Objects, p.LastErrorCode = "pinned", a.Bytes, a.Objects, ""
 		return 1, nil
 	}
@@ -158,7 +162,7 @@ func (f *fakeLedger) SetReferencePinState(_ context.Context, a sqlcgen.SetRefere
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p := f.pins[a.ID]
-	if p == nil || p.State != a.FromState {
+	if a.Epoch != f.epoch || p == nil || p.State != a.FromState {
 		return 0, nil
 	}
 	hasRoot := p.RootCid != nil
@@ -186,8 +190,17 @@ func (f *fakeLedger) ReferenceBudgetToday(context.Context) ([]sqlcgen.ReferenceB
 func (f *fakeLedger) AddReferenceBudgetBytes(_ context.Context, a sqlcgen.AddReferenceBudgetBytesParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if a.Epoch != f.epoch {
+		return 0, pgx.ErrNoRows
+	}
 	f.budget[a.Consumer] += a.Bytes
 	return f.budget[a.Consumer], nil
+}
+
+func (f *fakeLedger) ReferenceEnrollEpochHeld(_ context.Context, epoch int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return epoch == f.epoch, nil
 }
 
 func (f *fakeLedger) GetStreamingPlaylist(_ context.Context, video uuid.UUID) (sqlcgen.StreamingPlaylist, error) {

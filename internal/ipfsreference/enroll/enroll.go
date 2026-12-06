@@ -82,7 +82,12 @@ type Ledger interface {
 	PublicReferenceMasterKey(ctx context.Context, videoID uuid.UUID) (string, error)
 	ReferenceEnrolmentGate(ctx context.Context, arg sqlcgen.ReferenceEnrolmentGateParams) (bool, error)
 	ReferenceMasterKeyLiveElsewhere(ctx context.Context, arg sqlcgen.ReferenceMasterKeyLiveElsewhereParams) (bool, error)
+	ReferenceEnrollEpochHeld(ctx context.Context, epoch int64) (bool, error)
 }
+
+// ErrFenced ends a pass whose ledger write was refused because a newer lock
+// holder has taken the epoch since (LockKey): the write changed nothing.
+var ErrFenced = errors.New("enroll: fenced out: a newer enroller holds the ledger epoch")
 
 // Storage lists a prefix recursively (storage.Local and storage.S3) and opens
 // an object.
@@ -107,6 +112,9 @@ type Settings struct {
 	// MinRetryPermanentAfter and RetryFailedAfter.
 	RetryPermanentAfter time.Duration
 	Batch               int32 // candidates per pass
+	// Epoch is the fencing token of this lock tenure (Loop.Fence); every ledger
+	// write of the pass carries it.
+	Epoch int64
 }
 
 // Report is what one pass did. Degraded means the daily budget stopped it.
@@ -116,9 +124,10 @@ type Report struct {
 }
 
 type Enroller struct {
-	l Ledger
-	s Storage
-	n Node
+	l     Ledger
+	s     Storage
+	n     Node
+	epoch int64 // set per pass from Settings.Epoch
 }
 
 func New(l Ledger, s Storage, n Node) *Enroller { return &Enroller{l: l, s: s, n: n} }
@@ -143,6 +152,7 @@ const (
 // failure; the pass stops and the next one starts over.
 func (e *Enroller) Pass(ctx context.Context, set Settings) (Report, error) {
 	var rep Report
+	e = &Enroller{l: e.l, s: e.s, n: e.n, epoch: set.Epoch}
 	if set.RetryFailedAfter < MinRetryFailedAfter || set.RetryPermanentAfter < MinRetryPermanentAfter ||
 		set.RetryPermanentAfter < set.RetryFailedAfter {
 		return rep, fmt.Errorf("enroll: retry delays %s/%s below the floor %s/%s",
@@ -312,9 +322,10 @@ func (e *Enroller) enrol(ctx context.Context, c sqlcgen.ListReferenceEnrolmentCa
 	row, err := e.l.InsertReferencePin(ctx, sqlcgen.InsertReferencePinParams{
 		VideoID: c.VideoID, MasterKey: c.MasterKey, Chunker: ipfsreference.Chunker,
 		ChunkSize: ipfsreference.ChunkSize, CidVersion: ipfsreference.CIDVersion,
-		RawLeaves: ipfsreference.RawLeaves, WrapWithDirectory: ipfsreference.WrapWithDirectory})
+		RawLeaves: ipfsreference.RawLeaves, WrapWithDirectory: ipfsreference.WrapWithDirectory, Epoch: e.epoch})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return skipped, nil // a live row appeared since the candidates were read
+		// A live row appeared since the candidates were read, or the fence.
+		return skipped, e.fenced(ctx)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("enroll: insert pin: %w", err)
@@ -325,8 +336,13 @@ func (e *Enroller) enrol(ctx context.Context, c sqlcgen.ListReferenceEnrolmentCa
 	var read atomic.Int64
 	out, err := e.add(ctx, row.ID, c.VideoID, t, set.HoldbackDays, &read)
 	if n := read.Load(); n > 0 {
-		if _, berr := e.l.AddReferenceBudgetBytes(context.WithoutCancel(ctx), sqlcgen.AddReferenceBudgetBytesParams{
-			Consumer: "enrolment", Bytes: n}); berr != nil && err == nil {
+		bctx := context.WithoutCancel(ctx)
+		_, berr := e.l.AddReferenceBudgetBytes(bctx, sqlcgen.AddReferenceBudgetBytesParams{
+			Consumer: "enrolment", Bytes: n, Epoch: e.epoch})
+		if errors.Is(berr, pgx.ErrNoRows) {
+			berr = e.fenced(bctx) // only the fence makes the upsert return no row
+		}
+		if berr != nil && (err == nil || errors.Is(berr, ErrFenced)) {
 			err = fmt.Errorf("enroll: budget: %w", berr)
 		}
 	}
@@ -377,8 +393,8 @@ func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tr
 		// No hash: core records none for HLS objects, so sha256 is NULL (0202),
 		// never an empty string.
 		if n, err := e.l.InsertReferenceObject(ctx, sqlcgen.InsertReferenceObjectParams{
-			Oid: o.OID, PinID: id, RelPath: o.RelPath, ObjectKey: o.ObjectKey, Size: o.Size}); err != nil || n != 1 {
-			return 0, fmt.Errorf("enroll: record object %s: rows %d: %v", o.RelPath, n, err)
+			Oid: o.OID, PinID: id, RelPath: o.RelPath, ObjectKey: o.ObjectKey, Size: o.Size, Epoch: e.epoch}); err != nil || n != 1 {
+			return 0, e.zeroRows(ctx, err, "enroll: record object %s: rows %d: %v", o.RelPath, n, err)
 		}
 	}
 	bodies, code := e.playlists(ctx, t, read)
@@ -417,8 +433,8 @@ func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tr
 	// The add stored blocks (the copied small files at least), so the root is
 	// recorded whatever the last look says: a row naming it is how the
 	// withdrawal sweep finds and removes them.
-	if n, err := e.l.RecordReferencePinRoot(ctx, sqlcgen.RecordReferencePinRootParams{ID: id, RootCid: root}); err != nil || n != 1 {
-		return 0, fmt.Errorf("enroll: record root: rows %d: %v", n, err)
+	if n, err := e.l.RecordReferencePinRoot(ctx, sqlcgen.RecordReferencePinRootParams{ID: id, RootCid: root, Epoch: e.epoch}); err != nil || n != 1 {
+		return 0, e.zeroRows(ctx, err, "enroll: record root: rows %d: %v", n, err)
 	}
 	// Last look before pinning: a tree that lost eligibility during the add
 	// (new generation, left the view, report opened, clock restarted) is
@@ -435,8 +451,8 @@ func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tr
 		return failed, e.move(ctx, id, "enrolling", "withdrawing", CodePinFailed)
 	}
 	if n, err := e.l.MarkReferencePinPinned(ctx, sqlcgen.MarkReferencePinPinnedParams{
-		ID: id, RootCid: root, Bytes: t.Bytes, Objects: int32(len(t.Objects))}); err != nil || n != 1 {
-		return 0, fmt.Errorf("enroll: mark pinned: rows %d: %v", n, err)
+		ID: id, RootCid: root, Bytes: t.Bytes, Objects: int32(len(t.Objects)), Epoch: e.epoch}); err != nil || n != 1 {
+		return 0, e.zeroRows(ctx, err, "enroll: mark pinned: rows %d: %v", n, err)
 	}
 	return pinned, nil
 }
@@ -501,9 +517,35 @@ func (e *Enroller) move(ctx context.Context, id int64, from, to, code string) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	n, err := e.l.SetReferencePinState(ctx, sqlcgen.SetReferencePinStateParams{ID: id, FromState: from, ToState: to, ErrorCode: code})
+	n, err := e.l.SetReferencePinState(ctx, sqlcgen.SetReferencePinStateParams{ID: id, FromState: from, ToState: to,
+		ErrorCode: code, Epoch: e.epoch})
 	if err != nil || n != 1 {
-		return fmt.Errorf("enroll: %s -> %s (%s): rows %d: %v", from, to, code, n, err)
+		return e.zeroRows(ctx, err, "enroll: %s -> %s (%s): rows %d: %v", from, to, code, n, err)
+	}
+	return nil
+}
+
+// zeroRows is the error for a write that failed or matched no row: ErrFenced
+// when it matched none because the epoch has moved on, else the formatted one.
+func (e *Enroller) zeroRows(ctx context.Context, err error, format string, args ...any) error {
+	if err == nil {
+		if ferr := e.fenced(ctx); ferr != nil {
+			return ferr
+		}
+	}
+	return fmt.Errorf(format, args...)
+}
+
+// fenced asks, after a write matched no row, whether the fence refused it. The
+// epoch only grows, so one that has moved on now had moved on at the write, and
+// one that has not was this pass's then too.
+func (e *Enroller) fenced(ctx context.Context) error {
+	held, err := e.l.ReferenceEnrollEpochHeld(ctx, e.epoch)
+	if err != nil {
+		return fmt.Errorf("enroll: epoch: %w", err)
+	}
+	if !held {
+		return ErrFenced
 	}
 	return nil
 }

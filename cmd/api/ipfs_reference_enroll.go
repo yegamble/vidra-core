@@ -90,7 +90,8 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	logger.Info("ipfs-reference-enroll starting", "interval", cfg.Interval.String(), "pass_timeout", cfg.PassTimeout.String())
 	// The single-enroller lock: a session-level advisory lock on a pinned
 	// connection, held while this process lives (enroll.LockKey says why a pass
-	// needs it, and why it narrows rather than fences). A short check interval
+	// needs it; the lock narrows overlap, the ledger epoch fences the ledger
+	// writes, and nothing fences the node). A short check interval
 	// makes a lost session end the pass within seconds: the elector notices a
 	// dead session within two intervals (a tick, then a check bounded by one
 	// interval), and a new holder settles for three before its first pass.
@@ -105,9 +106,13 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 				RetryFailedAfter: cfg.RetryFailedAfter, RetryPermanentAfter: cfg.RetryPermanentAfter, Batch: enrollBatch,
 			}
 		},
-		Pass: enroller.Pass,
-		// Withdraw stays nil until the withdrawal pass lands (withdraw.go), and
-		// must stay nil until ledger writes are fenced (enroll.LockKey).
+		// Each new tenure takes the next ledger epoch before its first pass; the
+		// enroller's ledger writes and budget charge are refused once a newer
+		// holder has taken one (migration 0206).
+		Fence: q.BumpReferenceEnrollEpoch, Pass: enroller.Pass,
+		// Withdraw stays nil. The Sweeper (withdraw.go) does not carry the epoch
+		// yet, and its unpins and block removals act on the node, which no
+		// database token fences (enroll.LockKey).
 		Beat: heartbeat.Beat, Logger: logger,
 	}
 	// The poller's tick keeps the heartbeat inside the status page's staleness

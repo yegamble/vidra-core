@@ -20,13 +20,22 @@ import (
 // running at the same time would do that to rows the first is still adding, so
 // a process that does not hold the lock never runs a pass.
 //
-// The lock narrows that window; it does not fence. Pass writes through the pool,
-// not the lock's session, so a pass whose session has just died keeps writing
-// until the loop notices (Lock's tenure ends, or ConfirmHeld at the next pass)
-// and cancels it. A new holder waits Settle before its first pass so that the
-// previous one has had its check intervals to notice. Real fencing (the writes
-// on the lock session, or an epoch column) must land before the withdrawal pass
-// is wired in.
+// The lock narrows that window; the epoch (0206) fences the ledger. Pass writes
+// through the pool, not the lock's session, so a pass whose session has just
+// died keeps running until the loop notices (Lock's tenure ends, or ConfirmHeld
+// at the next pass) and cancels it; a new holder waits Settle, then takes the
+// next epoch (Loop.Fence) before its first pass. From that bump on, every Pass
+// write to ipfs_reference_pins and ipfs_reference_objects, and its enrolment
+// budget charge, is refused for the old holder in the same statement (ErrFenced
+// ends its pass); a write already in flight finishes first, as the bump waits
+// for it.
+//
+// What the epoch does NOT fence: anything on the node. A stale holder's add,
+// PinAdd, unpin or block removal still reaches the node until its pass is
+// cancelled, and its reads (storage, ledger, budget) are unfenced. Sweeper does
+// not carry an epoch yet: its writes are refused once any holder has bumped, so
+// wiring the withdrawal pass needs the tenure's epoch passed to it, and its node
+// actions need their own guard, before Withdraw is set.
 const LockKey int32 = 2
 
 // Lock is the single-enroller lock (*leaderlock.Elector).
@@ -65,6 +74,11 @@ type Loop struct {
 	// or the daily budget applies on the next pass without a restart.
 	Settings func() Settings
 	Pass     func(context.Context, Settings) (Report, error)
+	// Fence takes the next ledger epoch (BumpReferenceEnrollEpoch). It runs once
+	// per tenure, before that tenure's first pass, and every pass carries the
+	// result as Settings.Epoch. nil leaves Epoch 0, which the ledger refuses once
+	// any holder has bumped.
+	Fence func(context.Context) (int64, error)
 	// Withdraw is the withdrawal pass; nil skips it.
 	Withdraw func(context.Context) error
 	// Beat writes this process's heartbeat row; nil skips it.
@@ -72,6 +86,9 @@ type Loop struct {
 	Logger *slog.Logger
 
 	idle atomic.Int64 // unix nanoseconds when the loop last finished an iteration
+
+	fencedFor time.Time // the tenure epoch was taken for
+	epoch     int64
 }
 
 // Healthy reports whether the loop is not hung: its last iteration finished
@@ -117,7 +134,7 @@ func (l *Loop) once(ctx context.Context) time.Duration {
 		l.log().Info("ipfs-reference-enroll: lock acquired; waiting for any previous holder to stand down", "wait", wait.String())
 		next = min(next, wait)
 	default:
-		l.pass(ctx, lost)
+		l.pass(ctx, lost, since)
 	}
 	if l.Beat != nil && ctx.Err() == nil {
 		if err := l.Beat(ctx); err != nil {
@@ -127,7 +144,7 @@ func (l *Loop) once(ctx context.Context) time.Duration {
 	return next
 }
 
-func (l *Loop) pass(ctx context.Context, lost <-chan struct{}) {
+func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) {
 	if held, err := l.Lock.ConfirmHeld(ctx); !held {
 		l.log().Warn("ipfs-reference-enroll: the lock is not held on its session; no pass runs", "error", err)
 		return
@@ -140,6 +157,16 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}) {
 		return
 	default:
 	}
+	if l.Fence != nil && !l.fencedFor.Equal(since) {
+		epoch, err := l.Fence(ctx)
+		if err != nil {
+			l.log().Warn("ipfs-reference-enroll: could not take the ledger epoch; no pass runs", "error", err)
+			return
+		}
+		l.epoch, l.fencedFor = epoch, since
+	}
+	set := l.Settings()
+	set.Epoch = l.epoch
 	ctx, cancel := context.WithTimeoutCause(ctx, l.PassTimeout, context.DeadlineExceeded)
 	defer cancel()
 	ctx, lose := context.WithCancelCause(ctx)
@@ -151,7 +178,11 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}) {
 		case <-ctx.Done():
 		}
 	}()
-	rep, err := l.Pass(ctx, l.Settings())
+	rep, err := l.Pass(ctx, set)
+	if errors.Is(err, ErrFenced) {
+		l.log().Warn("ipfs-reference-enroll: a newer enroller took the ledger epoch; this pass ended and no withdrawal runs", "error", err)
+		return
+	}
 	if err != nil {
 		l.log().Warn("ipfs-reference-enroll: pass failed; the next one starts over", "error", err, "cause", context.Cause(ctx))
 	} else {
