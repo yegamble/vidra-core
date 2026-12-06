@@ -19,7 +19,7 @@ import (
 //
 //  1. only internal/ipfsreference/enroll may import this package;
 //  2. only the enroller subcommand's entry-point FILE may import enroll (or any
-//     package under it). That file does not exist yet, so today nothing may.
+//     package under it).
 //
 // What this proves: no Go file in the module, tests included, imports this
 // client or the enroller except through that one entry-point file. What it does
@@ -32,7 +32,7 @@ const (
 	kuboImportPath   = "github.com/vidra/vidra-core/internal/ipfsreference/kubo"
 	enrollImportPath = "github.com/vidra/vidra-core/internal/ipfsreference/enroll"
 	// enrollEntryPoint is the only file that may import enroll: the
-	// `ipfs-reference-enroll` subcommand (build plan C7c). It is not written yet.
+	// `ipfs-reference-enroll` subcommand (build plan C7c).
 	enrollEntryPoint = "cmd/api/ipfs_reference_enroll.go"
 )
 

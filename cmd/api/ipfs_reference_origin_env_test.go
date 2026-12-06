@@ -19,10 +19,10 @@ var forbiddenEnvReads = map[string]map[string]bool{
 }
 
 // originEnvReads returns every forbidden reference in src, except os.LookupEnv
-// passed straight to runIPFSReferenceOriginWith, the one hand-off to the narrow
-// loader. Import aliases are resolved, and a reference that is not called (a
+// passed straight to handoff (runIPFSReferenceOriginWith, or the enroller's
+// runIPFSReferenceEnrollWith), the one hand-off to the narrow loader. Import aliases are resolved, and a reference that is not called (a
 // function value) counts too.
-func originEnvReads(t *testing.T, src string) []string {
+func originEnvReads(t *testing.T, src string, handoff ...string) []string {
 	t.Helper()
 	f, err := parser.ParseFile(token.NewFileSet(), "origin.go", src, 0)
 	if err != nil {
@@ -37,10 +37,13 @@ func originEnvReads(t *testing.T, src string) []string {
 		}
 		local[name] = path
 	}
+	if len(handoff) == 0 {
+		handoff = []string{"runIPFSReferenceOriginWith"}
+	}
 	allowed := map[*ast.SelectorExpr]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
-			if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "runIPFSReferenceOriginWith" {
+			if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == handoff[0] {
 				for _, arg := range call.Args {
 					if sel, ok := arg.(*ast.SelectorExpr); ok {
 						if x, ok := sel.X.(*ast.Ident); ok && local[x.Name] == "os" && sel.Sel.Name == "LookupEnv" {
