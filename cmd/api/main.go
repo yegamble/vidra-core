@@ -394,6 +394,8 @@ func run() error {
 	// (TestPlaybackSessionIPFSVerifiedOffIsUnchanged), and the flag is checked
 	// in one place instead of two.
 	opts = append(opts, httpapi.WithReferencePins(db.Queries()))
+	// Same terms: the admin status component reads it only with the flag on.
+	opts = append(opts, httpapi.WithReferenceLedgerStatus(db.Queries()))
 	opts = append(opts, httpapi.WithSitePages(db.Queries()))
 	opts = append(opts, httpapi.WithInstanceDocumentsService(instancedocssvc))
 	opts = append(opts, httpapi.WithFeedTokenService(feedtoken.NewService(db.Queries())))

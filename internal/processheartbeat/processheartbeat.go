@@ -76,6 +76,11 @@ const (
 	forgetSweepEvery = time.Hour
 )
 
+// RoleIPFSReferenceEnroller is the reference enroller's heartbeat role, which
+// the admin page's ipfs_reference_ledger component reads. 0133's role CHECK
+// must be widened by a migration before the enroller's first Beat can land.
+const RoleIPFSReferenceEnroller = "ipfs-reference-enroll"
+
 // Repository is the persistence this package needs. *sqlcgen.Queries satisfies
 // it directly; tests substitute an in-memory fake.
 type Repository interface {
@@ -464,7 +469,9 @@ func Judge(processes []Process) (FleetFault, bool) {
 	var failing *Process
 	for i := range processes {
 		p := processes[i]
-		if p.State == "stopped" {
+		// The enroller serves no settings, documents or branding; its liveness is
+		// the ipfs_reference_ledger component's to report, not settings_sync's.
+		if p.State == "stopped" || p.Role == RoleIPFSReferenceEnroller {
 			continue
 		}
 		if p.State == "stale" {

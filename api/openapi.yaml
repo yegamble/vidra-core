@@ -16637,7 +16637,8 @@ paths:
         Returns an operational snapshot for the admin dashboard: build info, the
         runtime environment, process uptime, an overall health flag,
         per-dependency component status (postgres, redis, storage, s3, smtp,
-        search, ffmpeg, settings_sync), and live PostgreSQL connection-pool
+        search, ffmpeg, settings_sync, and ipfs_reference_ledger when verified
+        IPFS playback is on), and live PostgreSQL connection-pool
         counts. storage and s3 are different questions: s3 asks whether the
         bucket is there (a HeadBucket), storage asks whether this instance can
         WRITE to it.
@@ -21008,6 +21009,19 @@ components:
             RFC 3339 timestamp and pinned as the verified number of approved
             reference roots. An unknown count is omitted. An expired observation
             degrades this component. The ipfs asset mirror has its own verdict.
+            ipfs_reference_ledger is present only with IPFS_VERIFIED_PLAYBACK on.
+            Every value is a decimal-string integer. Row counts: pins_enrolling,
+            pins_pinned, pins_withdrawing, pins_withdrawn,
+            pins_failed_retryable and pins_failed_permanent (a refusal that
+            cannot heal until the video changes). Bytes for the current UTC
+            day: enrolment_bytes_today, swarm_bytes_today, gateway_bytes_today
+            and daily_cap_bytes. holdback_days is in days. Only enrolment plus
+            swarm bytes count against daily_cap_bytes; gateway (viewer) bytes
+            never degrade it. When degraded, reason is one of
+            enroller_missing, enroller_stale, enroller_unverified,
+            failed_retryable, daily_cap_reached or failed_permanent. It is down
+            only when the ledger or budget table cannot be read, and only down
+            demotes the overall status.
           example:
             pending: "0"
             dead_lettered: "2"

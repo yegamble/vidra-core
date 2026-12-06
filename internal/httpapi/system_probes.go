@@ -157,6 +157,16 @@ func (s *Server) systemComponents(ctx context.Context) (map[string]componentStat
 			healthy = false
 		}
 	}
+	// The verified-IPFS ledger, on the federation's terms: only "down" (the
+	// ledger is unreadable) demotes the page. A full daily cap is the budget
+	// working, and a degraded optional component demoting the top line has
+	// broken the frontend's backed harness before; the reason rides in detail.
+	if refStatus, ok := s.referenceLedgerComponent(ctx); ok {
+		components["ipfs_reference_ledger"] = refStatus
+		if refStatus.Status == "down" {
+			healthy = false
+		}
+	}
 	return components, healthy
 }
 
