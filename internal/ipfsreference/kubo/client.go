@@ -339,6 +339,11 @@ func bounded(s string) string {
 
 // dagPB reports whether id is a valid sha2-256 dag-pb CIDv1: in base32 the
 // bytes 0x01 0x70 0x12 0x20 spell "bafybei", where a raw leaf is "bafkrei".
+// IsDagPB reports whether id is a CIDv1 dag-pb node (a directory or a file's
+// internal node), the only kind the withdrawal walk may list links of: a raw
+// leaf has none, and opening it reads the bucket.
+func IsDagPB(id string) bool { return dagPB(id) }
+
 func dagPB(id string) bool {
 	return ipfs.ValidateCID(id) == nil && strings.HasPrefix(id, "bafybei")
 }
