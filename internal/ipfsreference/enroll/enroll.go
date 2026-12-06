@@ -55,6 +55,15 @@ const (
 var permanentCodes = []string{CodeSharedMaster, CodeInvalidTree, CodeTooManyObjects, CodeTooLarge,
 	CodeOverDailyBudget, CodeDanglingReference, CodeUnreferenced, CodeBadPlaylist}
 
+// selfWithdrawnCodes are the reasons a withdrawn row carries when the enroller,
+// not the video, caused the withdrawal: a failed pin, an interrupted pass, a
+// heal (withdraw.go), or a removal that failed on the way (its code replaces
+// the first reason, so it may hide one; a video that came back then waits one
+// delay more). The candidates query treats such a row as a failed one: it
+// waits RetryFailedAfter and sorts after untried videos.
+var selfWithdrawnCodes = []string{CodePinFailed, CodeInterrupted, CodeSharedBlock, CodeSharedBlockNoRow,
+	CodeUnpinFailed, CodeWalkFailed, CodeBlockRmFailed}
+
 // Floors on the retry delays: a row that never succeeds is re-read once per
 // delay, so an unbounded delay of zero would re-read it on every pass.
 const (
@@ -169,7 +178,7 @@ func (e *Enroller) Pass(ctx context.Context, set Settings) (Report, error) {
 	cands, err := e.l.ListReferenceEnrolmentCandidates(ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
 		HoldbackDays: set.HoldbackDays, RetryFailedAfterSeconds: int64(set.RetryFailedAfter / time.Second),
 		PermanentCodes: permanentCodes, RetryPermanentAfterSeconds: int64(set.RetryPermanentAfter / time.Second),
-		Lim: set.Batch})
+		SelfWithdrawnCodes: selfWithdrawnCodes, Lim: set.Batch})
 	if err != nil {
 		return rep, fmt.Errorf("enroll: candidates: %w", err)
 	}
