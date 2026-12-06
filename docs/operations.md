@@ -1779,11 +1779,25 @@ The verified-playback reference node reads every block back from the bucket
 through this subcommand. It serves an object only while the ledger approves it,
 caches an approval for at most 10 s, and holds no Kubo credential. It is not
 started by this repo's compose file: the vidra meta repo's reference profile
-runs it from the api image with the api's `DATABASE_URL` and `STORAGE_*`
-settings, plus `IPFS_REFERENCE_ORIGIN_ADDR`, the `ip:port` to listen on. That
-address must be a literal loopback or private IP: an unset, wildcard, hostname
-or public value is refused, and any config load rejects a malformed one. The
-port the node expects is 8785. The daily budget and the viewer ceiling come
+runs it from the api image. It reads only these variables, and the container
+should be given nothing else (no signing key, encryption keys, mail, OAuth or
+Redis settings):
+
+- `DATABASE_URL` (required);
+- `IPFS_REFERENCE_ORIGIN_ADDR` (required): the `ip:port` to listen on, a
+  literal loopback or private IP. An unset, wildcard, hostname or public value
+  is refused, and the api's config load rejects a malformed one too. The port
+  the node expects is 8785;
+- `STORAGE_BACKEND`, and for `local` `STORAGE_LOCAL_ROOT`, for `s3`
+  `STORAGE_S3_ENDPOINT`, `STORAGE_S3_READ_ENDPOINT`, `STORAGE_S3_BUCKET`,
+  `STORAGE_S3_ACCESS_KEY`, `STORAGE_S3_SECRET_KEY`, `STORAGE_S3_REGION`,
+  `STORAGE_S3_USE_SSL`, `STORAGE_S3_FORCE_PATH_STYLE`, with the same meanings
+  as for the api;
+- `LOG_LEVEL`, `LOG_FORMAT` (optional).
+
+The origin only reads the bucket, so give it a read-only bucket key (and mount
+local storage read-only), not the api's read-write one. Every read is one
+closed byte range of at most 1 MiB. The daily budget and the viewer ceiling come
 from the `ipfs_reference` admin settings and apply without a restart. The
 origin opens its listener only after its first write of today's byte counts to
 Postgres succeeds, then writes them every 10 s and at shutdown.
