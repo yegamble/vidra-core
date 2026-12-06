@@ -113,8 +113,9 @@ WHERE ipfs_reference_pins.id = sqlc.arg(id) AND state = sqlc.arg(from_state)::te
               WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE);
 
 -- name: ListEnrollingReferencePinsWithRoot :many
--- Enrolments that named a root but never reached pinned: the sweep withdraws
--- any whose video has left the eligibility view.
+-- Enrolments that named a root but never reached pinned. The sweep runs under
+-- the single-enroller lock, never beside a pass, so each is the leftover of an
+-- interrupted one: it withdraws every such row, in the view or not.
 SELECT * FROM ipfs_reference_pins
 WHERE state = 'enrolling' AND root_cid IS NOT NULL
 ORDER BY updated_at, id

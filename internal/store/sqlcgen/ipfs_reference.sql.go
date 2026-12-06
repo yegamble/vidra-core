@@ -273,8 +273,9 @@ ORDER BY updated_at, id
 LIMIT $1::integer
 `
 
-// Enrolments that named a root but never reached pinned: the sweep withdraws
-// any whose video has left the eligibility view.
+// Enrolments that named a root but never reached pinned. The sweep runs under
+// the single-enroller lock, never beside a pass, so each is the leftover of an
+// interrupted one: it withdraws every such row, in the view or not.
 func (q *Queries) ListEnrollingReferencePinsWithRoot(ctx context.Context, lim int32) ([]IpfsReferencePin, error) {
 	rows, err := q.db.Query(ctx, listEnrollingReferencePinsWithRoot, lim)
 	if err != nil {

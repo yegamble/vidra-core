@@ -3,7 +3,6 @@ package enroll
 import (
 	"context"
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -236,114 +235,130 @@ func TestSweepSharedBlockWithNoPinnedRow(t *testing.T) {
 	}
 }
 
-// loseAfter answers "held" to the first n ConfirmHeld calls, then "not held";
-// bump, when set, also moves the ledger epoch on at that point instead.
+// loseAfter answers "held" to the first n ConfirmHeld calls; after that it
+// answers "not held", or with bump set, moves the ledger epoch on instead.
 type loseAfter struct {
 	*fakeLock
 	n    int
 	bump *fakeLedger
 }
 
-func (l *loseAfter) ConfirmHeld(ctx context.Context) (bool, error) {
-	if l.n--; l.n >= 0 {
-		return true, nil
+func (l *loseAfter) ConfirmHeld(context.Context) (bool, error) {
+	if l.n--; l.n >= 0 || l.bump == nil {
+		return l.n >= 0, nil
 	}
-	if l.bump != nil {
-		l.bump.mu.Lock()
-		l.bump.epoch++
-		l.bump.mu.Unlock()
-		return true, nil
-	}
-	return false, nil
+	l.bump.mu.Lock()
+	defer l.bump.mu.Unlock()
+	l.bump.epoch++
+	return true, nil
 }
 
-// A deposed enroller stops touching the node: before every pin removal and
-// every block removal the sweep confirms the lock on its session and the
-// ledger epoch. Once either is gone it makes no further node call, the row
-// stays withdrawing, and the next holder's pass finishes it.
+// A deposed enroller stops touching the node: the guard before each unpin and
+// each block/rm batch confirms the lock on its session and the epoch. The row
+// stays withdrawing and the next holder finishes it.
 func TestSweepMakesNoNodeCallOnceTheLockIsLost(t *testing.T) {
-	for name, tc := range map[string]struct {
-		heldFor int // ConfirmHeld calls answered "held"
+	for _, tc := range []struct {
+		heldFor int
 		bump    bool
 		want    error
-	}{
-		"lost before the unpin":          {0, false, errLockLost},
-		"lost between unpin and blocks":  {1, false, errLockLost},
-		"epoch moved before the unpin":   {0, true, ErrFenced},
-		"epoch moved between the two rm": {1, true, ErrFenced},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSweepRig(t)
-			a := uuid.New()
-			root := r.k.add(r.l, a, []string{"a1", "a2"})
-			delete(r.l.view, a)
-			lock := &loseAfter{fakeLock: r.lock, n: tc.heldFor}
-			if tc.bump {
-				lock.bump = r.l
-			}
-			r.s = NewSweeper(r.l, r.k, lock)
-			blocks := len(r.k.blocks)
-			if _, err := r.s.Pass(context.Background(), r.l.epoch, 100); !errors.Is(err, tc.want) {
-				t.Fatalf("sweep = %v, want %v", err, tc.want)
-			}
-			if r.k.pins[root] != (tc.heldFor == 0) || len(r.k.blocks) != blocks {
-				t.Fatalf("pinned %v, blocks %d of %d: a node call ran after the lock was lost", r.k.pins[root], len(r.k.blocks), blocks)
-			}
-			if r.state(a) != "withdrawing" {
-				t.Fatalf("state = %s", r.state(a))
-			}
-			r.s = NewSweeper(r.l, r.k, r.lock)
-			if rep := r.pass(); rep.Withdrawn != 1 || len(r.k.blocks) != 0 {
-				t.Fatalf("next holder: report %+v, blocks left %d", rep, len(r.k.blocks))
-			}
-		})
+	}{{0, false, errLockLost}, {1, false, errLockLost}, {0, true, ErrFenced}, {1, true, ErrFenced}} {
+		r := newSweepRig(t)
+		a := uuid.New()
+		root := r.k.add(r.l, a, []string{"a1", "a2"})
+		delete(r.l.view, a)
+		lock := &loseAfter{fakeLock: r.lock, n: tc.heldFor}
+		if tc.bump {
+			lock.bump = r.l
+		}
+		blocks := len(r.k.blocks)
+		if _, err := NewSweeper(r.l, r.k, lock).Pass(context.Background(), r.l.epoch, 100); !errors.Is(err, tc.want) ||
+			r.k.pins[root] != (tc.heldFor == 0) || len(r.k.blocks) != blocks || r.state(a) != "withdrawing" {
+			t.Fatalf("%+v: sweep = %v, pinned %v, blocks %d of %d, %s", tc, err, r.k.pins[root], len(r.k.blocks), blocks, r.state(a))
+		}
+		if rep := r.pass(); rep.Withdrawn != 1 || len(r.k.blocks) != 0 {
+			t.Fatalf("%+v: next holder: report %+v, blocks left %d", tc, rep, len(r.k.blocks))
+		}
 	}
 }
 
-// An enrolment interrupted after it recorded a root (a crash, a cancelled pass,
-// an error before the last look) may have stored blocks or even a pin. Only one
-// enroller runs, so at sweep time such a row is a leftover: the sweep withdraws
-// it. A rootless one stored nothing a row can name and is the enroller's to fail.
+// The guard runs before every block/rm batch, not once per removal.
+func TestSweepGuardsEveryBlockRemovalBatch(t *testing.T) {
+	r := newSweepRig(t)
+	a := uuid.New()
+	r.k.add(r.l, a, []string{"x1", "x2", "x3"})
+	delete(r.l.view, a)
+	r.s = NewSweeper(r.l, r.k, &loseAfter{fakeLock: r.lock, n: 2}) // the unpin and one batch
+	r.s.rmBatch = 1
+	if _, err := r.s.Pass(context.Background(), r.l.epoch, 100); !errors.Is(err, errLockLost) || len(r.k.referencing(a)) != 2 {
+		t.Fatalf("sweep = %v, %d of 3 leaves left; one batch may run after the last check", err, len(r.k.referencing(a)))
+	}
+}
+
+// An enrolling row with a root is a leftover of an interrupted pass (only one
+// enroller runs) and may hold blocks or a pin: the sweep withdraws it. A
+// rootless one stored nothing a row names; the enroller fails it.
 func TestSweepWithdrawsAnInterruptedEnrolmentWithARoot(t *testing.T) {
 	r := newSweepRig(t)
 	a, b := uuid.New(), uuid.New()
 	root := r.k.add(r.l, a, []string{"a1"})
-	delete(r.l.view, a)
 	r.l.pins[1].State = "enrolling"
 	r.l.nextID++
 	r.l.pins[2] = &sqlcgen.IpfsReferencePin{ID: 2, VideoID: b, MasterKey: dir(b, 1) + "master.m3u8", State: "enrolling"}
-	if rep := r.pass(); rep.Withdrawn != 1 || r.state(a) != "withdrawn" || r.l.pin(a).LastErrorCode != CodeInterrupted {
-		t.Fatalf("report %+v, row %s/%s", rep, r.state(a), r.l.pin(a).LastErrorCode)
-	}
-	if r.k.pins[root] || len(r.k.blocks) != 0 || r.state(b) != "enrolling" {
-		t.Fatalf("pinned %v, blocks %d, rootless row %s", r.k.pins[root], len(r.k.blocks), r.state(b))
+	if rep := r.pass(); rep.Withdrawn != 1 || r.state(a) != "withdrawn" || r.l.pin(a).LastErrorCode != CodeInterrupted ||
+		r.k.pins[root] || len(r.k.blocks) != 0 || r.state(b) != "enrolling" {
+		t.Fatalf("report %+v, row %s/%s, pinned %v, blocks %d, rootless %s", rep, r.state(a), r.l.pin(a).LastErrorCode,
+			r.k.pins[root], len(r.k.blocks), r.state(b))
 	}
 }
 
-// Healing withdraws a pinned video that did nothing wrong and the enroller
-// then re-reads its whole tree, so one pass heals at most maxHeal rows. The
-// withdrawn video waits (still withdrawing, its borrowed block still on the
-// node, but no longer served by the origin) and later passes finish it.
-func TestSweepCapsHowManyRowsOnePassHeals(t *testing.T) {
+// Refusals are de-duplicated before the cap (by "pinned via" root before the
+// lookup, by row before counting), and the cap holds: three borrowers, cap 2.
+// b and c, sharing three leaves each, are healed; d waits, and a with it. Each
+// healed root is looked up once as "pinned via" and once for its own row.
+func TestSweepDeduplicatesThenCapsHeals(t *testing.T) {
 	r := newSweepRig(t)
-	r.s.maxHeal = 1
-	a := uuid.New()
-	r.k.add(r.l, a, []string{"s1", "s2", "a1"})
-	borrowers := []uuid.UUID{uuid.New(), uuid.New()}
-	r.k.add(r.l, borrowers[0], []string{"s1", "b1"})
-	r.k.add(r.l, borrowers[1], []string{"s2", "c1"})
+	r.s.maxHeal = 2
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	r.k.add(r.l, a, []string{"s1", "s2", "s3", "s4", "s5", "s6", "s7", "a1"})
+	rb := r.k.add(r.l, b, []string{"s1", "s2", "s3", "b1"})
+	rc := r.k.add(r.l, c, []string{"s4", "s5", "s6", "c1"})
+	r.k.add(r.l, d, []string{"s7", "d1"})
 	delete(r.l.view, a)
-	if rep := r.pass(); rep.Healed != 1 || r.state(a) != "withdrawing" || r.l.pin(a).LastErrorCode != CodeSharedBlock {
-		t.Fatalf("report %+v, a %s/%s", rep, r.state(a), r.l.pin(a).LastErrorCode)
+	if rep := r.pass(); rep.Healed != 2 || r.state(a) != "withdrawing" || r.state(d) != "pinned" ||
+		r.l.rootLookups[rb] != 2 || r.l.rootLookups[rc] != 2 {
+		t.Fatalf("report %+v, a %s, d %s, lookups %v", rep, r.state(a), r.state(d), r.l.rootLookups)
 	}
-	if got := []string{r.state(borrowers[0]), r.state(borrowers[1])}; !slices.Contains(got, "pinned") || !slices.Contains(got, "withdrawn") {
-		t.Fatalf("borrowers %v; exactly one may be healed", got)
+	if r.pass(); r.state(a) != "withdrawn" || r.state(d) != "withdrawn" || len(r.k.referencing(a)) != 0 {
+		t.Fatalf("a %s, d %s, blocks still read from a %v", r.state(a), r.state(d), r.k.referencing(a))
 	}
-	for i := 0; i < 3; i++ {
+}
+
+// Two pinned videos read one block through the withdrawn video's URL. Kubo
+// names one "pinned via" root per refusal, and a healed video re-added before
+// the block is gone borrows it through that URL again (first adder wins). The
+// sweep retries the refused blocks after each heal within the pass, so with an
+// enrolment pass between sweeps (it re-offers a withdrawn row at once) the
+// withdrawal finishes and each borrower is re-read once.
+func TestSweepConvergesWhenTwoVideosBorrowOneBlock(t *testing.T) {
+	r := newSweepRig(t)
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	r.k.add(r.l, a, []string{"shared", "a1"})
+	trees := map[uuid.UUID][]string{b: {"shared", "b1"}, c: {"shared", "c1"}}
+	for v, leaves := range trees {
+		r.k.add(r.l, v, leaves)
+	}
+	delete(r.l.view, a)
+	readds := map[uuid.UUID]int{}
+	for i := 0; i < 4 && r.state(a) != "withdrawn"; i++ {
 		r.pass()
+		for v, leaves := range trees {
+			if r.state(v) == "withdrawn" {
+				readds[v]++
+				r.k.add(r.l, v, leaves)
+			}
+		}
 	}
-	if r.state(a) != "withdrawn" || r.state(borrowers[0]) != r.state(borrowers[1]) || len(r.k.referencing(a)) != 0 {
-		t.Fatalf("a %s, borrowers %s/%s, blocks still read from a: %v", r.state(a), r.state(borrowers[0]),
-			r.state(borrowers[1]), r.k.referencing(a))
+	if r.state(a) != "withdrawn" || len(r.k.referencing(a)) != 0 || readds[b] > 1 || readds[c] > 1 {
+		t.Fatalf("a %s, blocks still read from a %v, re-reads %v", r.state(a), r.k.referencing(a), readds)
 	}
 }

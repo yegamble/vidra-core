@@ -1,6 +1,7 @@
 package enroll
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -68,13 +69,14 @@ type Sweeper struct {
 	n       SweepNode
 	lock    Lock
 	maxHeal int
+	rmBatch int
 	epoch   int64 // set per pass
 }
 
 // NewSweeper builds the sweep. lock is the single-enroller lock the loop holds:
 // the sweep re-confirms it before every destructive node call.
 func NewSweeper(l SweepLedger, n SweepNode, lock Lock) *Sweeper {
-	return &Sweeper{l: l, n: n, lock: lock, maxHeal: MaxHealPerPass}
+	return &Sweeper{l: l, n: n, lock: lock, maxHeal: MaxHealPerPass, rmBatch: blockRmBatch}
 }
 
 // SweepReport is what one sweep did. Pending rows stay withdrawing and are
@@ -91,7 +93,7 @@ type SweepReport struct {
 // re-checks the lock and the epoch before each destructive one.
 func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepReport, error) {
 	var rep SweepReport
-	s = &Sweeper{l: s.l, n: s.n, lock: s.lock, maxHeal: s.maxHeal, epoch: epoch}
+	s = &Sweeper{l: s.l, n: s.n, lock: s.lock, maxHeal: s.maxHeal, rmBatch: s.rmBatch, epoch: epoch}
 	leaving, err := s.l.ListReferencePinsLeavingGate(ctx, batch)
 	if err != nil {
 		return rep, fmt.Errorf("withdraw: leaving: %w", err)
@@ -129,25 +131,37 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 		if err != nil {
 			return rep, err
 		}
+		slices.SortFunc(heal, func(x, y sqlcgen.IpfsReferencePin) int { return cmp.Compare(x.ID, y.ID) })
+		heal = slices.CompactFunc(heal, func(x, y sqlcgen.IpfsReferencePin) bool { return x.ID == y.ID })
 		if room := max(s.maxHeal-rep.Healed, 0); len(heal) > room {
 			// p keeps its shared_block code and stays withdrawing for a later pass.
 			heal = heal[:room]
 		}
-		for _, h := range append(heal, same...) {
+		retry := false
+		for i, h := range append(heal, same...) {
 			if moved, err := s.set(ctx, h.ID, "pinned", "withdrawing", CodeSharedBlock); err != nil {
 				return rep, err
 			} else if moved {
 				rep.Healed++
 				h.State, h.LastErrorCode = "withdrawing", CodeSharedBlock
-				queue = append(queue, h)
+				queue, retry = append(queue, h), retry || i < len(heal)
 			}
+		}
+		rows := append([]sqlcgen.IpfsReferencePin{p}, same...)
+		if retry && code == CodeSharedBlock {
+			// Kubo names one "pinned via" root per refused block, and a healed
+			// row re-added before the block is gone borrows it through p's URL
+			// again. So p retries its refused blocks after the healed rows, in
+			// this pass: each retry follows a new heal, so at most maxHeal.
+			delete(done, p.ID)
+			queue, rows = append(queue, p), same
 		}
 		to, reason := "withdrawn", p.LastErrorCode
 		if code != "" {
 			to, reason = "withdrawing", code
 		}
 		// A row with the same root has exactly this DAG: it ends with this one.
-		for _, row := range append([]sqlcgen.IpfsReferencePin{p}, same...) {
+		for _, row := range rows {
 			if row.ID != p.ID {
 				done[row.ID], reason = true, CodeSharedBlock
 			}
@@ -199,8 +213,8 @@ func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (hea
 // block is gone or another root holds it under its own reference; a block
 // another pinned video reads through p's origin URL names that video to heal.
 func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
-	refused := map[string]string{}
-	for batch := range slices.Chunk(ids, blockRmBatch) {
+	refused, vias := map[string]string{}, map[string]bool{}
+	for batch := range slices.Chunk(ids, s.rmBatch) {
 		if err := s.guard(ctx); err != nil {
 			return nil, "", err
 		}
@@ -235,6 +249,10 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				code = CodeBlockRmFailed
 				continue
 			}
+			if vias[via] {
+				continue // one lookup per root: its rows are already to heal, or none
+			}
+			vias[via] = true
 			rows, err := s.l.ListPinnedReferencePinsByRoot(ctx, via)
 			if err != nil {
 				return nil, "", fmt.Errorf("withdraw: pinned via: %w", err)

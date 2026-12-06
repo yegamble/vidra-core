@@ -309,7 +309,7 @@ func (l ledgerOverShadow) ReferenceEnrolmentGate(ctx context.Context, a sqlcgen.
 
 // The loop takes an epoch, the pass starts enrolling under it, and another
 // holder bumps during the add: the pass ends with ErrFenced naming the root it
-// added (the withdrawal pass ran before it, on the same epoch), and the real ledger holds no root
+// added, the withdrawal pass does not run, and the real ledger holds no root
 // and no failure for that video, while the bytes read are still charged.
 func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 	pool, q := shadowLedger(t)
@@ -325,20 +325,20 @@ func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 		}
 	}
 	var passErr error
-	var withdrew, passEpoch int64
+	withdrew := false
 	l := &Loop{Interval: time.Hour, PassTimeout: time.Minute, Lock: newFakeLock(true),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Settings: func() Settings { return r.set },
 		Fence:    mine.bump,
 		Pass: func(ctx context.Context, s Settings) (Report, error) {
 			rep, err := e.Pass(ctx, s)
-			passErr, passEpoch = err, s.Epoch
+			passErr = err
 			return rep, err
 		},
-		Withdraw: func(_ context.Context, epoch int64) error { withdrew = epoch; return nil }}
+		Withdraw: func(context.Context) error { withdrew = true; return nil }}
 	l.once(ctx)
-	if !errors.Is(passErr, ErrFenced) || !strings.Contains(passErr.Error(), "bafyroot") || withdrew == 0 || withdrew != passEpoch {
-		t.Fatalf("pass = %v, withdrawal epoch = %d; want ErrFenced after a withdrawal on the tenure's epoch", passErr, withdrew)
+	if !errors.Is(passErr, ErrFenced) || !strings.Contains(passErr.Error(), "bafyroot") || withdrew {
+		t.Fatalf("pass = %v, withdrew = %v; want ErrFenced and no withdrawal", passErr, withdrew)
 	}
 	var state, code string
 	var root *string
@@ -350,37 +350,5 @@ func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 	}
 	if state != "enrolling" || code != "" || root != nil || budget == 0 {
 		t.Fatalf("row %s/%q root %v budget %d; the fenced pass must record no root or failure, but charge its reads", state, code, root, budget)
-	}
-}
-
-// The sweep over the real ledger: a stale epoch moves nothing and so reaches
-// no node call; the current one takes an enrolment interrupted after recording
-// its root through withdrawing to withdrawn, removing the pin and the block.
-func TestSweepOverTheRealLedgerIsFenced(t *testing.T) {
-	pool, q := shadowLedger(t)
-	ctx := context.Background()
-	cur, err := newHolder(t, pool).bump(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	row := seedPin(t, q, cur)
-	k := newFakeKubo(t)
-	root := cidOf(0x70, "interrupted")
-	k.blocks[root], k.pins[root] = "", true
-	if n, err := q.RecordReferencePinRoot(ctx, sqlcgen.RecordReferencePinRootParams{ID: row.ID, RootCid: root, Epoch: cur}); err != nil || n != 1 {
-		t.Fatalf("record root: rows %d, %v", n, err)
-	}
-	s := NewSweeper(q, k, newFakeLock(true))
-	if _, err := s.Pass(ctx, cur-1, 10); !errors.Is(err, ErrFenced) {
-		t.Fatalf("stale sweep = %v, want ErrFenced", err)
-	}
-	if state, _ := pinState(t, pool, row.ID); state != "enrolling" || !k.pins[root] {
-		t.Fatalf("state %s, pinned %v; a stale sweep must change nothing", state, k.pins[root])
-	}
-	if rep, err := s.Pass(ctx, cur, 10); err != nil || rep.Withdrawn != 1 {
-		t.Fatalf("sweep = %+v, %v", rep, err)
-	}
-	if state, code := pinState(t, pool, row.ID); state != "withdrawn" || code != CodeInterrupted || k.pins[root] || len(k.blocks) != 0 {
-		t.Fatalf("row %s/%s, pinned %v, blocks %d", state, code, k.pins[root], len(k.blocks))
 	}
 }

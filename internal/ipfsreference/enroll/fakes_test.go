@@ -36,6 +36,8 @@ type fakeLedger struct {
 	view      map[uuid.UUID]string
 	since     map[uuid.UUID]time.Time // video_public_since
 	reports   map[uuid.UUID]bool      // an open report names the video
+	// rootLookups counts ListPinnedReferencePinsByRoot calls per root.
+	rootLookups map[string]int
 }
 
 // gate mirrors ReferenceEnrolmentGate and the candidates WHERE clause.
