@@ -1821,19 +1821,71 @@ Least privilege:
 - **Bucket.** The origin only reads, so give it a read-only bucket key (and
   mount local storage read-only), not the api's read-write one. Every read is
   one closed byte range of at most 1 MiB.
-- **Database.** Give it its own Postgres role, not the api's `DATABASE_URL`.
-  From the code, the origin needs:
+- **Database.** Give it its own Postgres login, not the api's `DATABASE_URL`.
+  Migration 0203 creates the group role `vidra_ipfs_reference_origin`
+  (`NOLOGIN`, no password) and grants it exactly what the origin uses:
   - `SELECT` on `ipfs_reference_objects`, `ipfs_reference_pins` and the view
     `ipfs_public_reference_videos` (the approval query). The view runs with its
     owner's rights, so the role needs no grant on the tables behind it;
   - `SELECT`, `INSERT`, `UPDATE` on `ipfs_reference_budget_days` (the byte
     counters, an upsert with `RETURNING`);
   - `SELECT` on `instance_settings` and `settings_version` (the two limits, and
-    the counter that says when to re-read them).
+    the counter that says when to re-read them);
+  - `USAGE` on schema `public` and `CONNECT` on the database.
 
-  It writes nothing else. **No migration creates this role yet**: until one
-  does, an operator must create it and grant these by hand, and a dump/restore
-  does not carry the role or its grants across. The daily budget and the viewer ceiling come
+  Nothing else: it cannot read `users` or any other table, and cannot write the
+  ledger. An integration test runs the origin as a member of this group and
+  pins that list. Create the login yourself, as a superuser or the migrating
+  user, and keep its password out of the repo:
+
+  ```sql
+  CREATE ROLE vidra_origin LOGIN PASSWORD '<a long random secret>';
+  GRANT vidra_ipfs_reference_origin TO vidra_origin;
+  ```
+
+  Then point the origin's `DATABASE_URL` at `vidra_origin`. Leave the login
+  `INHERIT` (the default): a `NOINHERIT` login gets none of the group's
+  privileges. Without the role or its grants the origin cannot write its first
+  byte count, so it never opens its listener.
+
+  Three cases need care:
+  - **The migrating user cannot create roles** (no `CREATEROLE`, not a
+    superuser; common on managed Postgres). 0203 then skips the role and its
+    grants with a Postgres `WARNING` the migration log does not show, and the
+    deploy carries on, because the api and workers never use this role. Check
+    with `SELECT 1 FROM pg_roles WHERE rolname = 'vidra_ipfs_reference_origin';`.
+  - **A dump restored into a new cluster.** Roles are cluster-wide and `pg_dump`
+    does not carry them. It does carry the grants, which fail with
+    `role "vidra_ipfs_reference_origin" does not exist`. A plain `pg_restore`
+    then exits 1 with everything else loaded. The meta repo's `restore.sh`
+    treats this one error as a warning and carries on. `migrate up` succeeds,
+    because 0203 is already recorded, and does not recreate the role. To avoid
+    this, run the `CREATE ROLE` line below on the new cluster BEFORE restoring
+    and the dump's grants apply as they are. If you already restored, run all
+    four statements below.
+  - **One cluster, several Vidra databases.** The group is shared, so a member
+    can connect to each such database and read its reference tables and
+    settings. Revoke `CONNECT` on the others from it, or keep them apart.
+
+  To create the group and its grants by hand, in the Vidra database (the
+  migration does the same; skip the `CREATE ROLE` if the role exists, and
+  re-running a `GRANT` is harmless):
+
+  ```sql
+  CREATE ROLE vidra_ipfs_reference_origin NOLOGIN NOINHERIT;
+  GRANT USAGE ON SCHEMA public TO vidra_ipfs_reference_origin;
+  GRANT SELECT ON ipfs_reference_objects, ipfs_reference_pins, ipfs_public_reference_videos,
+    instance_settings, settings_version TO vidra_ipfs_reference_origin;
+  GRANT SELECT, INSERT, UPDATE ON ipfs_reference_budget_days TO vidra_ipfs_reference_origin;
+  ```
+
+  The `instance_settings` grant covers the whole table, not only the origin's
+  two keys: it can read every runtime admin setting. That table holds no
+  secrets by design (they stay in config or in their own tables). A dump made
+  without `--create` does not carry `CONNECT` on the database; `PUBLIC` has it
+  unless you revoked it.
+
+The daily budget and the viewer ceiling come
 from the `ipfs_reference` admin settings and apply without a restart. The
 origin opens its listener only after its first write of today's byte counts to
 Postgres succeeds, then writes them every 10 s and at shutdown.

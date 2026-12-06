@@ -31,7 +31,8 @@ import (
 type originFixture struct {
 	t     *testing.T
 	ctx   context.Context
-	st    *store.Store
+	st    *store.Store // seeds and inspects the database
+	serve *store.Store // what the origin runs on: st, or a restricted role
 	blobs *storage.Local
 	base  string
 }
@@ -51,26 +52,39 @@ func startOriginFixture(t *testing.T) *originFixture {
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping ipfs-reference-origin integration test")
 	}
+	return startOriginFixtureAs(t, dsn, dsn)
+}
+
+// startOriginFixtureAs seeds through adminDSN and runs the origin connected
+// through originDSN, which may be a less privileged role than the seeder.
+func startOriginFixtureAs(t *testing.T, adminDSN, originDSN string) *originFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	st, err := store.New(ctx, dsn)
+	st, err := store.New(ctx, adminDSN)
 	if err != nil {
 		t.Fatal(err)
+	}
+	serve := st
+	if originDSN != adminDSN {
+		if serve, err = store.New(ctx, originDSN); err != nil {
+			t.Fatal(err)
+		}
 	}
 	blobs, err := storage.NewLocal(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, _, err := originSettings(ctx, st.Queries())
+	settings, _, err := originSettings(ctx, serve.Queries())
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &originFixture{t: t, ctx: ctx, st: st, blobs: blobs}
+	f := &originFixture{t: t, ctx: ctx, st: st, serve: serve, blobs: blobs}
 	listening := make(chan string, 1)
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
 		done <- originServer{
-			handler: newReferenceOriginHandler(st.Queries(), blobs, settingsLimits{settings}), sink: ledgerSink{st.Queries()},
+			handler: newReferenceOriginHandler(serve.Queries(), blobs, settingsLimits{settings}), sink: ledgerSink{serve.Queries()},
 			flushEvery: time.Second, retryEvery: 100 * time.Millisecond,
 			listen: func() (net.Listener, error) {
 				ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -90,6 +104,9 @@ func startOriginFixture(t *testing.T) *originFixture {
 		stop()
 		if err := <-done; err != nil {
 			t.Errorf("origin run: %v", err)
+		}
+		if serve != st {
+			serve.Close()
 		}
 		st.Close()
 		cancel()
@@ -157,6 +174,14 @@ func (f *originFixture) video() *referencedVideo {
 		f.t.Fatalf("mark pinned: n=%d err=%v", n, err)
 	}
 	return v
+}
+
+// gatewayBytesToday reads today's gateway counter through the seeding role.
+func (f *originFixture) gatewayBytesToday() int64 {
+	var n int64
+	_ = f.st.Pool.QueryRow(f.ctx, `SELECT COALESCE(sum(bytes), 0) FROM ipfs_reference_budget_days
+		WHERE day = (now() AT TIME ZONE 'UTC')::date AND consumer = 'gateway'`).Scan(&n)
+	return n
 }
 
 func (f *originFixture) get(video uuid.UUID, oid string) (int, []byte) {
@@ -283,12 +308,7 @@ func TestIPFSReferenceOriginRereadsLimits(t *testing.T) {
 // Bytes served are in today's budget once the origin has flushed.
 func TestIPFSReferenceOriginFlushesBudget(t *testing.T) {
 	f := startOriginFixture(t)
-	read := func() int64 {
-		var n int64
-		_ = f.st.Pool.QueryRow(f.ctx, `SELECT COALESCE(sum(bytes), 0) FROM ipfs_reference_budget_days
-			WHERE day = (now() AT TIME ZONE 'UTC')::date AND consumer = 'gateway'`).Scan(&n)
-		return n
-	}
+	read := f.gatewayBytesToday
 	v := f.video()
 	before := read()
 	f.served(v)
