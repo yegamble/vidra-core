@@ -113,8 +113,9 @@ WHERE ipfs_reference_pins.id = sqlc.arg(id) AND state = sqlc.arg(from_state)::te
               WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE);
 
 -- name: ListEnrollingReferencePinsWithRoot :many
--- Enrolments that named a root but never reached pinned: the sweep withdraws
--- any whose video has left the eligibility view.
+-- Enrolments that named a root but never reached pinned. The sweep runs under
+-- the single-enroller lock, never beside a pass, so each is the leftover of an
+-- interrupted one: it withdraws every such row, in the view or not.
 SELECT * FROM ipfs_reference_pins
 WHERE state = 'enrolling' AND root_cid IS NOT NULL
 ORDER BY updated_at, id
@@ -278,10 +279,13 @@ WHERE p.state = 'pinned'
 ORDER BY p.updated_at, p.id
 LIMIT sqlc.arg(lim)::integer;
 
--- name: ListPinnedReferencePinsByRoot :many
--- Pinned rows whose root is root_cid. Two videos with byte-identical trees
--- have the same root, and the node holds one pin for it; a block the node
--- refuses to remove reports the root it is "pinned via".
+-- name: ListHeldReferencePinsByRoot :many
+-- Pinned or withdrawing rows (their blocks may be on the node) whose root is
+-- root_cid. Two videos with byte-identical trees have the same root, and the
+-- node holds one pin for it; a block the node refuses to remove reports the
+-- root it is "pinned via". enrolling rows are left out: a rooted one is a
+-- leftover of an interrupted pass, and the sweep moves up to a batch of them
+-- to withdrawing before it removes anything, so they join the group then.
 SELECT * FROM ipfs_reference_pins
-WHERE root_cid = sqlc.arg(root_cid)::text AND state = 'pinned'
+WHERE root_cid = sqlc.arg(root_cid)::text AND state IN ('pinned', 'withdrawing')
 ORDER BY id;

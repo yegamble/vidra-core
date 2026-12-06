@@ -3,21 +3,26 @@ package enroll
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
 type sweepRig struct {
-	t *testing.T
-	l *fakeLedger
-	k *fakeKubo
-	s *Sweeper
+	t    *testing.T
+	l    *fakeLedger
+	k    *fakeKubo
+	lock *fakeLock
+	s    *Sweeper
 }
 
 func newSweepRig(t *testing.T) *sweepRig {
-	r := &sweepRig{t: t, l: newFakeLedger(), k: newFakeKubo(t)}
-	r.s = NewSweeper(r.l, r.k)
+	r := &sweepRig{t: t, l: newFakeLedger(), k: newFakeKubo(t), lock: newFakeLock(true)}
+	r.s = NewSweeper(r.l, r.k, r.lock)
 	return r
 }
 
@@ -230,4 +235,216 @@ func TestSweepSharedBlockWithNoPinnedRow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// loseAfter answers "held" to the first n ConfirmHeld calls; after that it
+// answers "not held", or with bump set, moves the ledger epoch on instead.
+type loseAfter struct {
+	*fakeLock
+	n    int
+	bump *fakeLedger
+}
+
+func (l *loseAfter) ConfirmHeld(context.Context) (bool, error) {
+	if l.n--; l.n >= 0 || l.bump == nil {
+		return l.n >= 0, nil
+	}
+	l.bump.mu.Lock()
+	defer l.bump.mu.Unlock()
+	l.bump.epoch++
+	return true, nil
+}
+
+// A deposed enroller stops touching the node: the guard before the unpin and
+// before every block/rm batch (here one block each) confirms the lock and the
+// epoch. The row stays withdrawing and the next holder finishes it.
+func TestSweepMakesNoNodeCallOnceTheLockIsLost(t *testing.T) {
+	for _, tc := range []struct {
+		heldFor int // checks passed: the unpin, then one batch each
+		bump    bool
+		want    error
+	}{{0, false, errLockLost}, {2, false, errLockLost}, {0, true, ErrFenced}, {2, true, ErrFenced}} {
+		r := newSweepRig(t)
+		a := uuid.New()
+		root := r.k.add(r.l, a, []string{"x1", "x2", "x3"})
+		delete(r.l.view, a)
+		lock := &loseAfter{fakeLock: r.lock, n: tc.heldFor}
+		if tc.bump {
+			lock.bump = r.l
+		}
+		s := NewSweeper(r.l, r.k, lock)
+		s.rmBatch = 1
+		_, err := s.Pass(context.Background(), r.l.epoch, 100)
+		if left := len(r.k.referencing(a)); !errors.Is(err, tc.want) || r.k.pins[root] != (tc.heldFor == 0) ||
+			left != 3-max(tc.heldFor-1, 0) || r.state(a) != "withdrawing" {
+			t.Fatalf("%+v: sweep = %v, pinned %v, %d of 3 leaves left, %s", tc, err, r.k.pins[root], left, r.state(a))
+		}
+		if rep := r.pass(); rep.Withdrawn != 1 || len(r.k.blocks) != 0 {
+			t.Fatalf("%+v: next holder: report %+v, blocks left %d", tc, rep, len(r.k.blocks))
+		}
+	}
+}
+
+// An enrolling row with a root is a leftover of an interrupted pass (only one
+// enroller runs) and may hold blocks or a pin: the sweep withdraws it. A
+// rootless one stored nothing a row names; the enroller fails it.
+func TestSweepWithdrawsAnInterruptedEnrolmentWithARoot(t *testing.T) {
+	r := newSweepRig(t)
+	a, b := uuid.New(), uuid.New()
+	root := r.k.add(r.l, a, []string{"a1"})
+	r.l.pins[1].State = "enrolling"
+	r.l.nextID++
+	r.l.pins[2] = &sqlcgen.IpfsReferencePin{ID: 2, VideoID: b, MasterKey: dir(b, 1) + "master.m3u8", State: "enrolling"}
+	if rep := r.pass(); rep.Withdrawn != 1 || r.state(a) != "withdrawn" || r.l.pin(a).LastErrorCode != CodeInterrupted ||
+		r.k.pins[root] || len(r.k.blocks) != 0 || r.state(b) != "enrolling" {
+		t.Fatalf("report %+v, row %s/%s, pinned %v, blocks %d, rootless %s", rep, r.state(a), r.l.pin(a).LastErrorCode,
+			r.k.pins[root], len(r.k.blocks), r.state(b))
+	}
+}
+
+// Refusals are de-duplicated before the cap (by "pinned via" root before the
+// lookup, by row before counting), and the cap holds: three borrowers, cap 2.
+// b and c, sharing three leaves each, are healed; d waits, and a with it. Each
+// healed root is looked up once as "pinned via" and once for its own row.
+func TestSweepDeduplicatesThenCapsHeals(t *testing.T) {
+	r := newSweepRig(t)
+	r.s.maxHeal = 2
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	r.k.add(r.l, a, []string{"s1", "s2", "s3", "s4", "s5", "s6", "s7", "a1"})
+	rb := r.k.add(r.l, b, []string{"s1", "s2", "s3", "b1"})
+	rc := r.k.add(r.l, c, []string{"s4", "s5", "s6", "c1"})
+	r.k.add(r.l, d, []string{"s7", "d1"})
+	delete(r.l.view, a)
+	if rep := r.pass(); rep.Healed != 2 || r.state(a) != "withdrawing" || r.state(d) != "pinned" ||
+		r.l.rootLookups[rb] != 2 || r.l.rootLookups[rc] != 2 {
+		t.Fatalf("report %+v, a %s, d %s, lookups %v", rep, r.state(a), r.state(d), r.l.rootLookups)
+	}
+	if r.pass(); r.state(a) != "withdrawn" || r.state(d) != "withdrawn" || len(r.k.referencing(a)) != 0 {
+		t.Fatalf("a %s, d %s, blocks still read from a %v", r.state(a), r.state(d), r.k.referencing(a))
+	}
+}
+
+// Two pinned videos read one block through the withdrawn video's URL. Kubo
+// names one "pinned via" root per refusal, and a healed video re-added before
+// the block is gone borrows it through that URL again (first adder wins). The
+// sweep retries the refused blocks after each heal within the pass, so with an
+// enrolment pass between sweeps (it re-offers a withdrawn row at once) the
+// withdrawal finishes and each borrower is re-read once.
+func TestSweepConvergesWhenTwoVideosBorrowOneBlock(t *testing.T) {
+	r := newSweepRig(t)
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	r.k.add(r.l, a, []string{"shared", "a1"})
+	trees := map[uuid.UUID][]string{b: {"shared", "b1"}, c: {"shared", "c1"}}
+	for v, leaves := range trees {
+		r.k.add(r.l, v, leaves)
+	}
+	delete(r.l.view, a)
+	readds := map[uuid.UUID]int{}
+	for i := 0; i < 4 && r.state(a) != "withdrawn"; i++ {
+		r.pass()
+		for v, leaves := range trees {
+			if r.state(v) == "withdrawn" {
+				readds[v]++
+				r.k.add(r.l, v, leaves)
+			}
+		}
+	}
+	if r.state(a) != "withdrawn" || len(r.k.referencing(a)) != 0 || readds[b] > 1 || readds[c] > 1 {
+		t.Fatalf("a %s, blocks still read from a %v, re-reads %v", r.state(a), r.k.referencing(a), readds)
+	}
+}
+
+// A same-root twin owns the withdrawn video's URLs as much as the video does,
+// and finishes with it: with more borrowers than the cap the withdrawal waits
+// over several passes, and the group must heal every borrower still reading
+// through those URLs before either row ends withdrawn.
+func TestSweepTwinDoesNotStrandABorrower(t *testing.T) {
+	r := newSweepRig(t)
+	r.s.maxHeal = 2
+	a, twin := uuid.New(), uuid.New()
+	leaves := []string{"x1", "x2", "x3", "a1"}
+	r.k.add(r.l, a, leaves)
+	r.k.add(r.l, twin, leaves)
+	borrowers := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	for i, b := range borrowers {
+		r.k.add(r.l, b, []string{leaves[i], "own" + leaves[i]})
+	}
+	delete(r.l.view, a)
+	for i := 0; i < 4; i++ {
+		r.pass()
+	}
+	for _, v := range append(borrowers, a, twin) {
+		if r.state(v) != "withdrawn" {
+			t.Errorf("%v is %s", v, r.state(v))
+		}
+	}
+	if len(r.k.referencing(a)) != 0 {
+		t.Fatalf("blocks still read through a's URL: %v", r.k.referencing(a))
+	}
+}
+
+// withdrawsCleanly runs n passes, then requires every owner withdrawn with no
+// block left on the node under its URL (a reader still using one is stranded).
+func (r *sweepRig) withdrawsCleanly(owners []uuid.UUID, n int) {
+	r.t.Helper()
+	for i := 0; i < n; i++ {
+		r.pass()
+	}
+	for _, o := range owners {
+		if r.state(o) != "withdrawn" || len(r.k.referencing(o)) != 0 {
+			r.t.Fatalf("owner %s is %s; blocks still read through its URL: %v", o, r.state(o), r.k.referencing(o))
+		}
+	}
+}
+
+// group adds the same tree (one root) for each video, then one borrower per
+// shared leaf, each reading it through the first adder's URL.
+func (r *sweepRig) group(videos []uuid.UUID, shared int) {
+	leaves := []string{"g1"}
+	for i := 1; i <= shared; i++ {
+		leaves = append(leaves, fmt.Sprintf("x%d", i))
+	}
+	for _, v := range videos {
+		r.k.add(r.l, v, leaves)
+	}
+	for i := 1; i <= shared; i++ {
+		r.k.add(r.l, uuid.New(), []string{fmt.Sprintf("x%d", i), fmt.Sprintf("own%d", i)})
+	}
+}
+
+// The twin is older in the queue than the row whose URLs the borrowers use, so
+// it runs first and must count those URLs as its own.
+func TestSweepTwinOlderThanTheURLOwner(t *testing.T) {
+	r := newSweepRig(t)
+	a, twin := uuid.New(), uuid.New()
+	r.group([]uuid.UUID{a, twin}, 6)
+	pa, pt := r.l.pins[r.l.pin(a).ID], r.l.pins[r.l.pin(twin).ID]
+	pa.State, pt.State = "withdrawing", "withdrawing"
+	pt.UpdatedAt, pa.UpdatedAt = time.Now().Add(-time.Hour), time.Now()
+	r.withdrawsCleanly([]uuid.UUID{a, twin}, 10)
+}
+
+// A three-way same-root group where a member other than the first adder
+// leaves: the whole group withdraws, healing the borrowers of the first's URLs.
+func TestSweepThreeWayGroupNonFirstMemberLeaves(t *testing.T) {
+	r := newSweepRig(t)
+	g := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	r.group(g, 7)
+	delete(r.l.view, g[2])
+	r.withdrawsCleanly(g, 10)
+}
+
+// a's block X is "pinned via" b, whose row is itself withdrawing (b's block Y
+// is pinned via c); d also reads X through a's URL. a waits for b instead of
+// treating X as healed, and the chain finishes with no reader stranded.
+func TestSweepWaitsOnAWithdrawingViaRoot(t *testing.T) {
+	r := newSweepRig(t)
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	r.k.add(r.l, a, []string{"X", "a1"})
+	r.k.add(r.l, b, []string{"X", "Y", "b1"})
+	r.k.add(r.l, c, []string{"Y", "Z", "c1"})
+	r.k.add(r.l, d, []string{"X", "d1"})
+	delete(r.l.view, a)
+	delete(r.l.view, b)
+	r.withdrawsCleanly([]uuid.UUID{a, b}, 10)
 }

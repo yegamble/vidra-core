@@ -75,22 +75,27 @@ func TestReferencePinsLeavingGate(t *testing.T) {
 	}
 }
 
-// TestPinnedReferencePinsByRoot finds every pinned row under one root.
-func TestPinnedReferencePinsByRoot(t *testing.T) {
+// TestHeldReferencePinsByRoot finds every pinned or withdrawing row under one root.
+func TestHeldReferencePinsByRoot(t *testing.T) {
 	l := newRefLedger(t)
 	root := "bafy" + uuid.NewString()
 	pin, err := l.insert(l.masterKey, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, err := l.q.ListPinnedReferencePinsByRoot(l.ctx, root)
+	rows, err := l.q.ListHeldReferencePinsByRoot(l.ctx, root)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("before pinning: %v, %v", rows, err)
 	}
 	if l.root(pin.ID, root) != 1 || l.pinned(pin.ID, root) != 1 {
 		t.Fatal("fixture: the pin did not reach pinned")
 	}
-	if rows, err = l.q.ListPinnedReferencePinsByRoot(l.ctx, root); err != nil || len(rows) != 1 || rows[0].ID != pin.ID {
-		t.Fatalf("after pinning: %v, %v", rows, err)
+	for _, to := range []string{"withdrawing", "withdrawn"} {
+		if l.set(pin.ID, map[string]string{"withdrawing": "pinned", "withdrawn": "withdrawing"}[to], to) != 1 {
+			t.Fatalf("fixture: -> %s did not move", to)
+		}
+		if rows, err = l.q.ListHeldReferencePinsByRoot(l.ctx, root); err != nil || len(rows) != map[string]int{"withdrawing": 1}[to] {
+			t.Fatalf("%s: %v, %v", to, rows, err)
+		}
 	}
 }

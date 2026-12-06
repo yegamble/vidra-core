@@ -36,6 +36,8 @@ type fakeLedger struct {
 	view      map[uuid.UUID]string
 	since     map[uuid.UUID]time.Time // video_public_since
 	reports   map[uuid.UUID]bool      // an open report names the video
+	// rootLookups counts ListHeldReferencePinsByRoot calls per root.
+	rootLookups map[string]int
 }
 
 // gate mirrors ReferenceEnrolmentGate and the candidates WHERE clause.
@@ -96,7 +98,12 @@ func (f *fakeLedger) ListReferencePinsByState(_ context.Context, a sqlcgen.ListR
 			out = append(out, *p)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool { // ORDER BY updated_at, id
+		if !out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].UpdatedAt.Before(out[j].UpdatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out, nil
 }
 
