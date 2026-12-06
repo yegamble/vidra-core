@@ -334,7 +334,7 @@ func TestIPFSReferenceOriginStartsWithOnlyItsVariables(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	env := map[string]string{"DATABASE_URL": dsn, "IPFS_REFERENCE_ORIGIN_ADDR": addr,
+	env := map[string]string{"DATABASE_URL": originMemberDSN(t, dsn), "IPFS_REFERENCE_ORIGIN_ADDR": addr,
 		"STORAGE_BACKEND": "local", "STORAGE_LOCAL_ROOT": t.TempDir(), "LOG_LEVEL": "error"}
 	var mu sync.Mutex
 	asked := map[string]bool{}

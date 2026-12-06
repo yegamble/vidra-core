@@ -54,7 +54,7 @@ func TestRunIPFSReferenceOriginRefusesPublicBind(t *testing.T) {
 type fakeLedger struct {
 	err   error
 	row   sqlcgen.ReferenceObjectApprovalRow
-	fails atomic.Int32 // AddReferenceBudgetBytes fails while > 0
+	fails atomic.Int32 // AddReferenceOriginBudgetBytes fails while > 0
 	mu    sync.Mutex
 	added map[string]int64
 	calls int
@@ -64,7 +64,7 @@ func (f *fakeLedger) ReferenceObjectApproval(context.Context, string) (sqlcgen.R
 	return f.row, f.err
 }
 
-func (f *fakeLedger) AddReferenceBudgetBytes(_ context.Context, a sqlcgen.AddReferenceBudgetBytesParams) (int64, error) {
+func (f *fakeLedger) AddReferenceOriginBudgetBytes(_ context.Context, a sqlcgen.AddReferenceOriginBudgetBytesParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++

@@ -91,6 +91,11 @@ ON CONFLICT (day, consumer) DO UPDATE
 SET bytes = ipfs_reference_budget_days.bytes + EXCLUDED.bytes, updated_at = now()
 RETURNING bytes;
 
+-- name: AddReferenceOriginBudgetBytes :one
+-- The origin's counter write (0204): its own consumers only, a delta >= 0. The
+-- origin's role may run this function but not write the table.
+SELECT public.ipfs_reference_origin_add_budget_bytes(sqlc.arg(consumer)::text, sqlc.arg(bytes)::bigint)::bigint AS bytes;
+
 -- name: ReferenceBudgetToday :many
 SELECT consumer, bytes FROM ipfs_reference_budget_days
 WHERE day = (now() AT TIME ZONE 'UTC')::date
