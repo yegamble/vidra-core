@@ -731,6 +731,12 @@ x-api-env: &api-env
   # when blank.
   IPFS_PRIVATE_ADD_TIMEOUT: ${IPFS_PRIVATE_ADD_TIMEOUT:-}
   IPFS_PRIVATE_PIN_CONCURRENCY: ${IPFS_PRIVATE_PIN_CONCURRENCY:-}
+  # Verified IPFS playback from the instance's own reference node
+  # (docs/operations.md). OFF by default: with it off no playback session
+  # carries ipfs_verified and GET /instance reports enrolment off. The key
+  # must be here even while nothing turns it on — a config key with no
+  # compose consumer cannot be set on a deployed api or worker at all.
+  IPFS_VERIFIED_PLAYBACK: ${IPFS_VERIFIED_PLAYBACK:-false}
   # Max size of one original-file upload (Echo size string); overrides
   # HTTP_BODY_LIMIT on the upload route only. SIZING COUPLING: transcode
   # scratch space needs roughly 4x this value per concurrent transcode job, so
