@@ -93,8 +93,9 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	// The single-enroller lock: a session-level advisory lock on a pinned
 	// connection, held while this process lives (enroll.LockKey says why a pass
 	// needs it, and why it narrows rather than fences). A short check interval
-	// makes a lost session end the pass within seconds; a new holder settles for
-	// three intervals so the previous one has noticed first.
+	// makes a lost session end the pass within seconds: the elector notices a
+	// dead session within two intervals (a tick, then a check bounded by one
+	// interval), and a new holder settles for three before its first pass.
 	lock := leaderlock.New(db.Pool, leaderlock.SingletonCronClass, enroll.LockKey, "ipfs-reference-enroll", logger).
 		WithInterval(enrollLockCheck)
 	loop := &enroll.Loop{
@@ -114,27 +115,29 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	// The poller's tick keeps the heartbeat inside the status page's staleness
 	// window while a pass runs for minutes, but only while the loop is not hung:
 	// a wedged pass must read as a stale enroller, not a live one.
-	poller.WithAfterTick(func(ctx context.Context, lg *slog.Logger) {
-		if loop.Healthy(time.Now()) {
-			heartbeat.AfterTick(ctx, lg)
-		}
-	})
+	poller.WithAfterTick(enrollHeartbeatTick(loop.Healthy, heartbeat.AfterTick))
 	if err := poller.Prime(ctx); err != nil {
 		logger.Warn("could not read the settings version; the first poll will reload once", "error", err)
 	}
 	if _, err := heartbeat.ReapLocal(ctx); err != nil {
 		logger.Warn("could not reap this host's exited enroller heartbeats", "error", err)
 	}
+	// The elector runs on its own context, cancelled only after loop.Run has
+	// returned: on shutdown the lock is released after the pass ends, not as
+	// soon as the pass is told to stop.
+	lockCtx, stopLock := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopLock()
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); poller.Run(ctx, logger) }()
-	go func() { defer wg.Done(); lock.Run(ctx) }()
+	go func() { defer wg.Done(); lock.Run(lockCtx) }()
 	// The elector tries at once; give that try a moment so a lone enroller's
 	// first look is not a whole interval late.
 	for i := 0; i < 20 && !lock.IsLeader() && ctx.Err() == nil; i++ {
 		time.Sleep(100 * time.Millisecond)
 	}
 	loop.Run(ctx)
+	stopLock()
 	// Join the poller (no beat after the stop below) and the lock (unlocked on
 	// its own connection) before the stop and the deferred db.Close.
 	wg.Wait()
@@ -142,4 +145,14 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	defer cancel()
 	_ = heartbeat.Stop(stopCtx)
 	return nil
+}
+
+// enrollHeartbeatTick gates the poller-tick heartbeat on the loop being live:
+// a wedged pass must read as a stale enroller, not a live one.
+func enrollHeartbeatTick(healthy func(time.Time) bool, tick func(context.Context, *slog.Logger)) func(context.Context, *slog.Logger) {
+	return func(ctx context.Context, lg *slog.Logger) {
+		if healthy(time.Now()) {
+			tick(ctx, lg)
+		}
+	}
 }

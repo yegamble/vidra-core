@@ -20,8 +20,9 @@ import (
 
 // Two enrollers against one real Postgres, each with its own pool (its own
 // sessions), the way two processes would run. Exactly one runs a pass; when its
-// lock session is killed mid-pass, its pass is cancelled before the other's
-// first pass starts.
+// lock session is killed mid-pass, its pass is cancelled before ANY next pass
+// starts. Either enroller may win the lock again (the killed holder's process
+// is alive and retries), so the test asserts the ordering, not the winner.
 func TestKilledLockSessionCancelsThePassBeforeTheNextHolderStarts(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -68,10 +69,7 @@ func TestKilledLockSessionCancelsThePassBeforeTheNextHolderStarts(t *testing.T) 
 		return ""
 	}
 	first := waitEvent(func(e string) bool { return e[:5] == "start" })
-	holder, other := first[6:], "1"
-	if holder == "1" {
-		other = "0"
-	}
+	holder := first[6:]
 	admin, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -81,11 +79,27 @@ func TestKilledLockSessionCancelsThePassBeforeTheNextHolderStarts(t *testing.T) 
 		AND classid = $1::int4::oid AND objid = $2::int4::oid AND objsubid = 2`, leaderlock.SingletonCronClass, LockKey); err != nil {
 		t.Fatal(err)
 	}
-	waitEvent(func(e string) bool { return e == "start "+other })
-	got := seen()
-	if c, s := slices.Index(got, "cancel "+holder), slices.Index(got, "start "+other); c < 0 || c > s {
-		t.Fatalf("events = %v; the killed holder's pass must be cancelled before the next holder's pass starts", got)
+	// The second "start" is the next pass anywhere, by either enroller.
+	var got []string
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if got = seen(); countPrefix(got, "start") >= 2 {
+			break
+		}
+	}
+	next := slices.IndexFunc(got[1:], func(e string) bool { return e[:5] == "start" }) + 1
+	if c := slices.Index(got, "cancel "+holder); next < 1 || c < 0 || c > next {
+		t.Fatalf("events = %v; the killed holder's pass must be cancelled before the next pass starts", got)
 	}
 	cancel()
 	wg.Wait()
+}
+
+func countPrefix(events []string, p string) int {
+	n := 0
+	for _, e := range events {
+		if len(e) >= len(p) && e[:len(p)] == p {
+			n++
+		}
+	}
+	return n
 }

@@ -227,3 +227,53 @@ func TestLoopReportsAHungPassUnhealthy(t *testing.T) {
 		t.Fatal("not healthy again after the pass returned")
 	}
 }
+
+func TestLoopCancelsTheWithdrawalWhenTheLockIsLost(t *testing.T) {
+	rig := &loopRig{}
+	holdback := int64(7)
+	lock := newFakeLock(true)
+	l := rig.loop(lock, &holdback)
+	l.Pass = func(context.Context, Settings) (Report, error) { rig.note("pass"); return Report{}, nil }
+	l.Withdraw = func(ctx context.Context) error {
+		rig.note("withdraw")
+		<-ctx.Done()
+		rig.note(context.Cause(ctx).Error())
+		return ctx.Err()
+	}
+	runUntil(t, l, func() bool {
+		if rig.count("withdraw") == 1 {
+			lock.mu.Lock()
+			if lock.ok {
+				lock.ok, lock.held = false, false
+				close(lock.lost)
+			}
+			lock.mu.Unlock()
+		}
+		return rig.count(errLockLost.Error()) == 1
+	})
+}
+
+// A tenure can end and be re-acquired between Tenure and ConfirmHeld; the
+// re-acquired lock answers "held", but the pass would run under the old
+// tenure's channel. It must not run.
+func TestLoopSkipsThePassWhenTheTenureEndedBeforeIt(t *testing.T) {
+	rig := &loopRig{}
+	holdback := int64(7)
+	l := rig.loop(&confirmEndsTenure{fakeLock: newFakeLock(true)}, &holdback)
+	runUntil(t, l, func() bool { return rig.count("beat") >= 3 })
+	if rig.count("pass") != 0 {
+		t.Fatalf("calls = %v; no pass may run on an ended tenure", rig.snapshot())
+	}
+}
+
+// confirmEndsTenure ends the tenure it handed out, then answers "held" (as a
+// re-acquired lock would), on every ConfirmHeld.
+type confirmEndsTenure struct{ *fakeLock }
+
+func (c *confirmEndsTenure) ConfirmHeld(context.Context) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	close(c.lost)
+	c.lost = make(chan struct{})
+	return true, nil
+}

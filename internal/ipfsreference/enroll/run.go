@@ -132,6 +132,14 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}) {
 		l.log().Warn("ipfs-reference-enroll: the lock is not held on its session; no pass runs", "error", err)
 		return
 	}
+	// "Held" may describe a later tenure than the one read above (it ended
+	// and was re-acquired in between); that one has not settled.
+	select {
+	case <-lost:
+		l.log().Info("ipfs-reference-enroll: the lock changed hands before the pass; no pass runs")
+		return
+	default:
+	}
 	ctx, cancel := context.WithTimeoutCause(ctx, l.PassTimeout, context.DeadlineExceeded)
 	defer cancel()
 	ctx, lose := context.WithCancelCause(ctx)
