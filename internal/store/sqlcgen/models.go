@@ -548,6 +548,11 @@ type IpfsReferenceBudgetDay struct {
 	UpdatedAt time.Time   `json:"updated_at"`
 }
 
+type IpfsReferenceEnrollEpoch struct {
+	ID    int16 `json:"id"`
+	Epoch int64 `json:"epoch"`
+}
+
 type IpfsReferenceObject struct {
 	Oid       string  `json:"oid"`
 	PinID     int64   `json:"pin_id"`

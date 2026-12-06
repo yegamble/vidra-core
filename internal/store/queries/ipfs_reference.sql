@@ -1,5 +1,29 @@
 -- Verified-IPFS reference ledger (migration 0200). The write queries are for
 -- the enroller only; the origin and the API use the reads.
+--
+-- Every enroller ledger write (not the budget charge) is fenced (0206): it changes nothing unless
+-- sqlc.arg(epoch) is still the stored enroller epoch, read FOR SHARE in the same
+-- statement, so BumpReferenceEnrollEpoch waits for a write in flight and every
+-- write after the bump by an older holder matches nothing. A zero-row result is
+-- told apart from a fenced one with ReferenceEnrollEpochHeld afterwards: within
+-- one schema lifetime the epoch only grows, so once it has moved on it never
+-- matches again (a 0206 down/up restarts it at 0).
+
+-- name: BumpReferenceEnrollEpoch :one
+-- A new lock holder takes the next epoch before its first pass, run on the
+-- lock's own session (leaderlock OnHeldSession): the row changes only while
+-- THIS session holds the advisory lock (lock_class, lock_key), so a holder
+-- whose session died cannot bump late over its successor. pgx.ErrNoRows when
+-- the lock is not held here.
+UPDATE ipfs_reference_enroll_epoch SET epoch = epoch + 1
+WHERE id = 1 AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.granted
+    AND l.pid = pg_backend_pid() AND l.classid = sqlc.arg(lock_class)::int4::oid
+    AND l.objid = sqlc.arg(lock_key)::int4::oid AND l.objsubid = 2)
+RETURNING epoch;
+
+-- name: ReferenceEnrollEpochHeld :one
+SELECT EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch
+               WHERE id = 1 AND epoch = sqlc.arg(epoch)::bigint)::boolean AS held;
 
 -- name: InsertReferencePin :one
 -- Record a new (video, generation) enrolment with the add parameters it uses.
@@ -10,7 +34,11 @@
 WITH armed AS (
     INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
                                      cid_version, raw_leaves, wrap_with_directory)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    SELECT sqlc.arg(video_id)::uuid, sqlc.arg(master_key)::text, sqlc.arg(chunker)::text,
+           sqlc.arg(chunk_size)::integer, sqlc.arg(cid_version)::smallint,
+           sqlc.arg(raw_leaves)::boolean, sqlc.arg(wrap_with_directory)::boolean
+    WHERE EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
+                  WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE)
     ON CONFLICT (video_id, master_key) DO UPDATE
     SET state = 'enrolling', root_cid = NULL, chunker = EXCLUDED.chunker,
         chunk_size = EXCLUDED.chunk_size, cid_version = EXCLUDED.cid_version,
@@ -31,7 +59,10 @@ SELECT * FROM armed;
 -- re-record without a hash keeps the one already recorded (0202: the hash is
 -- optional), so the origin's whole-object check is never silently dropped.
 INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size, sha256)
-VALUES ($1, $2, $3, $4, $5, $6)
+SELECT sqlc.arg(oid)::text, sqlc.arg(pin_id)::bigint, sqlc.arg(rel_path)::text,
+       sqlc.arg(object_key)::text, sqlc.arg(size)::bigint, sqlc.narg(sha256)::text
+WHERE EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
+              WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE)
 ON CONFLICT (oid) DO UPDATE
 SET rel_path = EXCLUDED.rel_path, object_key = EXCLUDED.object_key,
     size = EXCLUDED.size, sha256 = COALESCE(EXCLUDED.sha256, ipfs_reference_objects.sha256)
@@ -42,14 +73,18 @@ WHERE ipfs_reference_objects.pin_id = EXCLUDED.pin_id;
 -- MarkReferencePinPinned leaves a row that names its root: the sweep finds it
 -- with ListEnrollingReferencePinsWithRoot. Written once.
 UPDATE ipfs_reference_pins SET root_cid = sqlc.arg(root_cid)::text, updated_at = now()
-WHERE id = sqlc.arg(id) AND state = 'enrolling' AND root_cid IS NULL;
+WHERE ipfs_reference_pins.id = sqlc.arg(id) AND state = 'enrolling' AND root_cid IS NULL
+  AND EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
+              WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE);
 
 -- name: MarkReferencePinPinned :execrows
 -- Only the root recorded before the pin call can be marked pinned.
 UPDATE ipfs_reference_pins
 SET state = 'pinned', bytes = sqlc.arg(bytes)::bigint, objects = sqlc.arg(objects)::integer,
     last_error_code = '', enrolled_at = now(), updated_at = now()
-WHERE id = sqlc.arg(id) AND state = 'enrolling' AND root_cid = sqlc.arg(root_cid)::text;
+WHERE ipfs_reference_pins.id = sqlc.arg(id) AND state = 'enrolling' AND root_cid = sqlc.arg(root_cid)::text
+  AND EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
+              WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE);
 
 -- name: SetReferencePinState :execrows
 -- Compare-and-set over the legal transitions only (enrolment is
@@ -69,11 +104,13 @@ SET state = sqlc.arg(to_state)::text,
                                  ELSE withdrawal_started_at END,
     withdrawn_at = CASE WHEN sqlc.arg(to_state)::text = 'withdrawn' THEN now() ELSE withdrawn_at END,
     updated_at = now()
-WHERE id = sqlc.arg(id) AND state = sqlc.arg(from_state)::text
+WHERE ipfs_reference_pins.id = sqlc.arg(id) AND state = sqlc.arg(from_state)::text
   AND ((state = 'enrolling' AND root_cid IS NULL AND sqlc.arg(to_state)::text = 'failed')
     OR (state = 'enrolling' AND root_cid IS NOT NULL AND sqlc.arg(to_state)::text = 'withdrawing')
     OR (state IN ('pinned', 'withdrawing') AND sqlc.arg(to_state)::text = 'withdrawing')
-    OR (state = 'withdrawing' AND sqlc.arg(to_state)::text = 'withdrawn'));
+    OR (state = 'withdrawing' AND sqlc.arg(to_state)::text = 'withdrawn'))
+  AND EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
+              WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE);
 
 -- name: ListEnrollingReferencePinsWithRoot :many
 -- Enrolments that named a root but never reached pinned: the sweep withdraws
@@ -85,6 +122,8 @@ LIMIT sqlc.arg(lim)::integer;
 
 -- name: AddReferenceBudgetBytes :one
 -- Add to today's (UTC) counter for one consumer and return the new total.
+-- Not fenced: the bytes were already read, and refusing the charge would
+-- undercount the daily cap on every failover.
 INSERT INTO ipfs_reference_budget_days (day, consumer, bytes)
 VALUES ((now() AT TIME ZONE 'UTC')::date, sqlc.arg(consumer)::text, sqlc.arg(bytes)::bigint)
 ON CONFLICT (day, consumer) DO UPDATE

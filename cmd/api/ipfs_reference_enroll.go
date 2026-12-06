@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/vidra/vidra-core/internal/config"
 	"github.com/vidra/vidra-core/internal/instancesettings"
 	"github.com/vidra/vidra-core/internal/ipfsreference/enroll"
@@ -17,6 +19,7 @@ import (
 	"github.com/vidra/vidra-core/internal/observability"
 	"github.com/vidra/vidra-core/internal/processheartbeat"
 	"github.com/vidra/vidra-core/internal/store"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/version"
 )
 
@@ -90,7 +93,8 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	logger.Info("ipfs-reference-enroll starting", "interval", cfg.Interval.String(), "pass_timeout", cfg.PassTimeout.String())
 	// The single-enroller lock: a session-level advisory lock on a pinned
 	// connection, held while this process lives (enroll.LockKey says why a pass
-	// needs it, and why it narrows rather than fences). A short check interval
+	// needs it; the lock narrows overlap, the ledger epoch fences the ledger
+	// writes, and nothing fences the node). A short check interval
 	// makes a lost session end the pass within seconds: the elector notices a
 	// dead session within two intervals (a tick, then a check bounded by one
 	// interval), and a new holder settles for three before its first pass.
@@ -105,9 +109,21 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 				RetryFailedAfter: cfg.RetryFailedAfter, RetryPermanentAfter: cfg.RetryPermanentAfter, Batch: enrollBatch,
 			}
 		},
+		// Each new tenure takes the next ledger epoch before its first pass, on
+		// the lock's own session; the enroller's ledger writes are refused once a
+		// newer holder has taken one (migration 0206).
+		Fence: func(ctx context.Context) (int64, error) {
+			var epoch int64
+			err := lock.OnHeldSession(ctx, func(ctx context.Context, c *pgxpool.Conn) (err error) {
+				epoch, err = sqlcgen.New(c).BumpReferenceEnrollEpoch(ctx, sqlcgen.BumpReferenceEnrollEpochParams{
+					LockClass: leaderlock.SingletonCronClass, LockKey: enroll.LockKey})
+				return err
+			})
+			return epoch, err
+		},
 		Pass: enroller.Pass,
-		// Withdraw stays nil until the withdrawal pass lands (withdraw.go), and
-		// must stay nil until ledger writes are fenced (enroll.LockKey).
+		// Withdraw stays nil: the Sweeper's unpins and block removals act on the
+		// node, which no database token fences (enroll.LockKey).
 		Beat: heartbeat.Beat, Logger: logger,
 	}
 	// The poller's tick keeps the heartbeat inside the status page's staleness

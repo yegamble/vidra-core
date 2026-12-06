@@ -41,6 +41,7 @@ type SweepLedger interface {
 	ListReferencePinsLeavingGate(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
 	ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
 	SetReferencePinState(ctx context.Context, arg sqlcgen.SetReferencePinStateParams) (int64, error)
+	ReferenceEnrollEpochHeld(ctx context.Context, epoch int64) (bool, error)
 }
 
 // SweepNode is the node calls the sweep makes (*kubo.Client). None walks a DAG
@@ -53,8 +54,9 @@ type SweepNode interface {
 }
 
 type Sweeper struct {
-	l SweepLedger
-	n SweepNode
+	l     SweepLedger
+	n     SweepNode
+	epoch int64 // set per pass
 }
 
 func NewSweeper(l SweepLedger, n SweepNode) *Sweeper { return &Sweeper{l: l, n: n} }
@@ -67,8 +69,11 @@ type SweepReport struct {
 
 // Pass moves up to batch pinned rows that left the gate to withdrawing, then
 // withdraws up to batch withdrawing rows (and any row it heals on the way).
-func (s *Sweeper) Pass(ctx context.Context, batch int32) (SweepReport, error) {
+// epoch is the lock tenure's fencing token (Loop.Fence): a fenced state change
+// ends the sweep with ErrFenced. Its node calls are not fenced (LockKey).
+func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepReport, error) {
 	var rep SweepReport
+	s = &Sweeper{l: s.l, n: s.n, epoch: epoch}
 	leaving, err := s.l.ListReferencePinsLeavingGate(ctx, batch)
 	if err != nil {
 		return rep, fmt.Errorf("withdraw: leaving: %w", err)
@@ -248,9 +253,13 @@ func missing(msg, id string) bool {
 // set is a compare-and-set over SetReferencePinState; a stale view moves
 // nothing and reports false.
 func (s *Sweeper) set(ctx context.Context, id int64, from, to, code string) (bool, error) {
-	n, err := s.l.SetReferencePinState(ctx, sqlcgen.SetReferencePinStateParams{ID: id, FromState: from, ToState: to, ErrorCode: code})
+	n, err := s.l.SetReferencePinState(ctx, sqlcgen.SetReferencePinStateParams{ID: id, FromState: from, ToState: to,
+		ErrorCode: code, Epoch: s.epoch})
 	if err != nil {
 		return false, fmt.Errorf("withdraw: %s -> %s: %w", from, to, err)
 	}
-	return n == 1, nil
+	if n == 0 {
+		return false, fenced(ctx, s.l, s.epoch)
+	}
+	return true, nil
 }
