@@ -42,15 +42,8 @@ func resolveHLSReference(pl mediagc.PlaylistRef, parent, raw string) (string, er
 	}
 	rel := strings.TrimPrefix(key, prefix)
 	peertube := mediaroute.IsPeerTubeHLSMasterKey(pl.MasterKey)
-	if !mediaroute.HLSServedRel(rel, pl.MasterKey, peertube) {
+	if !mediaroute.HLSServedRelInFormat(rel, pl.MasterKey, peertube, pl.Format == media.HLSFormatCMAF) {
 		return "", invalid
-	}
-	if !peertube && rel != path.Base(pl.MasterKey) {
-		rendition, file, _ := strings.Cut(rel, "/")
-		_, cmaf, _ := mediaroute.HLSChildShape(rendition, file)
-		if cmaf != (pl.Format == media.HLSFormatCMAF) {
-			return "", invalid
-		}
 	}
 	return key, nil
 }

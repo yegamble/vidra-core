@@ -66,3 +66,31 @@ func TestHLSChildShapeIsExclusive(t *testing.T) {
 		}
 	}
 }
+
+// A native child of the other packaging scheme is not served, in both
+// directions; the master and an imported tree are unaffected by the format.
+func TestHLSServedRelInFormat(t *testing.T) {
+	const native = "streaming-playlists/v/master.m3u8"
+	const imported = "streaming-playlists/hls/u/source-master.m3u8"
+	cases := []struct {
+		rel, master       string
+		peertube, cmafFmt bool
+		want              bool
+	}{
+		{"master.m3u8", native, false, false, true},
+		{"master.m3u8", native, false, true, true},
+		{"720p/seg_00001.ts", native, false, false, true},
+		{"720p/seg_00001.ts", native, false, true, false},
+		{"cmaf/init-0.mp4", native, false, true, true},
+		{"cmaf/init-0.mp4", native, false, false, false},
+		{"cmaf/stream.mpd", native, false, false, false},
+		{"720p/video.mp4", native, false, false, false},
+		{"u-720.m3u8", imported, true, false, true},
+		{"u-720.m3u8", imported, true, true, true},
+	}
+	for _, c := range cases {
+		if got := HLSServedRelInFormat(c.rel, c.master, c.peertube, c.cmafFmt); got != c.want {
+			t.Errorf("HLSServedRelInFormat(%q, cmaf=%v) = %v, want %v", c.rel, c.cmafFmt, got, c.want)
+		}
+	}
+}

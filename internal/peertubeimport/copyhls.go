@@ -14,6 +14,14 @@ import (
 	"github.com/vidra/vidra-core/internal/storage"
 )
 
+// MaxHLSTreeObjects and MaxHLSTreeBytes bound one imported HLS tree. The
+// verified-IPFS tree builder (internal/ipfsreference/tree) refuses above the
+// same bounds and its tests pin the two equal.
+const (
+	MaxHLSTreeObjects = 10000
+	MaxHLSTreeBytes   = 64 << 30
+)
+
 var hlsLocalName = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$`)
 
 // copyHLSTree follows only same-directory object names, never a URL or traversal.
@@ -45,14 +53,14 @@ func (im *Importer) copyHLSTree(ctx context.Context, prefix, master string, reco
 			continue
 		}
 		seen[name] = true
-		if len(seen) > 10000 {
-			return fmt.Errorf("HLS tree exceeds 10000 objects")
+		if len(seen) > MaxHLSTreeObjects {
+			return fmt.Errorf("HLS tree exceeds %d objects", MaxHLSTreeObjects)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		key := prefix + "/" + name
-		limit := min(maxSourceFileBytes, (64<<30)-total)
+		limit := min(maxSourceFileBytes, MaxHLSTreeBytes-total)
 		manifest := strings.HasSuffix(name, ".m3u8")
 		if !manifest && im.copyMediaServer != nil && !im.copyMediaDisabled.Load() {
 			n, localStream, err := im.copyHLSObject(ctx, key, limit)
@@ -144,7 +152,7 @@ func (im *Importer) copyHLSTree(ctx context.Context, prefix, master string, reco
 			return &hlsCopyFailure{stage: hlsStreamCopy, cause: err}
 		}
 		total += n
-		if total > 64<<30 {
+		if total > MaxHLSTreeBytes {
 			return fmt.Errorf("HLS tree exceeds 64 GiB")
 		}
 	}
