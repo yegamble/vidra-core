@@ -20,25 +20,45 @@ import (
 )
 
 // candidate reports whether the ledger's video is an enrolment candidate under
-// a hold-back of k days and a one-hour failed-row retry delay. The query is
-// global, so the answer is filtered to this test's video; the limit is far
-// above any shared-database backlog.
+// a hold-back of k days, a one-hour failed-row retry delay and a one-day delay
+// for the "permanent" code. The query is global, so the answer is filtered to
+// this test's video; the limit is far above any shared-database backlog.
+//
+// It also asks ReferenceEnrolmentGate, which repeats the candidates gate
+// without the ledger anti-join: while the video has no live or failed ledger
+// row the two must agree, so every gate test here also proves the enroller's
+// last look against the same fixture.
 func (l *refLedger) candidate(k int64) bool {
 	l.t.Helper()
 	rows, err := l.q.ListReferenceEnrolmentCandidates(l.ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
-		HoldbackDays: k, RetryFailedAfterSeconds: 3600, Lim: 100000})
+		HoldbackDays: k, RetryFailedAfterSeconds: 3600, PermanentCodes: []string{"permanent"},
+		RetryPermanentAfterSeconds: 86400, Lim: 100000})
 	if err != nil {
 		l.t.Fatalf("list candidates: %v", err)
 	}
+	found := false
 	for _, r := range rows {
 		if r.VideoID == l.videoID {
 			if r.MasterKey != l.masterKey {
 				l.t.Fatalf("candidate master_key = %q, want %q", r.MasterKey, l.masterKey)
 			}
-			return true
+			found = true
 		}
 	}
-	return false
+	gate, err := l.q.ReferenceEnrolmentGate(l.ctx, sqlcgen.ReferenceEnrolmentGateParams{
+		VideoID: l.videoID, MasterKey: l.masterKey, HoldbackDays: k})
+	if err != nil {
+		l.t.Fatalf("enrolment gate: %v", err)
+	}
+	var rows64 int64
+	if err := l.st.Pool.QueryRow(l.ctx, `SELECT count(*) FROM ipfs_reference_pins
+		WHERE video_id = $1 AND state <> 'withdrawn'`, l.videoID).Scan(&rows64); err != nil {
+		l.t.Fatal(err)
+	}
+	if (found && !gate) || (rows64 == 0 && found != gate) {
+		l.t.Fatalf("candidates query says %v, ReferenceEnrolmentGate says %v", found, gate)
+	}
+	return found
 }
 
 // publicFor moves the video's hold-back clock to `age` ago. Only the 0201
@@ -211,9 +231,26 @@ func TestReferenceCandidatesLedger(t *testing.T) {
 	if !l.candidate(7) {
 		t.Fatal("a failed enrolment past the retry delay is not offered again")
 	}
+	reporter, _ := seedOwnerChannel(l.ctx, t, l.st, "ipfsretry")
+	l.exec(`INSERT INTO reports (reporter_id, target_type, video_id, reason) VALUES ($1, 'video', $2, 'test')`,
+		reporter, l.videoID)
+	if l.candidate(7) {
+		t.Fatal("a failed enrolment with an open report is retried")
+	}
+	l.exec(`DELETE FROM reports WHERE video_id = $1`, l.videoID)
 	l.publicFor(day)
 	if l.candidate(7) {
 		t.Fatal("a failed enrolment is retried inside the hold-back")
+	}
+	l.publicFor(30 * day)
+	// A refusal that cannot heal until the video changes waits the longer delay.
+	l.exec(`UPDATE ipfs_reference_pins SET last_error_code = 'permanent', updated_at = now() - interval '2 hours' WHERE id = $1`, failed.ID)
+	if l.candidate(7) {
+		t.Fatal("a permanently refused enrolment is retried after the short delay")
+	}
+	l.exec(`UPDATE ipfs_reference_pins SET updated_at = now() - interval '2 days' WHERE id = $1`, failed.ID)
+	if !l.candidate(7) {
+		t.Fatal("a permanently refused enrolment is never retried")
 	}
 }
 
