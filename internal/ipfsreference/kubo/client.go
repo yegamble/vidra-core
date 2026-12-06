@@ -44,7 +44,7 @@ var (
 
 // Part is one file of a playback tree. Name is its path inside the wrapping
 // directory. Abspath is the origin URL the node records for nocopy reads; Add
-// requires it and AddCopy ignores it. Open is called once, when the part is
+// requires it to be an ipfsreference.OriginURL and AddCopy ignores it. Open is called once, when the part is
 // streamed, so a storage reader is not held open while earlier parts upload.
 type Part struct {
 	Name    string
@@ -141,6 +141,12 @@ func (c *Client) add(ctx context.Context, query string, parts []Part, nocopy boo
 		}
 		if files[p.Name] || p.Open == nil || strings.ContainsFunc(p.Abspath, unicode.IsControl) || (nocopy && p.Abspath == "") {
 			return "", fmt.Errorf("%w: %q is duplicated or has no source", ErrInvalidPart, p.Name)
+		}
+		// The node fetches a nocopy Abspath on every read of that leaf, so only
+		// the frozen origin route is accepted: never a filesystem path or
+		// another host.
+		if nocopy && ipfsreference.CheckOriginURL(p.Abspath) != nil {
+			return "", fmt.Errorf("%w: %q has an Abspath outside the reference origin", ErrInvalidPart, p.Name)
 		}
 		files[p.Name] = true
 		for d := path.Dir(p.Name); d != "."; d = path.Dir(d) {

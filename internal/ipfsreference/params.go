@@ -6,11 +6,19 @@
 // re-read from the bucket and re-added. They live in exactly one place so that
 // every component imports them instead of keeping a copy.
 //
-// Only the already-ruled add parameters are here; the origin URL form and the
-// oid derivation are frozen too but land with their own owner answer.
+// The origin URL form matters as much as the add parameters: Kubo records the
+// URL of every nocopy leaf, so moving the origin or reshaping its route also
+// means re-adding every video.
 package ipfsreference
 
-import "strconv"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"regexp"
+	"strconv"
+	"strings"
+)
 
 const (
 	// ChunkSize is the fixed-size chunker's block size: 1 MiB.
@@ -35,4 +43,92 @@ func AddQuery() string {
 		"&chunker=" + Chunker +
 		"&wrap-with-directory=" + strconv.FormatBool(WrapWithDirectory) +
 		"&progress=false"
+}
+
+const (
+	// OriginBase is the reference origin as the reference node reaches it: the
+	// Compose service name on the profile's internal network. It is part of
+	// every recorded leaf URL, so it is a constant, not a setting.
+	OriginBase = "http://ipfs-reference-origin:8785"
+	// originRoute is the origin's object route, the form the existing
+	// per-video tooling already serves: /v1/references/<video>/<oid>.
+	originRoute = "/v1/references/"
+	// GatewayPathPrefix is the same-origin path namespace viewers read verified
+	// blocks under (spec §0.4).
+	GatewayPathPrefix = "/ipfs/"
+)
+
+var (
+	// ErrInvalidReference means an input to OriginURL, CheckOriginURL or OID is
+	// outside the frozen form.
+	ErrInvalidReference = errors.New("ipfsreference: input outside the frozen form")
+
+	uuidForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	hexForm  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// keySegment is one element of a storage key or playback path. It admits
+	// no NUL (the oid separator), no empty or dot-only element and no escape.
+	keySegment = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}$`)
+)
+
+// OriginURL is the Abspath the enroller records for one object. Both inputs
+// are checked against their exact form, so no value can steer the URL off the
+// origin route (a "../" in either would otherwise climb out of it).
+func OriginURL(videoID, oid string) (string, error) {
+	if !uuidForm.MatchString(videoID) || !hexForm.MatchString(oid) {
+		return "", ErrInvalidReference
+	}
+	return OriginBase + originRoute + videoID + "/" + oid, nil
+}
+
+// CheckOriginURL refuses any Abspath that is not exactly an OriginURL. Kubo
+// fetches a recorded URL on every read of that leaf, so a filesystem path, a
+// different host or a URL that a parser could resolve elsewhere must never
+// reach it. The check is on the exact string, not a parsed URL, because two
+// URL parsers disagreeing is the failure this guards against.
+func CheckOriginURL(abspath string) error {
+	rest, ok := strings.CutPrefix(abspath, OriginBase+originRoute)
+	if !ok {
+		return ErrInvalidReference
+	}
+	videoID, oid, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ErrInvalidReference
+	}
+	if _, err := OriginURL(videoID, oid); err != nil {
+		return err
+	}
+	return nil
+}
+
+// OID derives the opaque origin id of one object of a playback tree: the
+// SHA-256, in lower-case hex, of
+//
+//	video_id NUL master_key NUL relative path NUL decimal size NUL sha256
+//
+// relPath is the object's path inside the wrapped tree. No S3 version id is
+// included (owner ruling, 2026-12-05): the id then survives local or
+// unversioned storage and a bucket restore, and a changed object is still
+// refused because Kubo re-hashes every block it reads. Each field is checked
+// so that no NUL or alternative spelling can make two objects share a preimage.
+func OID(videoID, masterKey, relPath string, size int64, sha256Hex string) (string, error) {
+	if !uuidForm.MatchString(videoID) || !cleanKey(masterKey) || !cleanKey(relPath) ||
+		size < 0 || !hexForm.MatchString(sha256Hex) {
+		return "", ErrInvalidReference
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		videoID, masterKey, relPath, strconv.FormatInt(size, 10), sha256Hex,
+	}, "\x00")))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func cleanKey(key string) bool {
+	if key == "" || len(key) > 1024 {
+		return false
+	}
+	for _, s := range strings.Split(key, "/") {
+		if !keySegment.MatchString(s) {
+			return false
+		}
+	}
+	return true
 }
