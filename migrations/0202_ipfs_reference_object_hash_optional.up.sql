@@ -1,0 +1,16 @@
+-- 0202: an ipfs_reference_objects row may carry no content hash.
+--
+-- Core records no sha256 for HLS playlists or segments (0106: they have no
+-- video_files rows), and the object id no longer commits to one (architect
+-- ruling 2026-12-05): a part's Abspath header precedes its body, so the hash
+-- cannot be taken while the object streams to the node, and a separate hashing
+-- pass would double enrolment egress. The node hash-checks every block against
+-- the CID, and the origin still checks the object's size on every read.
+--
+-- NULL means "no hash on record". When a hash IS present the existing CHECK
+-- (sha256 ~ '^[0-9a-f]{64}$') still holds it to the lower-case hex form: a CHECK
+-- over NULL passes, so the column constraint needs no change. Relaxing NOT NULL
+-- is additive under the one-release compat policy; the release before this one
+-- has no reader of this table (the ledger is written only by the enroller,
+-- which is not shipped yet).
+ALTER TABLE ipfs_reference_objects ALTER COLUMN sha256 DROP NOT NULL;

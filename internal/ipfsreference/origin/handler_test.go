@@ -430,6 +430,27 @@ func TestStorageFailuresAreBadGatewayNeverRedirects(t *testing.T) {
 	}
 }
 
+// A ledger row without a recorded hash (HLS objects have none; migration 0202)
+// is served on the size check alone: whole-object reads skip the hash
+// comparison, and a size drift is still a 502. The node's own block hash is
+// what refuses changed bytes. A row that does carry a hash keeps the check
+// (TestStorageFailuresAreBadGatewayNeverRedirects).
+func TestObjectWithoutARecordedHashIsCheckedBySizeOnly(t *testing.T) {
+	data := payload(10)
+	r := newRig(t, StatePinned, data, 0, fixedLimits{})
+	o := obj(StatePinned, data)
+	o.SHA256 = ""
+	r.appr.set(oid, &o)
+	r.store.objects[objectKey] = append(payload(10)[:9], 'x') // same size, different bytes
+	if w := r.do(t, http.MethodGet, route); w.Code != http.StatusOK || w.Body.String() != string(r.store.objects[objectKey]) {
+		t.Fatalf("hashless full read: %d %q, want 200 with the stored bytes", w.Code, w.Body.String())
+	}
+	r.store.size = 11
+	if w := r.do(t, http.MethodGet, route); w.Code != http.StatusBadGateway {
+		t.Fatalf("hashless size drift: %d, want 502", w.Code)
+	}
+}
+
 // Rulings 4 and 6: the daily budget caps enrolment reads; exhausting it leaves
 // viewer (pinned) reads working.
 func TestDailyBudgetStopsEnrolmentReadsOnly(t *testing.T) {
