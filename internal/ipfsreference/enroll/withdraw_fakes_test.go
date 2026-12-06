@@ -43,6 +43,18 @@ func (f *fakeLedger) ListPinnedReferencePinsByRoot(_ context.Context, root strin
 	return out, nil
 }
 
+func (f *fakeLedger) ListEnrollingReferencePinsWithRoot(_ context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []sqlcgen.IpfsReferencePin
+	for _, p := range f.sorted() {
+		if p.State == "enrolling" && p.RootCid != nil && int32(len(out)) < lim {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeLedger) sorted() []*sqlcgen.IpfsReferencePin {
 	var ps []*sqlcgen.IpfsReferencePin
 	for _, p := range f.pins {

@@ -2,6 +2,7 @@ package enroll
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -35,10 +36,19 @@ const (
 // blockRmBatch bounds one block/rm call.
 const blockRmBatch = 256
 
+// MaxHealPerPass bounds how many pinned rows one sweep withdraws to heal a
+// shared block. A healed video did nothing wrong and the enroller re-reads its
+// whole tree (charged to the enrolment budget like any enrolment), so a large
+// overlap is spread over passes; the withdrawn video waits withdrawing. Rows
+// sharing the withdrawn root count against it but are never held back: the
+// one pin both used is already gone.
+const MaxHealPerPass = 4
+
 // SweepLedger is the slice of the generated queries the sweep uses.
 type SweepLedger interface {
 	ListReferencePinsByState(ctx context.Context, arg sqlcgen.ListReferencePinsByStateParams) ([]sqlcgen.IpfsReferencePin, error)
 	ListReferencePinsLeavingGate(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
+	ListEnrollingReferencePinsWithRoot(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
 	ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
 	SetReferencePinState(ctx context.Context, arg sqlcgen.SetReferencePinStateParams) (int64, error)
 	ReferenceEnrollEpochHeld(ctx context.Context, epoch int64) (bool, error)
@@ -54,12 +64,18 @@ type SweepNode interface {
 }
 
 type Sweeper struct {
-	l     SweepLedger
-	n     SweepNode
-	epoch int64 // set per pass
+	l       SweepLedger
+	n       SweepNode
+	lock    Lock
+	maxHeal int
+	epoch   int64 // set per pass
 }
 
-func NewSweeper(l SweepLedger, n SweepNode) *Sweeper { return &Sweeper{l: l, n: n} }
+// NewSweeper builds the sweep. lock is the single-enroller lock the loop holds:
+// the sweep re-confirms it before every destructive node call.
+func NewSweeper(l SweepLedger, n SweepNode, lock Lock) *Sweeper {
+	return &Sweeper{l: l, n: n, lock: lock, maxHeal: MaxHealPerPass}
+}
 
 // SweepReport is what one sweep did. Pending rows stay withdrawing and are
 // retried next pass; Healed rows were withdrawn to repair a shared block.
@@ -67,19 +83,34 @@ type SweepReport struct {
 	Withdrawn, Pending, Healed int
 }
 
-// Pass moves up to batch pinned rows that left the gate to withdrawing, then
-// withdraws up to batch withdrawing rows (and any row it heals on the way).
+// Pass moves up to batch pinned rows that left the gate, and up to batch
+// enrolments interrupted after recording a root, to withdrawing, then withdraws
+// up to batch withdrawing rows (and up to maxHeal rows it heals on the way).
 // epoch is the lock tenure's fencing token (Loop.Fence): a fenced state change
-// ends the sweep with ErrFenced. Its node calls are not fenced (LockKey).
+// ends the sweep with ErrFenced. Node calls are not fenced (LockKey); guard
+// re-checks the lock and the epoch before each destructive one.
 func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepReport, error) {
 	var rep SweepReport
-	s = &Sweeper{l: s.l, n: s.n, epoch: epoch}
+	s = &Sweeper{l: s.l, n: s.n, lock: s.lock, maxHeal: s.maxHeal, epoch: epoch}
 	leaving, err := s.l.ListReferencePinsLeavingGate(ctx, batch)
 	if err != nil {
 		return rep, fmt.Errorf("withdraw: leaving: %w", err)
 	}
 	for _, p := range leaving {
 		if _, err := s.set(ctx, p.ID, "pinned", "withdrawing", CodeLeftGate); err != nil {
+			return rep, err
+		}
+	}
+	// The sweep runs under the single-enroller lock and never beside a pass, so
+	// an enrolling row with a root is a leftover of an interrupted one (its
+	// blocks, even a pin, may be on the node). Enroller.Pass would withdraw it
+	// too (failInterrupted); taking it here does not wait for that.
+	interrupted, err := s.l.ListEnrollingReferencePinsWithRoot(ctx, batch)
+	if err != nil {
+		return rep, fmt.Errorf("withdraw: interrupted: %w", err)
+	}
+	for _, p := range interrupted {
+		if _, err := s.set(ctx, p.ID, "enrolling", "withdrawing", CodeInterrupted); err != nil {
 			return rep, err
 		}
 	}
@@ -97,6 +128,10 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 		heal, same, code, err := s.withdraw(ctx, p)
 		if err != nil {
 			return rep, err
+		}
+		if room := max(s.maxHeal-rep.Healed, 0); len(heal) > room {
+			// p keeps its shared_block code and stays withdrawing for a later pass.
+			heal = heal[:room]
 		}
 		for _, h := range append(heal, same...) {
 			if moved, err := s.set(ctx, h.ID, "pinned", "withdrawing", CodeSharedBlock); err != nil {
@@ -142,6 +177,9 @@ func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (hea
 	if err != nil {
 		return nil, same, CodeWalkFailed, ctx.Err()
 	}
+	if err := s.guard(ctx); err != nil {
+		return nil, same, "", err
+	}
 	if err := s.n.PinRm(ctx, root); err != nil && !strings.Contains(err.Error(), "not pinned") {
 		return nil, same, CodeUnpinFailed, ctx.Err()
 	}
@@ -163,6 +201,9 @@ func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (hea
 func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
 	refused := map[string]string{}
 	for batch := range slices.Chunk(ids, blockRmBatch) {
+		if err := s.guard(ctx); err != nil {
+			return nil, "", err
+		}
 		r, err := s.n.BlockRm(ctx, batch)
 		if err != nil {
 			return nil, CodeBlockRmFailed, ctx.Err()
@@ -248,6 +289,23 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 // other failure, whatever its text, is not proof the block is gone.
 func missing(msg, id string) bool {
 	return strings.HasSuffix(msg, "could not find "+id)
+}
+
+// guard runs before every destructive node call: the pass is still live, this
+// process still holds the lock on its session, and the epoch is still this
+// tenure's. A deposed enroller stops before its next unpin or block removal;
+// the row stays withdrawing for the holder that replaced it.
+func (s *Sweeper) guard(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.lock == nil {
+		return errLockLost
+	}
+	if held, err := s.lock.ConfirmHeld(ctx); err != nil || !held {
+		return errors.Join(errLockLost, err)
+	}
+	return fenced(ctx, s.l, s.epoch)
 }
 
 // set is a compare-and-set over SetReferencePinState; a stale view moves

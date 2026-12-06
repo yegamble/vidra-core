@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -80,7 +81,7 @@ func (r *loopRig) loop(lock Lock, holdback *int64) *Loop {
 			}
 			return Report{Pinned: 1}, nil
 		},
-		Withdraw: func(context.Context) error { r.note("withdraw"); return errors.New("node down") },
+		Withdraw: func(context.Context, int64) error { r.note("withdraw"); return errors.New("node down") },
 		Beat:     func(context.Context) error { r.note("beat"); return nil },
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
@@ -117,7 +118,9 @@ func TestLoopSurvivesAFailingPassAndCallsTheHooks(t *testing.T) {
 	}
 	runUntil(t, l, func() bool { return len(rig.snapshot()) >= 6 })
 	got := rig.snapshot()
-	for i, w := range []string{"pass", "withdraw", "beat", "pass", "withdraw", "beat"} {
+	// The withdrawal runs first: an enrolment pass that uses up the timeout must
+	// not starve it, and a failed withdrawal does not stop enrolment.
+	for i, w := range []string{"withdraw", "pass", "beat", "withdraw", "pass", "beat"} {
 		if got[i] != w {
 			t.Fatalf("calls = %v", got)
 		}
@@ -234,7 +237,7 @@ func TestLoopCancelsTheWithdrawalWhenTheLockIsLost(t *testing.T) {
 	lock := newFakeLock(true)
 	l := rig.loop(lock, &holdback)
 	l.Pass = func(context.Context, Settings) (Report, error) { rig.note("pass"); return Report{}, nil }
-	l.Withdraw = func(ctx context.Context) error {
+	l.Withdraw = func(ctx context.Context, _ int64) error {
 		rig.note("withdraw")
 		<-ctx.Done()
 		rig.note(context.Cause(ctx).Error())
@@ -276,4 +279,30 @@ func (c *confirmEndsTenure) ConfirmHeld(context.Context) (bool, error) {
 	close(c.lost)
 	c.lost = make(chan struct{})
 	return true, nil
+}
+
+// The sweep removes blocks an add stored with pin=false, so it never runs
+// while an add is in flight (LockKey), and it carries the tenure's epoch.
+func TestLoopNeverInterleavesTheSweepWithAnAdd(t *testing.T) {
+	rig, holdback := &loopRig{}, int64(7)
+	l := rig.loop(newFakeLock(true), &holdback)
+	var inFlight atomic.Int32
+	var bad atomic.Bool
+	busy := func(name string) {
+		bad.CompareAndSwap(false, inFlight.Add(1) != 1)
+		time.Sleep(time.Millisecond)
+		inFlight.Add(-1)
+		rig.note(name)
+	}
+	l.Fence = func(context.Context) (int64, error) { return 7, nil }
+	l.Pass = func(context.Context, Settings) (Report, error) { busy("pass"); return Report{}, nil }
+	l.Withdraw = func(_ context.Context, epoch int64) error {
+		bad.CompareAndSwap(false, epoch != 7)
+		busy("withdraw")
+		return nil
+	}
+	runUntil(t, l, func() bool { return rig.count("pass") >= 5 })
+	if bad.Load() {
+		t.Fatalf("the sweep ran beside a pass, or without the tenure's epoch: %v", rig.snapshot())
+	}
 }

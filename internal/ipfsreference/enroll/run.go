@@ -34,8 +34,10 @@ import (
 // cancelled, its reads are unfenced, and so is its enrolment budget charge (the
 // bytes were read; refusing the charge would undercount the cap). The bump
 // itself runs on the lock's own session and only while it holds the lock, so a
-// holder whose session died cannot bump over its successor. Sweeper.Pass takes
-// the epoch, but its node actions need their own guard before Withdraw is set.
+// holder whose session died cannot bump over its successor. Sweeper.Pass
+// narrows the window for its destructive calls: it re-confirms the lock and the
+// epoch before each unpin and each block removal (Sweeper.guard), so at most
+// the one call already past that check reaches the node.
 const LockKey int32 = 2
 
 // Lock is the single-enroller lock (*leaderlock.Elector).
@@ -60,12 +62,22 @@ func Dial(l Ledger, s Storage, rpcURL, tokenFile string) (*Enroller, error) {
 	return New(l, s, n), nil
 }
 
-// Loop runs a pass, then the withdrawal pass, then a heartbeat, every Interval,
+// Sweeper builds the withdrawal sweep on the enroller's own node client. lock
+// is the single-enroller lock the loop holds.
+func (e *Enroller) Sweeper(l SweepLedger, lock Lock) (*Sweeper, error) {
+	n, ok := e.n.(SweepNode)
+	if !ok {
+		return nil, errors.New("enroll: the node client cannot withdraw")
+	}
+	return NewSweeper(l, n, lock), nil
+}
+
+// Loop runs the withdrawal pass, then a pass, then a heartbeat, every Interval,
 // until ctx ends. A failed or timed-out pass is logged and the next one starts
 // over: the loop itself never stops on one.
 type Loop struct {
 	Interval time.Duration
-	// PassTimeout bounds a pass plus its withdrawal pass.
+	// PassTimeout bounds the withdrawal pass plus the pass.
 	PassTimeout time.Duration
 	// Settle is how long a new lock holder waits before its first pass.
 	Settle time.Duration
@@ -80,8 +92,9 @@ type Loop struct {
 	// Settings.Epoch. nil leaves Epoch 0, which the ledger refuses once any
 	// holder has bumped.
 	Fence func(context.Context) (int64, error)
-	// Withdraw is the withdrawal pass; nil skips it.
-	Withdraw func(context.Context) error
+	// Withdraw is the withdrawal pass (Sweeper.Pass), given the tenure's epoch;
+	// nil skips it. ErrFenced ends the iteration as for Pass.
+	Withdraw func(ctx context.Context, epoch int64) error
 	// Beat writes this process's heartbeat row; nil skips it.
 	Beat   func(context.Context) error
 	Logger *slog.Logger
@@ -181,13 +194,25 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) 
 		case <-ctx.Done():
 		}
 	}()
+	// The withdrawal pass first, in this goroutine and never beside an add (the
+	// add uses pin=false, so a block removal racing it could take a block it has
+	// just stored). First, so an enrolment backlog that uses up PassTimeout
+	// cannot starve it: a withdrawn video's stored blocks stay readable until
+	// it runs.
+	if l.Withdraw != nil {
+		err := l.Withdraw(ctx, l.epoch)
+		if l.fencedOut(err, "withdrawal pass") {
+			return
+		}
+		if err != nil {
+			l.log().Warn("ipfs-reference-enroll: withdrawal pass failed; the next one retries", "error", err, "cause", context.Cause(ctx))
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
 	rep, err := l.Pass(ctx, set)
-	if errors.Is(err, ErrFenced) {
-		// Forget the epoch: the next iteration re-confirms the lock and bumps
-		// again. Only the lock's own session can bump, so a real holder fenced
-		// by a reset epoch (0206 down/up) recovers, and a stale one cannot.
-		l.fencedFor = time.Time{}
-		l.log().Warn("ipfs-reference-enroll: a newer enroller took the ledger epoch; this pass ended and no withdrawal runs", "error", err)
+	if l.fencedOut(err, "pass") {
 		return
 	}
 	if err != nil {
@@ -195,9 +220,17 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) 
 	} else {
 		l.log().Info("ipfs-reference-enroll: pass done", "pinned", rep.Pinned, "failed", rep.Failed, "degraded", rep.Degraded)
 	}
-	if l.Withdraw != nil && ctx.Err() == nil {
-		if err := l.Withdraw(ctx); err != nil {
-			l.log().Warn("ipfs-reference-enroll: withdrawal pass failed", "error", err)
-		}
+}
+
+// fencedOut reports whether err is ErrFenced, and then forgets the epoch: the
+// next iteration re-confirms the lock and bumps again. Only the lock's own
+// session can bump, so a real holder fenced by a reset epoch (0206 down/up)
+// recovers, and a stale one cannot.
+func (l *Loop) fencedOut(err error, what string) bool {
+	if !errors.Is(err, ErrFenced) {
+		return false
 	}
+	l.fencedFor = time.Time{}
+	l.log().Warn("ipfs-reference-enroll: a newer enroller took the ledger epoch; the "+what+" ended and nothing else runs this iteration", "error", err)
+	return true
 }
