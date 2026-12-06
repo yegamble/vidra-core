@@ -268,6 +268,35 @@ type instanceSearchConfig struct {
 	SearchHistoryEnabled               bool   `json:"search_history_enabled"`
 }
 
+// instanceIPFSPlayback is what the player and Studio need to know about
+// verified IPFS playback (spec 2026-09-20-ipfs-reference-pinning-design.md
+// §0). This document is public and cached by clients, so it carries these
+// three values and nothing else: no counts, roots or node details.
+type instanceIPFSPlayback struct {
+	// VerifiedDefault: the admin made verified IPFS playback the player's
+	// default instead of a viewer opt-in (ruling 7). Only true while
+	// IPFS_VERIFIED_PLAYBACK is on, because with it off no session offers
+	// ipfs_verified and a default would point at nothing.
+	VerifiedDefault bool `json:"verified_default"`
+	// ReferenceEnrolment is IPFS_VERIFIED_PLAYBACK: this core runs with the
+	// reference profile, so public videos are enrolled on the instance's own
+	// node after the hold-back. Studio shows creators the disclosure off it.
+	ReferenceEnrolment bool `json:"reference_enrolment"`
+	// HoldbackDays is K: days a video must be public and published, with no
+	// open report, before it is enrolled (ruling 2).
+	HoldbackDays int64 `json:"holdback_days"`
+}
+
+// instanceIPFSPlaybackBlock reads the block from the flag and the overlay.
+func (s *Server) instanceIPFSPlaybackBlock() instanceIPFSPlayback {
+	on := s.cfg.IPFSVerifiedPlayback
+	return instanceIPFSPlayback{
+		VerifiedDefault:    on && s.settingBool(instancesettings.KeyPlayerIPFSVerifiedDefault, false),
+		ReferenceEnrolment: on,
+		HoldbackDays:       s.settingInt(instancesettings.KeyIPFSReferenceHoldbackDays, instancesettings.DefaultIPFSReferenceHoldbackDays),
+	}
+}
+
 // instanceResponse is the public "about this instance" document the frontend
 // app shell reads on load: instance name/description, software, whether signup
 // is open, and operator-provided legal/contact links (empty when unset).
@@ -371,6 +400,7 @@ type instanceResponse struct {
 	Homepage      instanceHomepage      `json:"homepage"`
 	Live          instanceLiveConfig    `json:"live"`
 	Search        instanceSearchConfig  `json:"search"`
+	IPFSPlayback  instanceIPFSPlayback  `json:"ipfs_playback"`
 }
 
 // handleInstance returns public instance metadata. No auth required; it exposes
@@ -528,6 +558,7 @@ func (s *Server) instanceDocument(ctx context.Context) instanceResponse {
 			PersonalizedRecommendationsEnabled: s.instancePersonalizedRecs(),
 			SearchHistoryEnabled:               s.instanceSearchHistoryEnabled(),
 		},
+		IPFSPlayback: s.instanceIPFSPlaybackBlock(),
 	}
 }
 
