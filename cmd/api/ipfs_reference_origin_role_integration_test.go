@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"slices"
@@ -45,7 +46,7 @@ func originMemberDSN(t *testing.T, adminDSN string) string {
 			t.Fatalf("%s: %v", strings.SplitN(sql, " PASSWORD", 2)[0], err)
 		}
 	}
-	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP ROLE IF EXISTS `+login) })
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP OWNED BY `+login+`; DROP ROLE IF EXISTS `+login) })
 	u, err := url.Parse(adminDSN)
 	if err != nil || u.Scheme == "" {
 		t.Fatalf("DATABASE_URL must be a postgres:// URL for this test (err=%v)", err)
@@ -210,19 +211,33 @@ func TestIPFSReferenceOriginBudgetIsAddOnly(t *testing.T) {
 	}
 }
 
-// The seeding (api-like) credential is refused with the role to use instead;
-// a member passes in TestIPFSReferenceOriginStartsWithOnlyItsVariables.
+// The owner, a non-member and a member that can write the ledger are refused;
+// a plain member starts in TestIPFSReferenceOriginStartsWithOnlyItsVariables.
 func TestIPFSReferenceOriginRefusesBroadCredentials(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		t.Skip("DATABASE_URL not set; skipping ipfs-reference-origin integration test")
 	}
-	env := map[string]string{"DATABASE_URL": dsn, "IPFS_REFERENCE_ORIGIN_ADDR": "127.0.0.1:8785",
-		"STORAGE_BACKEND": "local", "STORAGE_LOCAL_ROOT": t.TempDir()}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	err := runIPFSReferenceOriginWith(ctx, func(k string) (string, bool) { v, ok := env[k]; return v, ok })
-	if err == nil || !strings.Contains(err.Error(), originGroupRole) {
-		t.Fatalf("origin with a broad credential: err=%v, want a refusal naming %s", err, originGroupRole)
+	outside, writer := originMemberDSN(t, dsn), originMemberDSN(t, dsn)
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(context.Background()) }()
+	for sql, member := range map[string]string{`REVOKE ` + originGroupRole + ` FROM %s`: outside, `GRANT INSERT ON ipfs_reference_pins TO %s`: writer} {
+		u, _ := url.Parse(member)
+		if _, err := admin.Exec(ctx, fmt.Sprintf(sql, pgx.Identifier{u.User.Username()}.Sanitize())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for want, d := range map[string]string{"owns": dsn, "does not inherit": outside, "can write the reference ledger": writer} {
+		env := map[string]string{"DATABASE_URL": d, "IPFS_REFERENCE_ORIGIN_ADDR": "127.0.0.1:8785",
+			"STORAGE_BACKEND": "local", "STORAGE_LOCAL_ROOT": t.TempDir()}
+		err := runIPFSReferenceOriginWith(ctx, func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "member of "+originGroupRole) {
+			t.Errorf("origin as %q: err=%v, want a refusal (%s) naming %s", want, err, want, originGroupRole)
+		}
 	}
 }

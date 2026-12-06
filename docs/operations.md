@@ -1829,8 +1829,9 @@ Least privilege:
     owner's rights, so the role needs no grant on the tables behind it;
   - `SELECT` on `ipfs_reference_budget_days`, written only through `EXECUTE`
     on `ipfs_reference_origin_add_budget_bytes`, which adds a delta >= 0 to
-    today's (UTC) `enrolment` or `gateway` count. It cannot lower, reset or
-    insert a count, nor touch `swarm`; overcounting can only tighten the cap;
+    today's (UTC) `enrolment` or `gateway` count, creating the row if needed.
+    It cannot set or lower a count, nor touch `swarm`; overcounting can only
+    tighten the cap;
   - `SELECT` on `instance_settings` and `settings_version` (the two limits, and
     the counter that says when to re-read them);
   - `USAGE` on schema `public` and `CONNECT` on the database.
@@ -1840,10 +1841,12 @@ Least privilege:
   that list. Roles are cluster-wide, so 0203 grants to an existing role of
   that name unchecked. 0204 checks it once: if it can log in, has any attribute
   (`SUPERUSER`, `CREATEDB`, ...) or belongs to another role, every grant above
-  is revoked in this database with a `WARNING`, and the origin never listens.
-  Fix the role, then re-run 0203's and 0204's grants by hand. At start-up the
-  origin also refuses a login that can read `users` or owns (or may act as the
-  owner of) anything in `public`: the api's, the migrator's or a superuser's.
+  is revoked in this database with a `WARNING` (the table revokes protect;
+  `PUBLIC` usually still grants `USAGE` and `CONNECT`), so the origin never
+  listens. Fix the role and re-run 0203's and 0204's grants by hand. At start-up
+  the origin refuses a login that owns (or may act as the owner of) anything in
+  `public`, can write the ledger or counters, can read `users`, or does not
+  inherit the group.
 
   Create the login yourself, as a superuser or the migrating user, and keep its
   password out of the repo:

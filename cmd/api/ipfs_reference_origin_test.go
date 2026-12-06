@@ -271,23 +271,3 @@ func TestIPFSReferenceOriginServerTimeouts(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
-
-// roleRow answers checkOriginDatabaseRole's query: the user and why it is refused.
-type roleRow struct{ why *string }
-
-func (r roleRow) QueryRow(context.Context, string, ...any) pgx.Row { return r }
-func (r roleRow) Scan(d ...any) error {
-	*d[0].(*string), *d[1].(**string) = "vidra", r.why
-	return nil
-}
-
-func TestCheckOriginDatabaseRoleRefusesBroadCredentials(t *testing.T) {
-	if err := checkOriginDatabaseRole(context.Background(), roleRow{}); err != nil {
-		t.Fatalf("a member of the group role was refused: %v", err)
-	}
-	why := "can read the users table"
-	err := checkOriginDatabaseRole(context.Background(), roleRow{&why})
-	if err == nil || !strings.Contains(err.Error(), `"vidra" `+why) || !strings.Contains(err.Error(), "member of "+originGroupRole) {
-		t.Fatalf("broad credential: err=%v, want a refusal naming the user, the reason and %s", err, originGroupRole)
-	}
-}

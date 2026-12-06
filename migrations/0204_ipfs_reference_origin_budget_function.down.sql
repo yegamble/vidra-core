@@ -1,5 +1,4 @@
--- Back to 0203's direct counter writes, only for a role that still holds
--- 0203's SELECT: one the up stripped as unsafe stays stripped.
+-- Back to 0203's counter writes, unless the up stripped the role as unsafe.
 DO $migration$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vidra_ipfs_reference_origin')

@@ -323,7 +323,6 @@ func TestIPFSReferenceOriginFlushesBudget(t *testing.T) {
 
 // The subcommand starts and serves with only the origin's own variables set,
 // and asks for no other: no signing key, encryption keys, mail, OAuth or Redis.
-// It connects as a member of its group role, the only login it accepts.
 func TestIPFSReferenceOriginStartsWithOnlyItsVariables(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {

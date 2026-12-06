@@ -49,25 +49,27 @@ type referenceLedger interface {
 	AddReferenceOriginBudgetBytes(ctx context.Context, arg sqlcgen.AddReferenceOriginBudgetBytesParams) (int64, error)
 }
 
-// originGroupRole is the NOLOGIN group (migrations 0203, 0204) whose member
-// the origin must connect as.
+// originGroupRole is the NOLOGIN group (0203, 0204) the origin's login joins.
 const originGroupRole = "vidra_ipfs_reference_origin"
 
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// checkOriginDatabaseRole refuses a user that can read users or owns (or may
-// act as the owner of) a relation: the api's or migrating user's credentials,
-// or a superuser, which would make the group role's narrow grants moot.
+// checkOriginDatabaseRole refuses any login broader than, or outside, the group
+// (the api's, the migrator's, a superuser's, a write-all role's).
 func checkOriginDatabaseRole(ctx context.Context, db rowQuerier) error {
 	var who string
 	var why *string
 	if err := db.QueryRow(ctx, `SELECT current_user::text, CASE
 		WHEN EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname = 'public' AND pg_has_role(c.relowner, 'MEMBER')) THEN 'owns (or may act as the owner of) tables'
+		WHEN EXISTS (SELECT 1 FROM unnest(ARRAY['ipfs_reference_pins', 'ipfs_reference_objects', 'ipfs_reference_budget_days']) t
+			WHERE has_table_privilege(to_regclass('public.' || t), 'INSERT,UPDATE,DELETE')) THEN 'can write the reference ledger or byte counters'
 		WHEN has_table_privilege(to_regclass('public.users'), 'SELECT')
-			OR has_any_column_privilege(to_regclass('public.users'), 'SELECT') THEN 'can read the users table' END`).Scan(&who, &why); err != nil {
+			OR has_any_column_privilege(to_regclass('public.users'), 'SELECT') THEN 'can read the users table'
+		WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1 AND pg_has_role(oid, 'USAGE'))
+			THEN 'does not inherit ' || $1 END`, originGroupRole).Scan(&who, &why); err != nil {
 		return fmt.Errorf("database: checking the origin's role: %w", err)
 	}
 	if why == nil {

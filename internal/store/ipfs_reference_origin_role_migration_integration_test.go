@@ -101,7 +101,7 @@ func TestMigration0204OriginRoleHardening(t *testing.T) {
 	if got := privs(group); got != "select,execute" {
 		t.Fatalf("after 0204 up the group role holds %q, want select,execute", got)
 	}
-	run(up, group) // a second run must be a no-op, not an error
+	run(up, group) // re-running is a no-op
 	if run(down, group); privs(group) != "select,write" {
 		t.Fatalf("after 0204 down the group role holds %q, want 0203's select,write", privs(group))
 	}

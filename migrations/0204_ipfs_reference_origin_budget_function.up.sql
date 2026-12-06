@@ -31,8 +31,7 @@ $fn$;
 REVOKE ALL ON FUNCTION public.ipfs_reference_origin_add_budget_bytes(text, bigint) FROM PUBLIC;
 
 DO $migration$
-DECLARE
-  r pg_roles%ROWTYPE;
+DECLARE r pg_roles%ROWTYPE;
 BEGIN
   SELECT * INTO r FROM pg_roles WHERE rolname = 'vidra_ipfs_reference_origin';
   IF NOT FOUND THEN
@@ -42,6 +41,7 @@ BEGIN
      OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN
     REVOKE ALL ON ipfs_reference_objects, ipfs_reference_pins, ipfs_public_reference_videos,
       instance_settings, settings_version, ipfs_reference_budget_days FROM vidra_ipfs_reference_origin;
+    -- Moot while PUBLIC holds USAGE and CONNECT; the table revokes protect.
     REVOKE USAGE ON SCHEMA public FROM vidra_ipfs_reference_origin;
     EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM vidra_ipfs_reference_origin', current_database());
     RAISE WARNING 'role vidra_ipfs_reference_origin can log in, holds an elevated attribute or belongs to another role, so its grants were revoked and the ipfs-reference-origin will not start; make it NOLOGIN with no attributes or memberships, then grant it as docs/operations.md, "Reference origin", says';
