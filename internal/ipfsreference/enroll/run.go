@@ -34,8 +34,17 @@ import (
 // cancelled, its reads are unfenced, and so is its enrolment budget charge (the
 // bytes were read; refusing the charge would undercount the cap). The bump
 // itself runs on the lock's own session and only while it holds the lock, so a
-// holder whose session died cannot bump over its successor. Sweeper.Pass takes
-// the epoch, but its node actions need their own guard before Withdraw is set.
+// holder whose session died cannot bump over its successor.
+//
+// Sweeper.Pass re-confirms the lock and the epoch before each unpin and each
+// block/rm batch (Sweeper.guard), so a deposed sweep stops at its next check.
+// The one call already past the check has no duration bound: the client has no
+// timeout of its own, and cancelling the pass only drops the connection, not
+// work the node has started. That is accepted because the call was issued
+// while this process held the lock and the epoch, and it only removes the pin
+// or blocks of a row already withdrawing, which the next holder would remove
+// too; the one hazard, removing a block a successor's add has just stored, is
+// narrowed (not closed) by Settle, which the successor waits before any add.
 const LockKey int32 = 2
 
 // Lock is the single-enroller lock (*leaderlock.Elector).

@@ -1,7 +1,9 @@
 package enroll
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -35,11 +37,20 @@ const (
 // blockRmBatch bounds one block/rm call.
 const blockRmBatch = 256
 
+// MaxHealPerPass bounds how many pinned rows one sweep withdraws to heal a
+// shared block. A healed video did nothing wrong and the enroller re-reads its
+// whole tree (charged to the enrolment budget like any enrolment), so a large
+// overlap is spread over passes; the withdrawn video waits withdrawing. Rows
+// sharing the withdrawn root count against it but are never held back: the
+// one pin both used is already gone.
+const MaxHealPerPass = 4
+
 // SweepLedger is the slice of the generated queries the sweep uses.
 type SweepLedger interface {
 	ListReferencePinsByState(ctx context.Context, arg sqlcgen.ListReferencePinsByStateParams) ([]sqlcgen.IpfsReferencePin, error)
 	ListReferencePinsLeavingGate(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
-	ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
+	ListEnrollingReferencePinsWithRoot(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
+	ListHeldReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
 	SetReferencePinState(ctx context.Context, arg sqlcgen.SetReferencePinStateParams) (int64, error)
 	ReferenceEnrollEpochHeld(ctx context.Context, epoch int64) (bool, error)
 }
@@ -54,12 +65,19 @@ type SweepNode interface {
 }
 
 type Sweeper struct {
-	l     SweepLedger
-	n     SweepNode
-	epoch int64 // set per pass
+	l       SweepLedger
+	n       SweepNode
+	lock    Lock
+	maxHeal int
+	rmBatch int
+	epoch   int64 // set per pass
 }
 
-func NewSweeper(l SweepLedger, n SweepNode) *Sweeper { return &Sweeper{l: l, n: n} }
+// NewSweeper builds the sweep. lock is the single-enroller lock the loop holds:
+// the sweep re-confirms it before every destructive node call.
+func NewSweeper(l SweepLedger, n SweepNode, lock Lock) *Sweeper {
+	return &Sweeper{l: l, n: n, lock: lock, maxHeal: MaxHealPerPass, rmBatch: blockRmBatch}
+}
 
 // SweepReport is what one sweep did. Pending rows stay withdrawing and are
 // retried next pass; Healed rows were withdrawn to repair a shared block.
@@ -67,19 +85,34 @@ type SweepReport struct {
 	Withdrawn, Pending, Healed int
 }
 
-// Pass moves up to batch pinned rows that left the gate to withdrawing, then
-// withdraws up to batch withdrawing rows (and any row it heals on the way).
+// Pass moves up to batch pinned rows that left the gate, and up to batch
+// enrolments interrupted after recording a root, to withdrawing, then withdraws
+// up to batch withdrawing rows (and up to maxHeal rows it heals on the way).
 // epoch is the lock tenure's fencing token (Loop.Fence): a fenced state change
-// ends the sweep with ErrFenced. Its node calls are not fenced (LockKey).
+// ends the sweep with ErrFenced. Node calls are not fenced (LockKey); guard
+// re-checks the lock and the epoch before each destructive one.
 func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepReport, error) {
 	var rep SweepReport
-	s = &Sweeper{l: s.l, n: s.n, epoch: epoch}
+	s = &Sweeper{l: s.l, n: s.n, lock: s.lock, maxHeal: s.maxHeal, rmBatch: s.rmBatch, epoch: epoch}
 	leaving, err := s.l.ListReferencePinsLeavingGate(ctx, batch)
 	if err != nil {
 		return rep, fmt.Errorf("withdraw: leaving: %w", err)
 	}
 	for _, p := range leaving {
 		if _, err := s.set(ctx, p.ID, "pinned", "withdrawing", CodeLeftGate); err != nil {
+			return rep, err
+		}
+	}
+	// The sweep runs under the single-enroller lock and never beside a pass, so
+	// an enrolling row with a root is a leftover of an interrupted one (its
+	// blocks, even a pin, may be on the node). Enroller.Pass would withdraw it
+	// too (failInterrupted); taking it here does not wait for that.
+	interrupted, err := s.l.ListEnrollingReferencePinsWithRoot(ctx, batch)
+	if err != nil {
+		return rep, fmt.Errorf("withdraw: interrupted: %w", err)
+	}
+	for _, p := range interrupted {
+		if _, err := s.set(ctx, p.ID, "enrolling", "withdrawing", CodeInterrupted); err != nil {
 			return rep, err
 		}
 	}
@@ -98,21 +131,37 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 		if err != nil {
 			return rep, err
 		}
-		for _, h := range append(heal, same...) {
+		// Oldest rows first, so the cap's choice does not depend on map order.
+		slices.SortFunc(heal, func(x, y sqlcgen.IpfsReferencePin) int { return cmp.Compare(x.ID, y.ID) })
+		if room := max(s.maxHeal-rep.Healed, 0); len(heal) > room {
+			// p keeps its shared_block code and stays withdrawing for a later pass.
+			heal = heal[:room]
+		}
+		retry := false
+		for i, h := range append(heal, same...) {
 			if moved, err := s.set(ctx, h.ID, "pinned", "withdrawing", CodeSharedBlock); err != nil {
 				return rep, err
 			} else if moved {
 				rep.Healed++
 				h.State, h.LastErrorCode = "withdrawing", CodeSharedBlock
-				queue = append(queue, h)
+				queue, retry = append(queue, h), retry || i < len(heal)
 			}
+		}
+		rows := append([]sqlcgen.IpfsReferencePin{p}, same...)
+		if retry && code == CodeSharedBlock {
+			// Kubo names one "pinned via" root per refused block, and a healed
+			// row re-added before the block is gone borrows it through p's URL
+			// again. So p retries its refused blocks after the healed rows, in
+			// this pass: each retry follows a new heal, so at most maxHeal.
+			delete(done, p.ID)
+			queue, rows = append(queue, p), same
 		}
 		to, reason := "withdrawn", p.LastErrorCode
 		if code != "" {
 			to, reason = "withdrawing", code
 		}
 		// A row with the same root has exactly this DAG: it ends with this one.
-		for _, row := range append([]sqlcgen.IpfsReferencePin{p}, same...) {
+		for _, row := range rows {
 			if row.ID != p.ID {
 				done[row.ID], reason = true, CodeSharedBlock
 			}
@@ -130,17 +179,32 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 }
 
 // withdraw removes p's pin and blocks. It returns the pinned rows to heal
-// (they read a block through p's origin URLs), the pinned rows sharing p's
-// root, and a code when p must stay withdrawing for a retry.
+// (they read a block through the group's origin URLs), the other pinned or
+// withdrawing rows sharing p's root, and a code when p must stay withdrawing.
+//
+// A same-root group is one DAG behind one pin, and a block in it may be stored
+// under any member's URL (whichever added it first). So the group's URLs are
+// all p's own, and the group finishes together: a twin that finished alone
+// would leave a borrower reading through a member's refused URL for good.
 func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (heal, same []sqlcgen.IpfsReferencePin, code string, err error) {
 	root := *p.RootCid
-	if same, err = s.l.ListPinnedReferencePinsByRoot(ctx, root); err != nil {
+	group, err := s.l.ListHeldReferencePinsByRoot(ctx, root)
+	if err != nil {
 		return nil, nil, "", fmt.Errorf("withdraw: same root: %w", err)
+	}
+	owners := []string{p.VideoID.String()}
+	for _, row := range group {
+		if row.ID != p.ID {
+			same, owners = append(same, row), append(owners, row.VideoID.String())
+		}
 	}
 	// Walk before unpinning, while every block is still held.
 	nodes, leaves, err := s.walk(ctx, root)
 	if err != nil {
 		return nil, same, CodeWalkFailed, ctx.Err()
+	}
+	if err := s.guard(ctx); err != nil {
+		return nil, same, "", err
 	}
 	if err := s.n.PinRm(ctx, root); err != nil && !strings.Contains(err.Error(), "not pinned") {
 		return nil, same, CodeUnpinFailed, ctx.Err()
@@ -149,20 +213,24 @@ func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (hea
 	// and the root last: a retry must still be able to walk to every leaf a
 	// failed removal left behind, and a node missing on that walk then means
 	// its whole subtree is already gone.
-	if heal, code, err = s.remove(ctx, p, leaves); err != nil || code != "" {
+	if heal, code, err = s.remove(ctx, owners, leaves); err != nil || code != "" {
 		return heal, same, code, err
 	}
 	slices.Reverse(nodes)
-	heal, code, err = s.remove(ctx, p, nodes)
+	heal, code, err = s.remove(ctx, owners, nodes)
 	return heal, same, code, err
 }
 
 // remove deletes ids from the node in batches. A refusal is done when the
 // block is gone or another root holds it under its own reference; a block
-// another pinned video reads through p's origin URL names that video to heal.
-func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
-	refused := map[string]string{}
-	for batch := range slices.Chunk(ids, blockRmBatch) {
+// another pinned video reads through an owner's origin URL names that video to
+// heal. owners are the video ids of p's same-root group.
+func (s *Sweeper) remove(ctx context.Context, owners []string, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
+	refused, vias := map[string]string{}, map[string]bool{}
+	for batch := range slices.Chunk(ids, s.rmBatch) {
+		if err := s.guard(ctx); err != nil {
+			return nil, "", err
+		}
 		r, err := s.n.BlockRm(ctx, batch)
 		if err != nil {
 			return nil, CodeBlockRmFailed, ctx.Err()
@@ -171,7 +239,6 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 			refused[id] = why
 		}
 	}
-	prefix := ipfsreference.OriginBase + "/v1/references/" + p.VideoID.String() + "/"
 	for id, why := range refused {
 		via, shared := strings.CutPrefix(why, "pinned via ")
 		switch {
@@ -184,8 +251,8 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				code = CodeBlockRmFailed
 				continue
 			}
-			if !slices.ContainsFunc(entries, func(e kubo.FilestoreEntry) bool { return strings.HasPrefix(e.FilePath, prefix) }) {
-				continue // the other video's own copy or reference: not p's to remove
+			if !slices.ContainsFunc(entries, func(e kubo.FilestoreEntry) bool { return owned(e.FilePath, owners) }) {
+				continue // the other video's own copy or reference: not the group's to remove
 			}
 			// The other video reads this block through p's URL, which the origin
 			// now refuses: withdraw it too, so the enroller re-adds it with its
@@ -194,7 +261,11 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				code = CodeBlockRmFailed
 				continue
 			}
-			rows, err := s.l.ListPinnedReferencePinsByRoot(ctx, via)
+			if vias[via] {
+				continue // one lookup per root: its rows are already to heal, or none
+			}
+			vias[via] = true
+			rows, err := s.l.ListHeldReferencePinsByRoot(ctx, via)
 			if err != nil {
 				return nil, "", fmt.Errorf("withdraw: pinned via: %w", err)
 			}
@@ -204,12 +275,24 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				}
 				continue
 			}
-			heal, code = append(heal, rows...), CodeSharedBlock
+			code = CodeSharedBlock // a withdrawing row there removes its own pin; wait for it
+			for _, row := range rows {
+				if row.State == "pinned" {
+					heal = append(heal, row)
+				}
+			}
 		default:
 			code = CodeBlockRmFailed
 		}
 	}
 	return heal, code, nil
+}
+
+// owned reports whether a filestore path is one of the owners' origin URLs.
+func owned(path string, owners []string) bool {
+	return slices.ContainsFunc(owners, func(v string) bool {
+		return strings.HasPrefix(path, ipfsreference.OriginBase+"/v1/references/"+v+"/")
+	})
 }
 
 // walk lists root's DAG one dag-pb node at a time and never opens a raw leaf.
@@ -248,6 +331,23 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 // other failure, whatever its text, is not proof the block is gone.
 func missing(msg, id string) bool {
 	return strings.HasSuffix(msg, "could not find "+id)
+}
+
+// guard runs before every destructive node call: the pass is still live, this
+// process still holds the lock on its session, and the epoch is still this
+// tenure's. A deposed enroller stops before its next unpin or block removal;
+// the row stays withdrawing for the holder that replaced it.
+func (s *Sweeper) guard(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.lock == nil {
+		return errLockLost
+	}
+	if held, err := s.lock.ConfirmHeld(ctx); err != nil || !held {
+		return errors.Join(errLockLost, err)
+	}
+	return fenced(ctx, s.l, s.epoch)
 }
 
 // set is a compare-and-set over SetReferencePinState; a stale view moves

@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -31,12 +32,28 @@ func (f *fakeLedger) ListReferencePinsLeavingGate(_ context.Context, lim int32) 
 	return out, nil
 }
 
-func (f *fakeLedger) ListPinnedReferencePinsByRoot(_ context.Context, root string) ([]sqlcgen.IpfsReferencePin, error) {
+func (f *fakeLedger) ListHeldReferencePinsByRoot(_ context.Context, root string) ([]sqlcgen.IpfsReferencePin, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rootLookups == nil {
+		f.rootLookups = map[string]int{}
+	}
+	f.rootLookups[root]++
+	var out []sqlcgen.IpfsReferencePin
+	for _, p := range f.sorted() {
+		if (p.State == "pinned" || p.State == "withdrawing") && p.RootCid != nil && *p.RootCid == root {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeLedger) ListEnrollingReferencePinsWithRoot(_ context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []sqlcgen.IpfsReferencePin
 	for _, p := range f.sorted() {
-		if p.State == "pinned" && p.RootCid != nil && *p.RootCid == root {
+		if p.State == "enrolling" && p.RootCid != nil && int32(len(out)) < lim {
 			out = append(out, *p)
 		}
 	}
@@ -81,7 +98,9 @@ func cidOf(codec byte, label string) string {
 
 // add enrols a tree for video: one file per element of files, each a dag-pb
 // node over raw leaves named by their content, wrapped in one directory, and
-// pins it. It returns the root and records it on the video's pinned row.
+// pins it. It returns the root and records it on the video's pinned row (the
+// re-armed one when the video already has a row). A block already stored keeps
+// the URL of the video that added it first, as Kubo does.
 func (k *fakeKubo) add(l *fakeLedger, video uuid.UUID, files ...[]string) string {
 	var fileNodes []string
 	for _, leaves := range files {
@@ -100,6 +119,10 @@ func (k *fakeKubo) add(l *fakeLedger, video uuid.UUID, files ...[]string) string
 	}
 	root := cidOf(0x70, strings.Join(fileNodes, ","))
 	k.blocks[root], k.links[root], k.pins[root] = "", fileNodes, true
+	if p := l.find(video, dir(video, 1)+"master.m3u8"); p != nil {
+		p.State, p.RootCid = "pinned", &root
+		return root
+	}
 	l.nextID++
 	l.pins[l.nextID] = &sqlcgen.IpfsReferencePin{ID: l.nextID, VideoID: video, MasterKey: dir(video, 1) + "master.m3u8",
 		State: "pinned", RootCid: &root}
@@ -135,7 +158,8 @@ func (k *fakeKubo) via(id string) string {
 	reach = func(node string) bool {
 		return node == id || slices.ContainsFunc(k.links[node], reach)
 	}
-	for root := range k.pins {
+	// Deterministic: the same refusal names the same root every time.
+	for _, root := range slices.Sorted(maps.Keys(k.pins)) {
 		if reach(root) {
 			return root
 		}

@@ -273,8 +273,9 @@ ORDER BY updated_at, id
 LIMIT $1::integer
 `
 
-// Enrolments that named a root but never reached pinned: the sweep withdraws
-// any whose video has left the eligibility view.
+// Enrolments that named a root but never reached pinned. The sweep runs under
+// the single-enroller lock, never beside a pass, so each is the leftover of an
+// interrupted one: it withdraws every such row, in the view or not.
 func (q *Queries) ListEnrollingReferencePinsWithRoot(ctx context.Context, lim int32) ([]IpfsReferencePin, error) {
 	rows, err := q.db.Query(ctx, listEnrollingReferencePinsWithRoot, lim)
 	if err != nil {
@@ -314,17 +315,20 @@ func (q *Queries) ListEnrollingReferencePinsWithRoot(ctx context.Context, lim in
 	return items, nil
 }
 
-const listPinnedReferencePinsByRoot = `-- name: ListPinnedReferencePinsByRoot :many
+const listHeldReferencePinsByRoot = `-- name: ListHeldReferencePinsByRoot :many
 SELECT id, video_id, master_key, state, root_cid, chunker, chunk_size, cid_version, raw_leaves, wrap_with_directory, bytes, objects, last_error_code, enrolled_at, withdrawal_started_at, withdrawn_at, created_at, updated_at FROM ipfs_reference_pins
-WHERE root_cid = $1::text AND state = 'pinned'
+WHERE root_cid = $1::text AND state IN ('pinned', 'withdrawing')
 ORDER BY id
 `
 
-// Pinned rows whose root is root_cid. Two videos with byte-identical trees
-// have the same root, and the node holds one pin for it; a block the node
-// refuses to remove reports the root it is "pinned via".
-func (q *Queries) ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]IpfsReferencePin, error) {
-	rows, err := q.db.Query(ctx, listPinnedReferencePinsByRoot, rootCid)
+// Pinned or withdrawing rows (their blocks may be on the node) whose root is
+// root_cid. Two videos with byte-identical trees have the same root, and the
+// node holds one pin for it; a block the node refuses to remove reports the
+// root it is "pinned via". enrolling rows are left out: a rooted one is a
+// leftover of an interrupted pass, and the sweep moves up to a batch of them
+// to withdrawing before it removes anything, so they join the group then.
+func (q *Queries) ListHeldReferencePinsByRoot(ctx context.Context, rootCid string) ([]IpfsReferencePin, error) {
+	rows, err := q.db.Query(ctx, listHeldReferencePinsByRoot, rootCid)
 	if err != nil {
 		return nil, err
 	}
