@@ -31,7 +31,7 @@ type originFixture struct {
 	t     *testing.T
 	ctx   context.Context
 	st    *store.Store
-	blobs storage.Backend
+	blobs *storage.Local
 	base  string
 }
 
