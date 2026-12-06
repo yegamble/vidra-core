@@ -198,3 +198,31 @@ SELECT EXISTS (
 SELECT EXISTS (SELECT 1 FROM ipfs_reference_pins
                WHERE master_key = sqlc.arg(master_key)::text AND video_id <> sqlc.arg(video_id)::uuid
                  AND state IN ('enrolling', 'pinned', 'withdrawing'))::boolean AS in_use;
+
+-- name: ListReferencePinsLeavingGate :many
+-- Pinned rows the withdrawal sweep must take: the (video, generation) has left
+-- the 0194 eligibility view (private, unpublished, blocked, owner banned or
+-- gone, the video deleted, a new generation, ...). Moderator actions reach the
+-- view. The rest of the candidates gate is left out on purpose:
+--   - hold-back: a pinned video already waited, and an admin raising K must
+--     not withdraw what is already enrolled;
+--   - open reports: any user, or a federated Flag activity, can file one, so a
+--     report trigger would let anyone force a withdrawal and a full re-read
+--     against the daily budget, while a pinned video exposes nothing the public
+--     HLS path does not already serve (swarm and routing are off). Whether a
+--     post-enrolment report should withdraw is an open owner question, to be
+--     raised again before swarm announcement is ever enabled.
+SELECT p.* FROM ipfs_reference_pins p
+WHERE p.state = 'pinned'
+  AND NOT EXISTS (SELECT 1 FROM ipfs_public_reference_videos e
+                  WHERE e.video_id = p.video_id AND e.master_key = p.master_key)
+ORDER BY p.updated_at, p.id
+LIMIT sqlc.arg(lim)::integer;
+
+-- name: ListPinnedReferencePinsByRoot :many
+-- Pinned rows whose root is root_cid. Two videos with byte-identical trees
+-- have the same root, and the node holds one pin for it; a block the node
+-- refuses to remove reports the root it is "pinned via".
+SELECT * FROM ipfs_reference_pins
+WHERE root_cid = sqlc.arg(root_cid)::text AND state = 'pinned'
+ORDER BY id;
