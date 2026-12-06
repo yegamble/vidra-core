@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,11 +35,14 @@ func TestIPFSReferenceLedger(t *testing.T) {
 		VALUES ($1, 'ref', 'public', 'published', 1) RETURNING id`, channelID).Scan(&videoID); err != nil {
 		t.Fatal(err)
 	}
-	masterKey := "streaming-playlists/" + videoID.String() + "/r1/master.m3u8"
-	if _, err := st.Pool.Exec(ctx, `INSERT INTO streaming_playlists (video_id, master_key, state, format)
-		VALUES ($1, $2, 'ready', 'cmaf')`, videoID, masterKey); err != nil {
-		t.Fatal(err)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
 	}
+	masterKey := "streaming-playlists/" + videoID.String() + "/r1/master.m3u8"
+	exec(`INSERT INTO streaming_playlists (video_id, master_key, state, format) VALUES ($1, $2, 'ready', 'cmaf')`, videoID, masterKey)
 	// No FK to videos, so the user cascade does not reach the ledger.
 	t.Cleanup(func() {
 		_, _ = st.Pool.Exec(context.Background(), `DELETE FROM ipfs_reference_pins WHERE video_id = $1`, videoID)
@@ -47,18 +51,15 @@ func TestIPFSReferenceLedger(t *testing.T) {
 	params := sqlcgen.InsertReferencePinParams{VideoID: videoID, MasterKey: masterKey,
 		Chunker: "size-1048576", ChunkSize: 1 << 20, CidVersion: 1, RawLeaves: true, WrapWithDirectory: true}
 	pin, err := q.InsertReferencePin(ctx, params)
-	if err != nil {
-		t.Fatalf("insert pin: %v", err)
-	}
-	if pin.State != "enrolling" || pin.Chunker != "size-1048576" || pin.ChunkSize != 1<<20 {
-		t.Fatalf("pin = %+v", pin)
+	if err != nil || pin.State != "enrolling" || pin.Chunker != "size-1048576" || pin.ChunkSize != 1<<20 {
+		t.Fatalf("insert pin = %+v err=%v", pin, err)
 	}
 	if _, err := q.InsertReferencePin(ctx, params); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("duplicate insert err = %v, want ErrNoRows", err)
 	}
 	oid := "oid-" + uuid.NewString()
 	n, err := q.InsertReferenceObject(ctx, sqlcgen.InsertReferenceObjectParams{Oid: oid, PinID: pin.ID,
-		RelPath: "master.m3u8", ObjectKey: masterKey, Size: 42, Sha256: sha256Zero})
+		RelPath: "master.m3u8", ObjectKey: masterKey, Size: 42, Sha256: strings.Repeat("0", 64)})
 	if err != nil || n != 1 {
 		t.Fatalf("insert object n=%d err=%v", n, err)
 	}
@@ -76,15 +77,11 @@ func TestIPFSReferenceLedger(t *testing.T) {
 	}
 
 	// Leaving the eligibility view revokes approval at once, before any sweep.
-	if _, err := st.Pool.Exec(ctx, `UPDATE videos SET privacy = 'private' WHERE id = $1`, videoID); err != nil {
-		t.Fatal(err)
-	}
+	exec(`UPDATE videos SET privacy = 'private' WHERE id = $1`, videoID)
 	if approved() {
 		t.Fatal("approved an object of a video that left ipfs_public_reference_videos")
 	}
-	if _, err := st.Pool.Exec(ctx, `UPDATE videos SET privacy = 'public' WHERE id = $1`, videoID); err != nil {
-		t.Fatal(err)
-	}
+	exec(`UPDATE videos SET privacy = 'public' WHERE id = $1`, videoID)
 
 	// The state change is compare-and-set: a stale writer moves nothing.
 	set := func(from, to string) int64 {
@@ -102,7 +99,8 @@ func TestIPFSReferenceLedger(t *testing.T) {
 		RootCid: "bafyroot", Bytes: 42, Objects: 1}); err != nil || n != 1 {
 		t.Fatalf("mark pinned n=%d err=%v", n, err)
 	}
-	got, err := q.PinnedReferenceForVideo(ctx, sqlcgen.PinnedReferenceForVideoParams{VideoID: videoID, MasterKey: masterKey})
+	lookup := sqlcgen.PinnedReferenceForVideoParams{VideoID: videoID, MasterKey: masterKey}
+	got, err := q.PinnedReferenceForVideo(ctx, lookup)
 	if err != nil || got.RootCid == nil || *got.RootCid != "bafyroot" {
 		t.Fatalf("pinned lookup = %+v err=%v", got, err)
 	}
@@ -112,7 +110,7 @@ func TestIPFSReferenceLedger(t *testing.T) {
 	if set("pinned", "withdrawing") != 1 || approved() {
 		t.Fatal("a withdrawing pin is still approved")
 	}
-	if _, err := q.PinnedReferenceForVideo(ctx, sqlcgen.PinnedReferenceForVideoParams{VideoID: videoID, MasterKey: masterKey}); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.PinnedReferenceForVideo(ctx, lookup); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("withdrawing pin still offered for playback: %v", err)
 	}
 	withdrawing, err := q.ListReferencePinsByState(ctx, sqlcgen.ListReferencePinsByStateParams{State: "withdrawing", Lim: 1000})
@@ -151,17 +149,10 @@ func TestIPFSReferenceLedger(t *testing.T) {
 		t.Fatal("the budget upsert did not add")
 	}
 	today, err := q.ReferenceBudgetToday(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range today {
-		if r.Consumer == "enrolment" && r.Bytes != before+15 {
-			t.Fatalf("today enrolment = %d, want %d", r.Bytes, before+15)
-		}
+	if err != nil || len(today) == 0 || today[0].Consumer != "enrolment" || today[0].Bytes != before+15 {
+		t.Fatalf("today = %+v err=%v, want enrolment first at %d", today, err, before+15)
 	}
 }
-
-const sha256Zero = "0000000000000000000000000000000000000000000000000000000000000000"
 
 func containsPin(rows []sqlcgen.IpfsReferencePin, id int64) bool {
 	for _, r := range rows {
