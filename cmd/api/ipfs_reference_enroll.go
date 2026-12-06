@@ -36,9 +36,6 @@ const enrollBatch = 25
 // enrollLockCheck is how often the enroller's elector checks its lock session.
 const enrollLockCheck = 2 * time.Second
 
-// heartbeatRoleEnroll is this process's role on the admin status page (0205).
-const heartbeatRoleEnroll = "ipfs-reference-enroll"
-
 func runIPFSReferenceEnroll(args []string) error {
 	if len(args) > 0 {
 		return fmt.Errorf("takes no arguments (got %q); usage: api %s", args[0], ipfsReferenceEnrollUsage)
@@ -88,7 +85,8 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 		return err
 	}
 	heartbeat := processheartbeat.NewWriter(q, poller, processheartbeat.Config{
-		Role: heartbeatRoleEnroll, Version: version.Version, Commit: version.Commit})
+		Role:    processheartbeat.RoleIPFSReferenceEnroller, // allowed by migration 0205
+		Version: version.Version, Commit: version.Commit})
 	logger.Info("ipfs-reference-enroll starting", "interval", cfg.Interval.String(), "pass_timeout", cfg.PassTimeout.String())
 	// The single-enroller lock: a session-level advisory lock on a pinned
 	// connection, held while this process lives (enroll.LockKey says why a pass
