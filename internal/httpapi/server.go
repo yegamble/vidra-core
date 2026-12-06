@@ -287,8 +287,10 @@ type Server struct {
 	// referencePins reads the verified-IPFS ledger for playback sessions
 	// (ipfs_verified.go); nil, or IPFS_VERIFIED_PLAYBACK off, offers nothing.
 	referencePins referencePinReader
-	metrics       *observability.Metrics
-	media         storage.Backend
+	// referenceLedgerWarn rate-limits the ledger-failure warning.
+	referenceLedgerWarn warnGate
+	metrics             *observability.Metrics
+	media               storage.Backend
 	// pinnedPosters bounds and remembers poster verification (thumbnail_version.go).
 	pinnedPosters pinnedPosterVerifier
 	// mediaPresigner is the RAW primary storage backend when it can mint signed

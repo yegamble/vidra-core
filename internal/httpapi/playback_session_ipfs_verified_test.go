@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -255,5 +258,40 @@ func patchPrivacy(t *testing.T, env playbackSessionEnv, id, privacy string) {
 	t.Helper()
 	if rec := doJSON(env.srv, http.MethodPatch, "/api/v1/videos/"+id, env.owner, `{"privacy":"`+privacy+`"}`); rec.Code != http.StatusOK {
 		t.Fatalf("set privacy=%s = %d; body=%s", privacy, rec.Code, rec.Body.String())
+	}
+}
+
+// TestPlaybackSessionIPFSVerifiedLedgerWarnings: a ledger that keeps failing
+// logs once per interval, not once per session, and reports what it
+// suppressed; a request whose own context is done (the client hung up) is
+// not a ledger fault and logs nothing.
+func TestPlaybackSessionIPFSVerifiedLedgerWarnings(t *testing.T) {
+	env, id, pins := verifiedEnv(t, true)
+	var logs bytes.Buffer
+	env.srv.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	vid := uuid.MustParse(id)
+	key := env.tc.playlists[vid].MasterKey
+	warnings := func() int { return strings.Count(logs.String(), "ipfs_verified: ledger read failed") }
+
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	pins.err = context.Canceled
+	if got := env.srv.sessionIPFSVerified(gone, vid, key); got != nil || warnings() != 0 {
+		t.Fatalf("hung-up request: block=%v warnings=%d, want nil and none; logs=%s", got, warnings(), logs.String())
+	}
+
+	pins.err = context.DeadlineExceeded
+	for range 5 {
+		if got := env.srv.sessionIPFSVerified(context.Background(), vid, key); got != nil {
+			t.Fatalf("failing ledger offered %v", got)
+		}
+	}
+	if warnings() != 1 {
+		t.Fatalf("5 failing sessions logged %d warnings, want 1; logs=%s", warnings(), logs.String())
+	}
+	env.srv.referenceLedgerWarn.next.Store(0) // the interval has passed
+	env.srv.sessionIPFSVerified(context.Background(), vid, key)
+	if warnings() != 2 || !strings.Contains(logs.String(), "suppressed=4") {
+		t.Fatalf("after the interval: warnings=%d, want 2 with suppressed=4; logs=%s", warnings(), logs.String())
 	}
 }

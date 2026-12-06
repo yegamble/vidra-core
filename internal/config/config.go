@@ -962,9 +962,9 @@ type Config struct {
 	IPFSReferenceStatusFile     string
 	IPFSReferencePlaybackSocket string
 	// IPFSVerifiedPlayback lets playback sessions offer a video's pinned root
-	// on this site's own reference node (ipfs_verified). Off by default; only
-	// the reference profile's overlay sets it, because the field is useless
-	// without the same-origin /ipfs/ gateway that profile runs.
+	// on this site's own reference node (ipfs_verified). Off by default. It is
+	// meant to be set with the reference profile (not wired there yet), because
+	// the field is useless without the same-origin /ipfs/ gateway it runs.
 	IPFSVerifiedPlayback bool
 	// IPFSAPIURL is the Kubo RPC address (e.g. http://ipfs:5001). Required when
 	// enabled. IPFSGatewayURL is the public-facing gateway base emitted in API

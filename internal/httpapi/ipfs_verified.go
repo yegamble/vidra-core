@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,12 +64,18 @@ func (s *Server) sessionIPFSVerified(ctx context.Context, id uuid.UUID, masterKe
 	if s.cfg == nil || !s.cfg.IPFSVerifiedPlayback || s.referencePins == nil || masterKey == "" {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, referenceLedgerTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, referenceLedgerTimeout)
 	defer cancel()
-	pin, err := s.referencePins.PinnedReferenceForVideo(ctx, sqlcgen.PinnedReferenceForVideoParams{VideoID: id, MasterKey: masterKey})
+	pin, err := s.referencePins.PinnedReferenceForVideo(readCtx, sqlcgen.PinnedReferenceForVideoParams{VideoID: id, MasterKey: masterKey})
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) && s.logger != nil {
-			s.logger.WarnContext(ctx, "ipfs_verified: ledger read failed; session served without it", "video_id", id, "err", err)
+		// A request whose own context is done (the client hung up) is not a
+		// ledger fault. A slow or broken ledger fails every session at once, so
+		// it is reported once per interval with a count, not once per session.
+		if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil && s.logger != nil {
+			if ok, suppressed := s.referenceLedgerWarn.allow(time.Now()); ok {
+				s.logger.WarnContext(ctx, "ipfs_verified: ledger read failed; sessions served without it",
+					"err", err, "suppressed", suppressed)
+			}
 		}
 		return nil
 	}
@@ -89,6 +96,26 @@ func (s *Server) sessionIPFSVerified(ctx context.Context, id uuid.UUID, masterKe
 		Path:        verifiedMasterFile,
 		GatewayPath: ipfsreference.GatewayPathPrefix + root + "/" + verifiedMasterFile,
 	}
+}
+
+// referenceLedgerWarnEvery is the most often a failing ledger is logged.
+const referenceLedgerWarnEvery = time.Minute
+
+// warnGate lets one warning through per interval and counts the rest.
+type warnGate struct {
+	next       atomic.Int64 // unix nanos before which warnings are suppressed
+	suppressed atomic.Int64
+}
+
+// allow reports whether to log now and how many warnings were suppressed
+// since the last one that was.
+func (g *warnGate) allow(now time.Time) (bool, int64) {
+	n := g.next.Load()
+	if now.UnixNano() < n || !g.next.CompareAndSwap(n, now.Add(referenceLedgerWarnEvery).UnixNano()) {
+		g.suppressed.Add(1)
+		return false, 0
+	}
+	return true, g.suppressed.Swap(0)
 }
 
 // frozenAddParams reports whether a row was added under today's frozen
