@@ -9,6 +9,11 @@
 // The origin URL form matters as much as the add parameters: Kubo records the
 // URL of every nocopy leaf, so moving the origin or reshaping its route also
 // means re-adding every video.
+//
+// The oid derivation (OID) is NOT frozen in that sense. The enroller computes
+// an oid once and records it in the ledger; the origin looks the oid up there
+// and never recomputes it, so a changed derivation affects only enrolments
+// made after the change.
 package ipfsreference
 
 import (
@@ -86,18 +91,28 @@ func OriginURL(videoID, oid string) (string, error) {
 // reach it. The check is on the exact string, not a parsed URL, because two
 // URL parsers disagreeing is the failure this guards against.
 func CheckOriginURL(abspath string) error {
-	rest, ok := strings.CutPrefix(abspath, OriginBase+originRoute)
+	rest, ok := strings.CutPrefix(abspath, OriginBase)
 	if !ok {
 		return ErrInvalidReference
 	}
-	videoID, oid, ok := strings.Cut(rest, "/")
+	_, _, err := ParseOriginPath(rest)
+	return err
+}
+
+// ParseOriginPath splits an origin request target, exactly
+// /v1/references/<video>/<oid>, into its video id and oid. Anything else (an
+// extra segment, a query, a doubled slash, an upper-case id) is refused, so
+// the origin and CheckOriginURL accept the same strings and nothing more.
+func ParseOriginPath(target string) (videoID, oid string, err error) {
+	rest, ok := strings.CutPrefix(target, originRoute)
 	if !ok {
-		return ErrInvalidReference
+		return "", "", ErrInvalidReference
 	}
-	if _, err := OriginURL(videoID, oid); err != nil {
-		return err
+	videoID, oid, ok = strings.Cut(rest, "/")
+	if !ok || !uuidForm.MatchString(videoID) || !hexForm.MatchString(oid) {
+		return "", "", ErrInvalidReference
 	}
-	return nil
+	return videoID, oid, nil
 }
 
 // OID derives the opaque origin id of one object of a playback tree: the
