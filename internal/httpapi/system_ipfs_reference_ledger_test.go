@@ -46,6 +46,9 @@ func ledgerComponent(t *testing.T, on bool, ledger fakeReferenceLedger, fleet fa
 	cfg.IPFSVerifiedPlayback = on
 	srv := ipfsServer(t, cfg, WithReferenceLedgerStatus(ledger), WithProcessFleet(fleet),
 		WithSettingsPoller(fakeSettingsSync{last: time.Now()}))
+	// Pin ffmpeg as found, like the other /admin/system tests: on a runner
+	// without it the ffmpeg component is down and demotes the page.
+	srv.lookPath = ffmpegFound
 	components, healthy := srv.systemComponents(t.Context())
 	// Unreadable heartbeats are settings_sync's own (pre-existing) down.
 	if sync := components["settings_sync"]; fleet.err == nil && sync.Status != "ok" {
