@@ -14,6 +14,7 @@ package leaderlock
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -256,4 +257,133 @@ func TestTwoIntLockSpaceIsSeparateFromTheOneBigintForm(t *testing.T) {
 			"golang-migrate migration could therefore block leader election")
 	}
 	_, _ = b.Exec(ctx, `SELECT pg_advisory_unlock($1, $2)`, class, key)
+}
+
+// lockHolderPID is the backend holding key's advisory lock, as pg_locks sees it.
+func lockHolderPID(t *testing.T, pool *pgxpool.Pool, key int32) int32 {
+	t.Helper()
+	var pid int32
+	if err := pool.QueryRow(context.Background(), `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+		AND classid = $1::int4::oid AND objid = $2::int4::oid AND objsubid = 2`, SingletonCronClass, key).Scan(&pid); err != nil {
+		t.Fatalf("finding the lock holder: %v", err)
+	}
+	return pid
+}
+
+func closedWithin(ch <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// A caller doing work under the lock needs to know when the lock is gone, and
+// must be able to ask the server rather than a cached flag. Killing the lock's
+// session is what a crash or partition looks like from PostgreSQL's side.
+func TestTenureEndsWhenTheLockSessionDies(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// A long interval: only ConfirmHeld can notice the loss here, not verify.
+	e := New(pool, SingletonCronClass, key, t.Name(), quietLogger()).WithInterval(time.Hour)
+	go e.Run(ctx)
+	waitFor(t, "the elector to lead", 5*time.Second, e.IsLeader)
+
+	lost, since, ok := e.Tenure()
+	if !ok || since.IsZero() || closedWithin(lost, 0) {
+		t.Fatalf("tenure = %v, %v, %v; want an open tenure", lost, since, ok)
+	}
+	if held, err := e.ConfirmHeld(ctx); err != nil || !held {
+		t.Fatalf("ConfirmHeld = %v, %v while holding the lock", held, err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, lockHolderPID(t, pool, key)); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := e.ConfirmHeld(ctx); held {
+		t.Fatal("ConfirmHeld = true after the lock's session was terminated")
+	}
+	if !closedWithin(lost, time.Second) || e.IsLeader() {
+		t.Fatal("the tenure did not end when ConfirmHeld found the lock gone")
+	}
+}
+
+// The regular check notices a dead session by itself, and a clean release ends
+// the tenure too.
+func TestTenureEndsOnVerifyAndOnRelease(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	e := newFastElector(t, pool, key)
+	go e.Run(ctx)
+	waitFor(t, "the elector to lead", 5*time.Second, e.IsLeader)
+	lost, _, _ := e.Tenure()
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, lockHolderPID(t, pool, key)); err != nil {
+		t.Fatal(err)
+	}
+	if !closedWithin(lost, 2*time.Second) {
+		t.Fatal("verify did not end the tenure after the lock's session died")
+	}
+	waitFor(t, "the elector to lead again", 5*time.Second, e.IsLeader)
+	lost, _, _ = e.Tenure()
+	cancel()
+	if !closedWithin(lost, 2*time.Second) {
+		t.Fatal("release did not end the tenure")
+	}
+}
+
+// ConfirmHeld runs on its caller's goroutine. If shutdown releases the
+// connection between ConfirmHeld's first look and its query, it must answer
+// "not held", never use the connection the pool already took back.
+func TestConfirmHeldRacingReleaseUsesNoReleasedConnection(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	e := newFastElector(t, pool, key)
+	ran := make(chan struct{})
+	go func() { e.Run(ctx); close(ran) }()
+	waitFor(t, "the elector to lead", 5*time.Second, e.IsLeader)
+
+	paused, resume := make(chan struct{}), make(chan struct{})
+	confirmHeldHook = func() { close(paused); <-resume }
+	defer func() { confirmHeldHook = nil }()
+	type answer struct {
+		held bool
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() { h, err := e.ConfirmHeld(context.Background()); got <- answer{h, err} }()
+	<-paused
+	cancel()
+	<-ran // release has given the connection back
+	close(resume)
+	if a := <-got; a.held || a.err != nil {
+		t.Fatalf("ConfirmHeld after release = %v, %v; want false, nil", a.held, a.err)
+	}
+}
+
+// ConfirmHeld bounds its own query by the check interval, so a silent session
+// cannot hold connMu (and verify behind it) for as long as TCP takes to give up.
+// What this can show without a network fault: the bound applies, and hitting it
+// ends the tenure. A caller's own cancellation is not evidence the lock is gone.
+func TestConfirmHeldIsBoundedAndACallerCancelIsNotALoss(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	e := newFastElector(t, pool, key)
+	e.tryAcquire(context.Background())
+	t.Cleanup(func() { e.release(context.Background()) })
+	if !e.IsLeader() {
+		t.Fatal("did not take the lock on a clean key")
+	}
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if held, err := e.ConfirmHeld(done); held || err == nil || !e.IsLeader() {
+		t.Fatalf("cancelled caller: ConfirmHeld = %v, %v, leader = %v; want an error and the tenure kept", held, err, e.IsLeader())
+	}
+	e.interval = time.Nanosecond // the bound is min(interval, 10s): already past
+	if held, err := e.ConfirmHeld(context.Background()); held || !errors.Is(err, context.DeadlineExceeded) || e.IsLeader() {
+		t.Fatalf("past the bound: ConfirmHeld = %v, %v, leader = %v; want a deadline error and the tenure ended", held, err, e.IsLeader())
+	}
 }
