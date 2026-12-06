@@ -77,8 +77,10 @@ type Elector struct {
 	lost   chan struct{} // closed when the current tenure ends
 	since  time.Time     // when the current tenure began
 
-	// connMu serialises every use of conn: a pgx connection is not safe for
-	// concurrent use, and ConfirmHeld runs on its caller's goroutine.
+	// connMu serialises every use of the held conn, its unlock and its return to
+	// the pool included: a pgx connection is not safe for concurrent use, and
+	// ConfirmHeld runs on its caller's goroutine. Users re-read conn under it,
+	// so none runs on a connection already given back.
 	connMu sync.Mutex
 }
 
@@ -113,29 +115,56 @@ func (e *Elector) Tenure() (lost <-chan struct{}, since time.Time, ok bool) {
 
 // ConfirmHeld asks PostgreSQL, on the lock's own session, whether that session
 // still holds the lock, instead of trusting the cached flag that verify keeps
-// up only once per interval. A false answer or an error ends the tenure.
+// up only once per interval. The query is bounded by checkTimeout, so a silent
+// session cannot hold the connection (and verify behind it) for as long as TCP
+// takes to give up. A false answer, or an error that is not the caller's own
+// cancellation, ends the tenure.
 func (e *Elector) ConfirmHeld(ctx context.Context) (bool, error) {
-	if e == nil {
+	if e == nil || e.heldConn() == nil {
 		return false, nil
 	}
-	e.mu.RLock()
-	conn := e.conn
-	e.mu.RUnlock()
-	if conn == nil {
-		return false, nil
+	if confirmHeldHook != nil {
+		confirmHeldHook()
 	}
-	var held bool
 	e.connMu.Lock()
-	err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+	// Re-read under connMu: release or stepDown may have given the connection
+	// back since the look above, and only the held connection may be used.
+	conn := e.heldConn()
+	if conn == nil {
+		e.connMu.Unlock()
+		return false, nil
+	}
+	qctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
+	var held bool
+	err := conn.QueryRow(qctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
 		AND pid = pg_backend_pid() AND classid = $1::int4::oid AND objid = $2::int4::oid AND objsubid = 2)`,
 		e.class, e.key).Scan(&held)
+	cancel()
 	e.connMu.Unlock()
+	if err != nil && ctx.Err() != nil {
+		return false, err // the caller gave up; that says nothing about the lock
+	}
 	if err != nil || !held {
 		e.logger.WarnContext(ctx, "leader election: the lock is no longer held on its session; standing down", "lock", e.name)
 		e.stepDown(conn)
 	}
 	return held, err
 }
+
+// heldConn is the connection holding the lock, or nil.
+func (e *Elector) heldConn() *pgxpool.Conn {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.conn
+}
+
+// checkTimeout bounds one check of the held connection: at most one interval,
+// so a dead session is noticed within two, and never more than 10 s.
+func (e *Elector) checkTimeout() time.Duration { return min(e.interval, 10*time.Second) }
+
+// confirmHeldHook, when set by a test, runs in ConfirmHeld between its first
+// look at the held connection and taking connMu.
+var confirmHeldHook func()
 
 // New builds an Elector for one lock. name appears in logs. A nil pool yields an
 // Elector that is never the leader, which is what a deployment with no database
@@ -231,15 +260,14 @@ func (e *Elector) tryAcquire(ctx context.Context) {
 // dropped locally so the next tick re-acquires — and PostgreSQL will have
 // released the lock itself when the session died.
 func (e *Elector) verify(ctx context.Context) {
-	e.mu.RLock()
-	conn := e.conn
-	e.mu.RUnlock()
-	if conn == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
 	defer cancel()
 	e.connMu.Lock()
+	conn := e.heldConn() // under connMu: see ConfirmHeld
+	if conn == nil {
+		e.connMu.Unlock()
+		return
+	}
 	err := conn.Ping(ctx)
 	e.connMu.Unlock()
 	if err != nil {
@@ -285,13 +313,15 @@ func (e *Elector) release(ctx context.Context) {
 	if conn == nil {
 		return
 	}
+	// Every use of conn, its release included, is under connMu, and every user
+	// re-reads e.conn (now nil) under it, so none can run on the connection
+	// after the pool takes it back.
+	e.connMu.Lock()
+	defer e.connMu.Unlock()
 	if wasLeader {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		e.connMu.Lock()
-		_, err := conn.Exec(ctx, `SELECT pg_advisory_unlock($1, $2)`, e.class, e.key)
-		e.connMu.Unlock()
-		if err != nil {
+		if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock($1, $2)`, e.class, e.key); err != nil {
 			e.logger.WarnContext(ctx, "leader election: clean unlock failed; the lock will clear when the session ends",
 				"lock", e.name, "error", err.Error())
 		}

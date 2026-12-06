@@ -14,6 +14,7 @@ package leaderlock
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -330,5 +331,59 @@ func TestTenureEndsOnVerifyAndOnRelease(t *testing.T) {
 	cancel()
 	if !closedWithin(lost, 2*time.Second) {
 		t.Fatal("release did not end the tenure")
+	}
+}
+
+// ConfirmHeld runs on its caller's goroutine. If shutdown releases the
+// connection between ConfirmHeld's first look and its query, it must answer
+// "not held", never use the connection the pool already took back.
+func TestConfirmHeldRacingReleaseUsesNoReleasedConnection(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	e := newFastElector(t, pool, key)
+	ran := make(chan struct{})
+	go func() { e.Run(ctx); close(ran) }()
+	waitFor(t, "the elector to lead", 5*time.Second, e.IsLeader)
+
+	paused, resume := make(chan struct{}), make(chan struct{})
+	confirmHeldHook = func() { close(paused); <-resume }
+	defer func() { confirmHeldHook = nil }()
+	type answer struct {
+		held bool
+		err  error
+	}
+	got := make(chan answer, 1)
+	go func() { h, err := e.ConfirmHeld(context.Background()); got <- answer{h, err} }()
+	<-paused
+	cancel()
+	<-ran // release has given the connection back
+	close(resume)
+	if a := <-got; a.held || a.err != nil {
+		t.Fatalf("ConfirmHeld after release = %v, %v; want false, nil", a.held, a.err)
+	}
+}
+
+// ConfirmHeld bounds its own query by the check interval, so a silent session
+// cannot hold connMu (and verify behind it) for as long as TCP takes to give up.
+// What this can show without a network fault: the bound applies, and hitting it
+// ends the tenure. A caller's own cancellation is not evidence the lock is gone.
+func TestConfirmHeldIsBoundedAndACallerCancelIsNotALoss(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	e := newFastElector(t, pool, key)
+	e.tryAcquire(context.Background())
+	t.Cleanup(func() { e.release(context.Background()) })
+	if !e.IsLeader() {
+		t.Fatal("did not take the lock on a clean key")
+	}
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if held, err := e.ConfirmHeld(done); held || err == nil || !e.IsLeader() {
+		t.Fatalf("cancelled caller: ConfirmHeld = %v, %v, leader = %v; want an error and the tenure kept", held, err, e.IsLeader())
+	}
+	e.interval = time.Nanosecond // the bound is min(interval, 10s): already past
+	if held, err := e.ConfirmHeld(context.Background()); held || !errors.Is(err, context.DeadlineExceeded) || e.IsLeader() {
+		t.Fatalf("past the bound: ConfirmHeld = %v, %v, leader = %v; want a deadline error and the tenure ended", held, err, e.IsLeader())
 	}
 }
