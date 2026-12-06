@@ -283,7 +283,9 @@ LIMIT sqlc.arg(lim)::integer;
 -- Pinned or withdrawing rows (their blocks may be on the node) whose root is
 -- root_cid. Two videos with byte-identical trees have the same root, and the
 -- node holds one pin for it; a block the node refuses to remove reports the
--- root it is "pinned via".
+-- root it is "pinned via". enrolling rows are left out: a rooted one is a
+-- leftover of an interrupted pass, and the sweep moves up to a batch of them
+-- to withdrawing before it removes anything, so they join the group then.
 SELECT * FROM ipfs_reference_pins
 WHERE root_cid = sqlc.arg(root_cid)::text AND state IN ('pinned', 'withdrawing')
 ORDER BY id;

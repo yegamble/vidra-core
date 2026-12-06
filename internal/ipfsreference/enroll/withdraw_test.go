@@ -3,7 +3,9 @@ package enroll
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -352,10 +354,10 @@ func TestSweepConvergesWhenTwoVideosBorrowOneBlock(t *testing.T) {
 	}
 }
 
-// A same-root twin owns the withdrawn video's URLs as much as the video does:
-// with more borrowers than the cap, the withdrawal waits, the twin comes first
-// in the next pass (oldest updated_at), and it must heal the borrowers still
-// reading through those URLs rather than finish the group with one stranded.
+// A same-root twin owns the withdrawn video's URLs as much as the video does,
+// and finishes with it: with more borrowers than the cap the withdrawal waits
+// over several passes, and the group must heal every borrower still reading
+// through those URLs before either row ends withdrawn.
 func TestSweepTwinDoesNotStrandABorrower(t *testing.T) {
 	r := newSweepRig(t)
 	r.s.maxHeal = 2
@@ -379,4 +381,70 @@ func TestSweepTwinDoesNotStrandABorrower(t *testing.T) {
 	if len(r.k.referencing(a)) != 0 {
 		t.Fatalf("blocks still read through a's URL: %v", r.k.referencing(a))
 	}
+}
+
+// withdrawsCleanly runs n passes, then requires every owner withdrawn with no
+// block left on the node under its URL (a reader still using one is stranded).
+func (r *sweepRig) withdrawsCleanly(owners []uuid.UUID, n int) {
+	r.t.Helper()
+	for i := 0; i < n; i++ {
+		r.pass()
+	}
+	for _, o := range owners {
+		if r.state(o) != "withdrawn" || len(r.k.referencing(o)) != 0 {
+			r.t.Fatalf("owner %s is %s; blocks still read through its URL: %v", o, r.state(o), r.k.referencing(o))
+		}
+	}
+}
+
+// group adds the same tree (one root) for each video, then one borrower per
+// shared leaf, each reading it through the first adder's URL.
+func (r *sweepRig) group(videos []uuid.UUID, shared int) {
+	leaves := []string{"g1"}
+	for i := 1; i <= shared; i++ {
+		leaves = append(leaves, fmt.Sprintf("x%d", i))
+	}
+	for _, v := range videos {
+		r.k.add(r.l, v, leaves)
+	}
+	for i := 1; i <= shared; i++ {
+		r.k.add(r.l, uuid.New(), []string{fmt.Sprintf("x%d", i), fmt.Sprintf("own%d", i)})
+	}
+}
+
+// The twin is older in the queue than the row whose URLs the borrowers use, so
+// it runs first and must count those URLs as its own.
+func TestSweepTwinOlderThanTheURLOwner(t *testing.T) {
+	r := newSweepRig(t)
+	a, twin := uuid.New(), uuid.New()
+	r.group([]uuid.UUID{a, twin}, 6)
+	pa, pt := r.l.pins[r.l.pin(a).ID], r.l.pins[r.l.pin(twin).ID]
+	pa.State, pt.State = "withdrawing", "withdrawing"
+	pt.UpdatedAt, pa.UpdatedAt = time.Now().Add(-time.Hour), time.Now()
+	r.withdrawsCleanly([]uuid.UUID{a, twin}, 10)
+}
+
+// A three-way same-root group where a member other than the first adder
+// leaves: the whole group withdraws, healing the borrowers of the first's URLs.
+func TestSweepThreeWayGroupNonFirstMemberLeaves(t *testing.T) {
+	r := newSweepRig(t)
+	g := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	r.group(g, 7)
+	delete(r.l.view, g[2])
+	r.withdrawsCleanly(g, 10)
+}
+
+// a's block X is "pinned via" b, whose row is itself withdrawing (b's block Y
+// is pinned via c); d also reads X through a's URL. a waits for b instead of
+// treating X as healed, and the chain finishes with no reader stranded.
+func TestSweepWaitsOnAWithdrawingViaRoot(t *testing.T) {
+	r := newSweepRig(t)
+	a, b, c, d := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	r.k.add(r.l, a, []string{"X", "a1"})
+	r.k.add(r.l, b, []string{"X", "Y", "b1"})
+	r.k.add(r.l, c, []string{"Y", "Z", "c1"})
+	r.k.add(r.l, d, []string{"X", "d1"})
+	delete(r.l.view, a)
+	delete(r.l.view, b)
+	r.withdrawsCleanly([]uuid.UUID{a, b}, 10)
 }

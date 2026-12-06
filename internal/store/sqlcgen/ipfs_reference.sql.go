@@ -324,7 +324,9 @@ ORDER BY id
 // Pinned or withdrawing rows (their blocks may be on the node) whose root is
 // root_cid. Two videos with byte-identical trees have the same root, and the
 // node holds one pin for it; a block the node refuses to remove reports the
-// root it is "pinned via".
+// root it is "pinned via". enrolling rows are left out: a rooted one is a
+// leftover of an interrupted pass, and the sweep moves up to a batch of them
+// to withdrawing before it removes anything, so they join the group then.
 func (q *Queries) ListHeldReferencePinsByRoot(ctx context.Context, rootCid string) ([]IpfsReferencePin, error) {
 	rows, err := q.db.Query(ctx, listHeldReferencePinsByRoot, rootCid)
 	if err != nil {
