@@ -1773,6 +1773,21 @@ continue through the authoritative URL. Turning off `delivery_ipfs_enabled`
 removes the reference from new watch sessions and makes existing reference URLs
 return 404. Clear `IPFS_REFERENCE_PLAYBACK_SOCKET` and redeploy to remove the bridge.
 
+### Reference origin (`api ipfs-reference-origin`)
+
+The verified-playback reference node reads every block back from the bucket
+through this subcommand. It serves an object only while the ledger approves it,
+caches an approval for at most 10 s, and holds no Kubo credential. It is not
+started by this repo's compose file: the vidra meta repo's reference profile
+runs it from the api image with the api's `DATABASE_URL` and `STORAGE_*`
+settings, plus `IPFS_REFERENCE_ORIGIN_ADDR`, the `ip:port` to listen on. That
+address must be a literal loopback or private IP: an unset, wildcard, hostname
+or public value is refused, and any config load rejects a malformed one. The
+port the node expects is 8785. The daily budget and the viewer ceiling come
+from the `ipfs_reference` admin settings and apply without a restart. The
+origin opens its listener only after its first write of today's byte counts to
+Postgres succeeds, then writes them every 10 s and at shutdown.
+
 ## Private IPFS mirror tier (P19.P) — replication, not distribution
 
 `IPFS_MIRROR_PRIVATE=true` opts the instance into replicating **non-public** media

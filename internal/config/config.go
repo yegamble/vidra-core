@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -961,6 +962,10 @@ type Config struct {
 	// IPFSReferenceStatusFile is the read-only observation of the operator-managed reference node.
 	IPFSReferenceStatusFile     string
 	IPFSReferencePlaybackSocket string
+	// IPFSReferenceOriginAddr is the ip:port the ipfs-reference-origin
+	// subcommand listens on. Only that subcommand reads it, and it refuses to
+	// start without one; the Compose profile sets it (vidra meta repo).
+	IPFSReferenceOriginAddr string
 	// IPFSAPIURL is the Kubo RPC address (e.g. http://ipfs:5001). Required when
 	// enabled. IPFSGatewayURL is the public-facing gateway base emitted in API
 	// responses (e.g. https://ipfs.example.org) — required when enabled so we never
@@ -1418,6 +1423,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		IPFSManagerSocket:                      strings.TrimSpace(getEnv("IPFS_MANAGER_SOCKET", "")),
 		IPFSReferenceStatusFile:                strings.TrimSpace(getEnv("IPFS_REFERENCE_STATUS_FILE", "")),
 		IPFSReferencePlaybackSocket:            strings.TrimSpace(getEnv("IPFS_REFERENCE_PLAYBACK_SOCKET", "")),
+		IPFSReferenceOriginAddr:                strings.TrimSpace(getEnv("IPFS_REFERENCE_ORIGIN_ADDR", "")),
 		IPFSAPIURL:                             strings.TrimRight(getEnv("IPFS_API_URL", ""), "/"),
 		IPFSRPCToken:                           getEnv("IPFS_RPC_TOKEN", ""),
 		IPFSGatewayURL:                         strings.TrimRight(getEnv("IPFS_GATEWAY_URL", ""), "/"),
@@ -2352,6 +2358,11 @@ func (c *Config) validateIPFS() error {
 	if c.IPFSReferenceStatusFile != "" && (!filepath.IsAbs(c.IPFSReferenceStatusFile) || strings.ContainsRune(c.IPFSReferenceStatusFile, 0)) {
 		errs = append(errs, varErrorf("IPFS_REFERENCE_STATUS_FILE", "config: IPFS_REFERENCE_STATUS_FILE must be an absolute file path"))
 	}
+	if a := c.IPFSReferenceOriginAddr; a != "" {
+		if err := CheckPrivateBindAddr(a); err != nil {
+			errs = append(errs, varErrorf("IPFS_REFERENCE_ORIGIN_ADDR", "config: IPFS_REFERENCE_ORIGIN_ADDR %v", err))
+		}
+	}
 	if err := c.validateIPFSPrivate(); err != nil {
 		errs = append(errs, err)
 	}
@@ -3149,4 +3160,27 @@ func (c *Config) MalwareScanOptedOut() bool {
 // rather than accepting everything unscanned and saying so on one admin page.
 func (c *Config) IngestionRefusedForScanner() bool {
 	return !c.MalwareScanEnabled && !c.MalwareScanOptedOut()
+}
+
+// CheckPrivateBindAddr accepts only a literal ip:port whose address is loopback
+// or private (RFC 1918, RFC 4193). A wildcard, a hostname (it could resolve to
+// anything) or a public address is refused: the reference origin serves the
+// instance's own bucket to whoever can reach it, so it must listen only on a
+// network the operator chose.
+func CheckPrivateBindAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return errors.New("must be ip:port")
+	}
+	if p, perr := strconv.Atoi(port); perr != nil || p < 1 || p > 65535 {
+		return errors.New("needs a port from 1 to 65535")
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" {
+		return errors.New("needs a literal IP address, not a hostname")
+	}
+	if ip = ip.Unmap(); !ip.IsPrivate() && !ip.IsLoopback() {
+		return errors.New("must be a loopback or private address, never a wildcard or public one")
+	}
+	return nil
 }
