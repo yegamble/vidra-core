@@ -174,8 +174,11 @@ func (e *Elector) OnHeldSession(ctx context.Context, fn func(context.Context, *p
 	if e == nil {
 		return ErrNotHeld
 	}
-	conn, err := e.runOnHeldConn(ctx, fn)
-	if err != nil && conn != nil && conn.Conn().IsClosed() {
+	conn, dead, err := e.runOnHeldConn(ctx, fn)
+	if heldSessionUnlockedHook != nil {
+		heldSessionUnlockedHook()
+	}
+	if dead {
 		e.logger.WarnContext(ctx, "leader election: the lock's session died under held-session work; standing down",
 			"lock", e.name, "error", err.Error())
 		e.stepDown(conn)
@@ -183,18 +186,21 @@ func (e *Elector) OnHeldSession(ctx context.Context, fn func(context.Context, *p
 	return err
 }
 
-// runOnHeldConn is OnHeldSession's body under connMu; it returns the connection
-// fn ran on (nil when none is held) so the caller can step down off the mutex.
-func (e *Elector) runOnHeldConn(ctx context.Context, fn func(context.Context, *pgxpool.Conn) error) (*pgxpool.Conn, error) {
+// runOnHeldConn is OnHeldSession's body under connMu. It returns the connection
+// fn ran on and whether fn failed on a closed one, decided before letting go of
+// connMu: after that a racing release may hand the connection back to the pool,
+// so the caller must not read it, only pass it to stepDown.
+func (e *Elector) runOnHeldConn(ctx context.Context, fn func(context.Context, *pgxpool.Conn) error) (*pgxpool.Conn, bool, error) {
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
 	conn := e.heldConn() // re-read under connMu: see ConfirmHeld
 	if conn == nil {
-		return nil, ErrNotHeld
+		return nil, false, ErrNotHeld
 	}
 	qctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
 	defer cancel()
-	return conn, fn(qctx, conn)
+	err := fn(qctx, conn)
+	return conn, err != nil && conn.Conn().IsClosed(), err
 }
 
 // heldConn is the connection holding the lock, or nil.
@@ -211,6 +217,10 @@ func (e *Elector) checkTimeout() time.Duration { return min(e.interval, 10*time.
 // confirmHeldHook, when set by a test, runs in ConfirmHeld between its first
 // look at the held connection and taking connMu.
 var confirmHeldHook func()
+
+// heldSessionUnlockedHook, when set by a test, runs in OnHeldSession just after
+// it lets go of connMu.
+var heldSessionUnlockedHook func()
 
 // New builds an Elector for one lock. name appears in logs. A nil pool yields an
 // Elector that is never the leader, which is what a deployment with no database
