@@ -32,6 +32,7 @@ import (
 // an admin page can show. Each failed row carries exactly one.
 const (
 	CodeGenerationChanged  = "generation_changed"  // a new transcode, or the video left the view
+	CodeNoLongerEligible   = "no_longer_eligible"  // a report opened or the clock restarted during the add
 	CodeSharedMaster       = "shared_master"       // another video's live pin uses this master key
 	CodeStorageUnavailable = "storage_unavailable" // listing or reading the tree failed
 	CodeObjectChanged      = "object_changed"      // a playlist's bytes no longer match its listing
@@ -46,6 +47,19 @@ const (
 	CodeAddFailed          = "add_failed"          // the node refused or did not finish an add
 	CodePinFailed          = "pin_failed"          // root recorded, pin failed: the row is withdrawn
 	CodeInterrupted        = "interrupted"         // a previous pass stopped mid-enrolment
+)
+
+// permanentCodes are refusals that cannot heal until the video or the ledger
+// changes (a new generation is a new candidate with no row, so it is never
+// held back by these). They wait RetryPermanentAfter, not RetryFailedAfter.
+var permanentCodes = []string{CodeSharedMaster, CodeInvalidTree, CodeTooManyObjects, CodeTooLarge,
+	CodeOverDailyBudget, CodeDanglingReference, CodeUnreferenced, CodeBadPlaylist}
+
+// Floors on the retry delays: a row that never succeeds is re-read once per
+// delay, so an unbounded delay of zero would re-read it on every pass.
+const (
+	MinRetryFailedAfter    = time.Hour
+	MinRetryPermanentAfter = 24 * time.Hour
 )
 
 // maxPlaylistBytes bounds one playlist held in memory between the reference
@@ -66,6 +80,7 @@ type Ledger interface {
 	AddReferenceBudgetBytes(ctx context.Context, arg sqlcgen.AddReferenceBudgetBytesParams) (int64, error)
 	GetStreamingPlaylist(ctx context.Context, videoID uuid.UUID) (sqlcgen.StreamingPlaylist, error)
 	PublicReferenceMasterKey(ctx context.Context, videoID uuid.UUID) (string, error)
+	ReferenceEnrolmentGate(ctx context.Context, arg sqlcgen.ReferenceEnrolmentGateParams) (bool, error)
 	ReferenceMasterKeyLiveElsewhere(ctx context.Context, arg sqlcgen.ReferenceMasterKeyLiveElsewhereParams) (bool, error)
 }
 
@@ -88,7 +103,10 @@ type Settings struct {
 	HoldbackDays     int64
 	DailyBudgetBytes int64         // shared by enrolment and swarm reads
 	RetryFailedAfter time.Duration // a failed row is offered again after this
-	Batch            int32         // candidates per pass
+	// RetryPermanentAfter is the delay for permanentCodes; at least
+	// MinRetryPermanentAfter and RetryFailedAfter.
+	RetryPermanentAfter time.Duration
+	Batch               int32 // candidates per pass
 }
 
 // Report is what one pass did. Degraded means the daily budget stopped it.
@@ -117,13 +135,19 @@ const (
 // Pass runs one reconcile. The caller must hold the single-enroller lock: a
 // rootless enrolling row is then a leftover of an interrupted pass. Every
 // candidate the pass reaches ends in a ledger row (pinned, failed, or
-// withdrawing after a failed pin), so no unprocessable candidate is offered
-// first forever. The one exception halts the whole pass instead: a tree the
+// withdrawing once a root is recorded: a failed pin or a failed last look), so
+// no unprocessable candidate is offered first forever, and a failed row comes
+// back only after its retry delay. The one exception halts the whole pass instead: a tree the
 // remaining budget cannot cover is not started, nothing behind it runs ahead,
 // and it is first again once the budget allows. An error is an infrastructure
 // failure; the pass stops and the next one starts over.
 func (e *Enroller) Pass(ctx context.Context, set Settings) (Report, error) {
 	var rep Report
+	if set.RetryFailedAfter < MinRetryFailedAfter || set.RetryPermanentAfter < MinRetryPermanentAfter ||
+		set.RetryPermanentAfter < set.RetryFailedAfter {
+		return rep, fmt.Errorf("enroll: retry delays %s/%s below the floor %s/%s",
+			set.RetryFailedAfter, set.RetryPermanentAfter, MinRetryFailedAfter, MinRetryPermanentAfter)
+	}
 	if err := e.failInterrupted(ctx); err != nil {
 		return rep, err
 	}
@@ -133,7 +157,9 @@ func (e *Enroller) Pass(ctx context.Context, set Settings) (Report, error) {
 		return rep, err
 	}
 	cands, err := e.l.ListReferenceEnrolmentCandidates(ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
-		HoldbackDays: set.HoldbackDays, RetryFailedAfterSeconds: int64(set.RetryFailedAfter / time.Second), Lim: set.Batch})
+		HoldbackDays: set.HoldbackDays, RetryFailedAfterSeconds: int64(set.RetryFailedAfter / time.Second),
+		PermanentCodes: permanentCodes, RetryPermanentAfterSeconds: int64(set.RetryPermanentAfter / time.Second),
+		Lim: set.Batch})
 	if err != nil {
 		return rep, fmt.Errorf("enroll: candidates: %w", err)
 	}
@@ -207,10 +233,40 @@ func (e *Enroller) generation(ctx context.Context, video uuid.UUID) (tree.Genera
 	return gen, sp.State == "ready" && viewKey == sp.MasterKey, nil
 }
 
-// still reports whether the video still serves exactly gen from the view.
-func (e *Enroller) still(ctx context.Context, video uuid.UUID, gen tree.Generation) (bool, error) {
+// lastLook re-asks everything that made the tree a candidate, after the add
+// and before pinning: the same generation in the view, and the whole
+// candidates gate (clock, hold-back, open report; ruling 2). It returns the
+// refusal code, or "" when the tree may still be pinned.
+func (e *Enroller) lastLook(ctx context.Context, video uuid.UUID, gen tree.Generation, holdbackDays int64) (string, error) {
 	now, ok, err := e.generation(ctx, video)
-	return ok && now == gen, err
+	if err != nil {
+		return "", err
+	}
+	if !ok || now != gen {
+		return CodeGenerationChanged, nil
+	}
+	gated, err := e.l.ReferenceEnrolmentGate(ctx, sqlcgen.ReferenceEnrolmentGateParams{
+		VideoID: video, MasterKey: gen.MasterKey, HoldbackDays: holdbackDays})
+	if err != nil {
+		return "", fmt.Errorf("enroll: enrolment gate: %w", err)
+	}
+	if !gated {
+		return CodeNoLongerEligible, nil
+	}
+	return "", nil
+}
+
+// cost is what enrolling t reads from storage: every object once, and the
+// small objects that are not playlists twice (copy add, then nocopy add;
+// playlists are held in memory between the two).
+func cost(t tree.Tree) int64 {
+	n := t.Bytes
+	for _, o := range t.Objects {
+		if o.Tiny && path.Ext(o.RelPath) != ".m3u8" {
+			n += o.Size
+		}
+	}
+	return n
 }
 
 func (e *Enroller) enrol(ctx context.Context, c sqlcgen.ListReferenceEnrolmentCandidatesRow, set Settings) (outcome, error) {
@@ -239,9 +295,9 @@ func (e *Enroller) enrol(ctx context.Context, c sqlcgen.ListReferenceEnrolmentCa
 			return 0, err
 		}
 	}
-	if code == "" && t.Bytes > set.DailyBudgetBytes {
+	if code == "" && cost(t) > set.DailyBudgetBytes {
 		code = CodeOverDailyBudget
-	} else if code == "" && used+t.Bytes > set.DailyBudgetBytes {
+	} else if code == "" && used+cost(t) > set.DailyBudgetBytes {
 		return overBudget, nil
 	}
 	row, err := e.l.InsertReferencePin(ctx, sqlcgen.InsertReferencePinParams{
@@ -258,7 +314,7 @@ func (e *Enroller) enrol(ctx context.Context, c sqlcgen.ListReferenceEnrolmentCa
 		return failed, e.fail(ctx, row.ID, code)
 	}
 	var read atomic.Int64
-	out, err := e.add(ctx, row.ID, c.VideoID, t, &read)
+	out, err := e.add(ctx, row.ID, c.VideoID, t, set.HoldbackDays, &read)
 	if n := read.Load(); n > 0 {
 		if _, berr := e.l.AddReferenceBudgetBytes(context.WithoutCancel(ctx), sqlcgen.AddReferenceBudgetBytesParams{
 			Consumer: "enrolment", Bytes: n}); berr != nil && err == nil {
@@ -307,7 +363,7 @@ func refusal(err error) string {
 }
 
 // add records the objects, checks the playlists it then adds, adds and pins.
-func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tree, read *atomic.Int64) (outcome, error) {
+func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tree, holdbackDays int64, read *atomic.Int64) (outcome, error) {
 	for _, o := range t.Objects {
 		// No hash: core records none for HLS objects, so sha256 is NULL (0202),
 		// never an empty string.
@@ -349,15 +405,19 @@ func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tr
 	if err != nil {
 		return failed, e.fail(ctx, id, CodeAddFailed)
 	}
-	// Last look before the root is recorded and pinned: a generation replaced
-	// or withdrawn during the add must not be pinned.
-	if ok, err := e.still(ctx, video, t.Generation); err != nil {
-		return 0, err
-	} else if !ok {
-		return failed, e.fail(ctx, id, CodeGenerationChanged)
-	}
+	// The add stored blocks (the copied small files at least), so the root is
+	// recorded whatever the last look says: a row naming it is how the
+	// withdrawal sweep finds and removes them.
 	if n, err := e.l.RecordReferencePinRoot(ctx, sqlcgen.RecordReferencePinRootParams{ID: id, RootCid: root}); err != nil || n != 1 {
 		return 0, fmt.Errorf("enroll: record root: rows %d: %v", n, err)
+	}
+	// Last look before pinning: a tree that lost eligibility during the add
+	// (new generation, left the view, report opened, clock restarted) is
+	// withdrawn, never pinned.
+	if code, err := e.lastLook(ctx, video, t.Generation, holdbackDays); err != nil {
+		return 0, err
+	} else if code != "" {
+		return failed, e.move(ctx, id, "enrolling", "withdrawing", code)
 	}
 	if err := e.n.PinAdd(ctx, root); err != nil {
 		if ctx.Err() != nil {

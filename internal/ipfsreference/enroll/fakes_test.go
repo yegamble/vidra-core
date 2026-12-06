@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -31,11 +32,21 @@ type fakeLedger struct {
 	offer     []sqlcgen.ListReferenceEnrolmentCandidatesRow
 	playlists map[uuid.UUID]sqlcgen.StreamingPlaylist
 	view      map[uuid.UUID]string
+	since     map[uuid.UUID]time.Time // video_public_since
+	reports   map[uuid.UUID]bool      // an open report names the video
+}
+
+// gate mirrors ReferenceEnrolmentGate and the candidates WHERE clause.
+func (f *fakeLedger) gate(video uuid.UUID, master string, holdbackDays int64) bool {
+	since, ok := f.since[video]
+	return f.view[video] == master && !f.reports[video] && ok &&
+		!since.After(time.Now().AddDate(0, 0, -int(holdbackDays)))
 }
 
 func newFakeLedger() *fakeLedger {
 	return &fakeLedger{pins: map[int64]*sqlcgen.IpfsReferencePin{}, objects: map[string]sqlcgen.InsertReferenceObjectParams{},
-		budget: map[string]int64{}, playlists: map[uuid.UUID]sqlcgen.StreamingPlaylist{}, view: map[uuid.UUID]string{}}
+		budget: map[string]int64{}, playlists: map[uuid.UUID]sqlcgen.StreamingPlaylist{}, view: map[uuid.UUID]string{},
+		since: map[uuid.UUID]time.Time{}, reports: map[uuid.UUID]bool{}}
 }
 
 func (f *fakeLedger) find(video uuid.UUID, master string) *sqlcgen.IpfsReferencePin {
@@ -53,9 +64,14 @@ func (f *fakeLedger) ListReferenceEnrolmentCandidates(_ context.Context, a sqlcg
 	var out []sqlcgen.ListReferenceEnrolmentCandidatesRow
 	for _, c := range f.offer {
 		p := f.find(c.VideoID, c.MasterKey)
+		delay := a.RetryFailedAfterSeconds
+		if p != nil && slices.Contains(a.PermanentCodes, p.LastErrorCode) {
+			delay = a.RetryPermanentAfterSeconds
+		}
 		retry := p != nil && p.State == "failed" &&
-			!p.UpdatedAt.After(time.Now().Add(-time.Duration(a.RetryFailedAfterSeconds)*time.Second))
-		if (p == nil || p.State == "withdrawn" || retry) && int32(len(out)) < a.Lim {
+			!p.UpdatedAt.After(time.Now().Add(-time.Duration(delay)*time.Second))
+		if f.gate(c.VideoID, c.MasterKey, a.HoldbackDays) && (p == nil || p.State == "withdrawn" || retry) &&
+			int32(len(out)) < a.Lim {
 			out = append(out, c)
 		}
 	}
@@ -188,6 +204,23 @@ func (f *fakeLedger) PublicReferenceMasterKey(_ context.Context, video uuid.UUID
 	return m, nil
 }
 
+func (f *fakeLedger) ReferenceEnrolmentGate(_ context.Context, a sqlcgen.ReferenceEnrolmentGateParams) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gate(a.VideoID, a.MasterKey, a.HoldbackDays), nil
+}
+
+// age backdates a row's updated_at, as time passing would.
+func (f *fakeLedger) age(video uuid.UUID, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.pins {
+		if p.VideoID == video {
+			p.UpdatedAt = p.UpdatedAt.Add(-d)
+		}
+	}
+}
+
 func (f *fakeLedger) ReferenceMasterKeyLiveElsewhere(_ context.Context, a sqlcgen.ReferenceMasterKeyLiveElsewhereParams) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -263,6 +296,7 @@ type fakeNode struct {
 	got          map[string][]byte // name -> bytes of the last nocopy add
 	pinned       []string
 	addErr       error
+	failAdd      func(parts []kubo.Part) bool
 	pinErr       error
 	onAdd        func()
 }
@@ -303,7 +337,10 @@ func (n *fakeNode) Add(ctx context.Context, parts []kubo.Part) (string, error) {
 	if n.addErr != nil {
 		return "", n.addErr
 	}
-	return "bafyroot" + names[0], nil
+	if n.failAdd != nil && n.failAdd(parts) {
+		return "", errors.New("kubo: add did not complete the tree")
+	}
+	return "bafyroot", nil
 }
 
 func (n *fakeNode) PinAdd(_ context.Context, root string) error {

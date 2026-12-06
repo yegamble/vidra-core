@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/ipfsreference/kubo"
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -32,7 +33,8 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	r := &rig{t: t, l: newFakeLedger(), s: &fakeStorage{objects: map[string][]byte{}}, n: &fakeNode{},
-		set: Settings{HoldbackDays: 7, DailyBudgetBytes: 1 << 30, RetryFailedAfter: time.Hour, Batch: 10}}
+		set: Settings{HoldbackDays: 7, DailyBudgetBytes: 1 << 30, RetryFailedAfter: time.Hour,
+			RetryPermanentAfter: 7 * 24 * time.Hour, Batch: 10}}
 	r.e = New(r.l, r.s, r.n)
 	return r
 }
@@ -51,6 +53,7 @@ func (r *rig) video(v uuid.UUID) string {
 	r.s.objects[dir(v, 0)+"master.m3u8"] = []byte(master)
 	r.l.playlists[v] = sqlcgen.StreamingPlaylist{VideoID: v, MasterKey: d + "master.m3u8", State: "ready", Format: media.HLSFormatTS}
 	r.l.view[v] = d + "master.m3u8"
+	r.l.since[v] = time.Now().AddDate(0, 0, -30)
 	r.l.offer = append(r.l.offer, sqlcgen.ListReferenceEnrolmentCandidatesRow{VideoID: v, MasterKey: d + "master.m3u8"})
 	return d + "master.m3u8"
 }
@@ -148,7 +151,7 @@ func TestPassEndsEveryCandidateInARow(t *testing.T) {
 		t.Fatalf("a failed row was retried inside the delay: %+v", rep)
 	}
 	r.s.objects[dir(bad, 1)+"720p/seg_00001.ts"] = make([]byte, segSize)
-	r.set.RetryFailedAfter = 0
+	r.l.age(bad, 8*24*time.Hour) // dangling_reference waits the permanent delay
 	if rep := r.pass(); rep.Pinned != 1 {
 		t.Fatalf("retry report = %+v", rep)
 	}
@@ -197,27 +200,39 @@ func TestPassRecordsEachRefusal(t *testing.T) {
 	}
 }
 
-// The generation is re-read after the add and before the root is recorded:
-// a new transcode, or the video leaving the view, fails the row unpinned.
-func TestPassDoesNotPinAGenerationThatChangedDuringTheAdd(t *testing.T) {
-	for name, change := range map[string]func(r *rig, v uuid.UUID){
-		"new transcode": func(r *rig, v uuid.UUID) {
+// The last look, after the add and before pinning, re-asks the whole
+// enrolment gate: a new transcode, leaving the view, a report opened or the
+// clock restarted during a long add all stop the pin. The root is recorded and
+// the row withdrawn, so the sweep can remove the blocks the add stored.
+func TestPassDoesNotPinWhatLostEligibilityDuringTheAdd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(r *rig, v uuid.UUID)
+		code   string
+	}{
+		"new transcode": {func(r *rig, v uuid.UUID) {
 			sp := r.l.playlists[v]
 			sp.MasterKey = dir(v, 2) + "master.m3u8"
 			r.l.playlists[v] = sp
 			r.l.view[v] = sp.MasterKey
-		},
-		"left the view": func(r *rig, v uuid.UUID) { delete(r.l.view, v) },
+		}, CodeGenerationChanged},
+		"left the view":   {func(r *rig, v uuid.UUID) { delete(r.l.view, v) }, CodeGenerationChanged},
+		"report opened":   {func(r *rig, v uuid.UUID) { r.l.reports[v] = true }, CodeNoLongerEligible},
+		"clock restarted": {func(r *rig, v uuid.UUID) { r.l.since[v] = time.Now() }, CodeNoLongerEligible},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			v := uuid.New()
 			r.video(v)
-			r.n.onAdd = func() { change(r, v) }
-			r.pass()
-			r.wantState(v, "failed", CodeGenerationChanged)
-			if len(r.n.pinned) != 0 || r.l.pin(v).RootCid != nil {
-				t.Fatal("a changed generation was pinned or recorded a root")
+			r.n.onAdd = func() { tc.change(r, v) }
+			if rep := r.pass(); rep.Pinned != 0 || rep.Failed != 1 {
+				t.Fatalf("report = %+v", rep)
+			}
+			r.wantState(v, "withdrawing", tc.code)
+			if len(r.n.pinned) != 0 {
+				t.Fatal("pinned a tree that lost eligibility")
+			}
+			if p := r.l.pin(v); p.RootCid == nil || *p.RootCid != "bafyroot" {
+				t.Fatal("no root recorded: the sweep could not remove the added blocks")
 			}
 		})
 	}
@@ -300,4 +315,69 @@ func TestPassFailsInterruptedEnrolments(t *testing.T) {
 	r.l.nextID = 1
 	r.pass()
 	r.wantState(v, "failed", CodeInterrupted)
+}
+
+// The retry delays have floors: an unbounded retry of a row that never
+// succeeds re-reads its tree on every pass.
+func TestPassRefusesARetryDelayBelowTheFloor(t *testing.T) {
+	for _, set := range []Settings{
+		{DailyBudgetBytes: 1, RetryFailedAfter: time.Hour - time.Second, RetryPermanentAfter: 7 * 24 * time.Hour},
+		{DailyBudgetBytes: 1, RetryFailedAfter: time.Hour, RetryPermanentAfter: time.Hour},
+	} {
+		if _, err := newRig(t).e.Pass(context.Background(), set); err == nil {
+			t.Fatalf("Pass accepted %+v", set)
+		}
+	}
+}
+
+// A large tree that keeps failing reads its bytes once per retry delay, not
+// once per pass, and never holds back the rest of the list. A refusal that
+// cannot heal until the video changes waits the much longer permanent delay.
+func TestPassRetriesAFailingLargeTreeOnlyAfterItsDelay(t *testing.T) {
+	r := newRig(t)
+	big, broken, small := uuid.New(), uuid.New(), uuid.New()
+	r.video(big)
+	r.video(broken)
+	r.video(small)
+	r.s.objects[dir(big, 1)+"720p/seg_00000.ts"] = make([]byte, 1<<20)
+	delete(r.s.objects, dir(broken, 1)+"720p/seg_00001.ts")
+	r.n.failAdd = func(parts []kubo.Part) bool { return strings.Contains(parts[0].Abspath, big.String()) }
+	if rep := r.pass(); rep.Pinned != 1 || rep.Failed != 2 {
+		t.Fatalf("report = %+v", rep)
+	}
+	r.wantState(big, "failed", CodeAddFailed)
+	r.wantState(broken, "failed", CodeDanglingReference)
+	r.wantState(small, "pinned", "")
+	spent := r.l.budget["enrolment"]
+	if rep := r.pass(); rep.Pinned+rep.Failed != 0 || r.l.budget["enrolment"] != spent {
+		t.Fatalf("a failed tree was re-read inside its delay: %+v, budget %d -> %d", rep, spent, r.l.budget["enrolment"])
+	}
+	r.l.age(big, 2*time.Hour)
+	r.l.age(broken, 2*time.Hour)
+	if rep := r.pass(); rep.Failed != 1 || r.l.budget["enrolment"] <= spent+(1<<20) {
+		t.Fatalf("after the short delay only the transient failure is retried: %+v", rep)
+	}
+	r.l.age(broken, 7*24*time.Hour)
+	if rep := r.pass(); rep.Failed != 1 {
+		t.Fatalf("after the permanent delay the refused tree is retried: %+v", rep)
+	}
+	r.wantState(broken, "failed", CodeDanglingReference)
+}
+
+// Small objects are read twice (copy add, then nocopy add) and the budget
+// pre-check counts them twice, so the check matches what the pass spends.
+func TestPassBudgetCountsSmallObjectsTwice(t *testing.T) {
+	r := newRig(t)
+	v := uuid.New()
+	r.video(v)
+	r.s.objects[dir(v, 1)+"720p/seg_00001.ts"] = make([]byte, 1<<10) // tiny
+	need := int64(len(master)+len(variant)+segSize) + 2*(1<<10)
+	r.l.budget["swarm"] = r.set.DailyBudgetBytes - need + 1
+	if rep := r.pass(); !rep.Degraded || len(r.l.pins) != 0 {
+		t.Fatalf("report = %+v; the pre-check counted the small object once", rep)
+	}
+	r.l.budget["swarm"] = r.set.DailyBudgetBytes - need
+	if rep := r.pass(); rep.Pinned != 1 || r.l.budget["enrolment"] != need {
+		t.Fatalf("report = %+v, enrolment bytes %d, want %d", rep, r.l.budget["enrolment"], need)
+	}
 }
