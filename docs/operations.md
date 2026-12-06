@@ -1786,8 +1786,8 @@ encryption keys, mail, OAuth or Redis settings):
 - `DATABASE_URL` (required);
 - `IPFS_REFERENCE_ORIGIN_ADDR` (required): the `ip:port` to listen on, a
   literal loopback or private IP. An unset, wildcard, hostname or public value
-  is refused, and the api's config load rejects a malformed one too. The port
-  the node expects is 8785;
+  is refused when the origin starts. Only the origin reads it; the api and
+  worker ignore it. The port the node expects is 8785;
 - `STORAGE_BACKEND`, and for `local` `STORAGE_LOCAL_ROOT`, for `s3`
   `STORAGE_S3_ENDPOINT`, `STORAGE_S3_READ_ENDPOINT`, `STORAGE_S3_BUCKET`,
   `STORAGE_S3_ACCESS_KEY`, `STORAGE_S3_SECRET_KEY`, `STORAGE_S3_REGION`,

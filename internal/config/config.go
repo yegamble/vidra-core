@@ -963,8 +963,9 @@ type Config struct {
 	IPFSReferenceStatusFile     string
 	IPFSReferencePlaybackSocket string
 	// IPFSReferenceOriginAddr is the ip:port the ipfs-reference-origin
-	// subcommand listens on. Only that subcommand reads it, and it refuses to
-	// start without one; the Compose profile sets it (vidra meta repo).
+	// subcommand listens on. Only LoadIPFSReferenceOrigin sets it; LoadFrom
+	// (the api and worker) never reads it, so their environment need not carry
+	// it.
 	IPFSReferenceOriginAddr string
 	// IPFSAPIURL is the Kubo RPC address (e.g. http://ipfs:5001). Required when
 	// enabled. IPFSGatewayURL is the public-facing gateway base emitted in API
@@ -1413,7 +1414,6 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		IPFSManagerSocket:                      strings.TrimSpace(getEnv("IPFS_MANAGER_SOCKET", "")),
 		IPFSReferenceStatusFile:                strings.TrimSpace(getEnv("IPFS_REFERENCE_STATUS_FILE", "")),
 		IPFSReferencePlaybackSocket:            strings.TrimSpace(getEnv("IPFS_REFERENCE_PLAYBACK_SOCKET", "")),
-		IPFSReferenceOriginAddr:                strings.TrimSpace(getEnv("IPFS_REFERENCE_ORIGIN_ADDR", "")),
 		IPFSAPIURL:                             strings.TrimRight(getEnv("IPFS_API_URL", ""), "/"),
 		IPFSRPCToken:                           getEnv("IPFS_RPC_TOKEN", ""),
 		IPFSGatewayURL:                         strings.TrimRight(getEnv("IPFS_GATEWAY_URL", ""), "/"),
@@ -2313,11 +2313,6 @@ func (c *Config) validateIPFS() error {
 	}
 	if c.IPFSReferenceStatusFile != "" && (!filepath.IsAbs(c.IPFSReferenceStatusFile) || strings.ContainsRune(c.IPFSReferenceStatusFile, 0)) {
 		errs = append(errs, varErrorf("IPFS_REFERENCE_STATUS_FILE", "config: IPFS_REFERENCE_STATUS_FILE must be an absolute file path"))
-	}
-	if a := c.IPFSReferenceOriginAddr; a != "" {
-		if err := CheckPrivateBindAddr(a); err != nil {
-			errs = append(errs, varErrorf("IPFS_REFERENCE_ORIGIN_ADDR", "config: IPFS_REFERENCE_ORIGIN_ADDR %v", err))
-		}
 	}
 	if err := c.validateIPFSPrivate(); err != nil {
 		errs = append(errs, err)
