@@ -96,6 +96,12 @@ type playbackSessionResponse struct {
 	// comment). A live session never carries it: live media is not packaged and
 	// has nothing to protect.
 	DRM *playbackSessionDRM `json:"drm,omitempty"`
+	// IPFSVerified names the root of this exact generation on the site's own
+	// reference node, for the hls.js loader that hash-checks every block
+	// (ipfs_verified.go). Absent unless IPFS_VERIFIED_PLAYBACK is on and the
+	// ledger holds a pinned root that is still eligible; ipfs_hls_url is a
+	// different, unchanged mechanism.
+	IPFSVerified *playbackSessionIPFSVerified `json:"ipfs_verified,omitempty"`
 }
 
 // handleCreatePlaybackSession mints a playback session for one video.
@@ -151,6 +157,7 @@ func (s *Server) handleCreatePlaybackSession(c *echo.Context) error {
 	}
 	if ready && resp.DRM == nil && v.Privacy == "public" && v.State == "published" {
 		resp.IPFSHLSURL = s.sessionIPFSHLS(c.Request().Context(), id, tree.masterKey)
+		resp.IPFSVerified = s.sessionIPFSVerified(c.Request().Context(), id, tree.masterKey)
 	}
 	return c.JSON(http.StatusOK, resp)
 }

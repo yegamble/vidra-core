@@ -961,6 +961,11 @@ type Config struct {
 	// IPFSReferenceStatusFile is the read-only observation of the operator-managed reference node.
 	IPFSReferenceStatusFile     string
 	IPFSReferencePlaybackSocket string
+	// IPFSVerifiedPlayback lets playback sessions offer a video's pinned root
+	// on this site's own reference node (ipfs_verified). Off by default; only
+	// the reference profile's overlay sets it, because the field is useless
+	// without the same-origin /ipfs/ gateway that profile runs.
+	IPFSVerifiedPlayback bool
 	// IPFSAPIURL is the Kubo RPC address (e.g. http://ipfs:5001). Required when
 	// enabled. IPFSGatewayURL is the public-facing gateway base emitted in API
 	// responses (e.g. https://ipfs.example.org) — required when enabled so we never
@@ -1418,6 +1423,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		IPFSManagerSocket:                      strings.TrimSpace(getEnv("IPFS_MANAGER_SOCKET", "")),
 		IPFSReferenceStatusFile:                strings.TrimSpace(getEnv("IPFS_REFERENCE_STATUS_FILE", "")),
 		IPFSReferencePlaybackSocket:            strings.TrimSpace(getEnv("IPFS_REFERENCE_PLAYBACK_SOCKET", "")),
+		IPFSVerifiedPlayback:                   p.Bool("IPFS_VERIFIED_PLAYBACK", false),
 		IPFSAPIURL:                             strings.TrimRight(getEnv("IPFS_API_URL", ""), "/"),
 		IPFSRPCToken:                           getEnv("IPFS_RPC_TOKEN", ""),
 		IPFSGatewayURL:                         strings.TrimRight(getEnv("IPFS_GATEWAY_URL", ""), "/"),

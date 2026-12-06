@@ -1773,6 +1773,16 @@ continue through the authoritative URL. Turning off `delivery_ipfs_enabled`
 removes the reference from new watch sessions and makes existing reference URLs
 return 404. Clear `IPFS_REFERENCE_PLAYBACK_SOCKET` and redeploy to remove the bridge.
 
+`IPFS_VERIFIED_PLAYBACK=true` (default off; set by the reference profile's
+overlay, not by hand) adds `ipfs_verified {root_cid, path, gateway_path}` to a
+public, published, clear-media playback session when the reference ledger holds
+a `pinned` root, under the frozen add parameters, for exactly the generation the
+session serves, and that generation is still in `ipfs_public_reference_videos`.
+It costs one indexed ledger lookup (bounded at 400 ms) per such session; a
+ledger error omits the field and the session plays as before. Without the
+same-origin `/ipfs/` gateway the field is useless, so leave it off unless that
+profile runs. `ipfs_hls_url` is unaffected.
+
 ## Private IPFS mirror tier (P19.P) — replication, not distribution
 
 `IPFS_MIRROR_PRIVATE=true` opts the instance into replicating **non-public** media
