@@ -94,7 +94,7 @@ func (fixedLimits) ReferenceLimits() (int64, int64) { return 0, 0 }
 
 // seedLocal writes one object into a local backend and returns the ledger row
 // that approves it as a pinned object of video.
-func seedLocal(t *testing.T, body []byte) (storage.Backend, sqlcgen.ReferenceObjectApprovalRow) {
+func seedLocal(t *testing.T, body []byte) (*storage.Local, sqlcgen.ReferenceObjectApprovalRow) {
 	t.Helper()
 	blobs, err := storage.NewLocal(t.TempDir())
 	if err != nil {
@@ -157,9 +157,9 @@ func TestIPFSReferenceOriginLocalStorage(t *testing.T) {
 	}
 }
 
-func storagePath(t *testing.T, b storage.Backend, key string) string {
+func storagePath(t *testing.T, b *storage.Local, key string) string {
 	t.Helper()
-	p, err := b.(storage.PathProvider).Path(key)
+	p, err := b.Path(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,9 +167,11 @@ func storagePath(t *testing.T, b storage.Backend, key string) string {
 }
 
 // An S3-compatible store that answers with a redirect is a failed read: the
-// client never follows it, so the redirect target sees no request at all.
+// client never follows it, so the redirect target sees no request at all. That
+// holds for the primary endpoint and for a configured read endpoint, which is
+// the one ranged reads use.
 func TestIPFSReferenceOriginS3FollowsNoRedirect(t *testing.T) {
-	var followed atomic.Int32
+	var followed, primaryHits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		followed.Add(1)
 		_, _ = w.Write([]byte("not the bucket"))
@@ -179,17 +181,33 @@ func TestIPFSReferenceOriginS3FollowsNoRedirect(t *testing.T) {
 		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
 	}))
 	defer redirector.Close()
-	s3b, err := storage.NewS3(storage.S3Config{Endpoint: strings.TrimPrefix(redirector.URL, "http://"), Bucket: "media",
-		AccessKey: "k", SecretKey: "s", Region: "us-east-1", ForcePathStyle: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rc, _, err := (blobRanges{s3b}).ReadRange(context.Background(), "a/b.m4s", 0, 10); err == nil {
-		_ = rc.Close()
-		t.Fatal("a redirected read succeeded")
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		primaryHits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer primary.Close()
+	host := func(s *httptest.Server) string { return strings.TrimPrefix(s.URL, "http://") }
+	for name, cfg := range map[string]storage.S3Config{
+		"endpoint":      {Endpoint: host(redirector)},
+		"read endpoint": {Endpoint: host(primary), ReadEndpoint: host(redirector)},
+	} {
+		cfg.Bucket, cfg.AccessKey, cfg.SecretKey, cfg.Region, cfg.ForcePathStyle = "media", "k", "s", "us-east-1", true
+		s3b, err := storage.NewS3(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, start := range []int64{0, 4096} {
+			if rc, _, err := (blobRanges{s3b}).ReadRange(context.Background(), "a/b.m4s", start, 10); err == nil {
+				_ = rc.Close()
+				t.Fatalf("%s: a redirected read at %d succeeded", name, start)
+			}
+		}
 	}
 	if n := followed.Load(); n != 0 {
 		t.Fatalf("the redirect target received %d requests", n)
+	}
+	if n := primaryHits.Load(); n != 0 {
+		t.Fatalf("with a read endpoint configured, the primary endpoint received %d reads", n)
 	}
 }
 

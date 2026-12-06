@@ -76,9 +76,13 @@ func runIPFSReferenceOrigin(args []string) error {
 	defer db.Close()
 	// Unchecked: this process reads, so it must never create a bucket. S3's
 	// client follows no redirects (minio-go), local storage has none.
-	blobs, err := buildStorageBackendUnchecked(primaryStorageSpec(cfg))
+	backend, err := buildStorageBackendUnchecked(primaryStorageSpec(cfg))
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
+	}
+	blobs, ok := backend.(storage.RangeReader)
+	if !ok {
+		return fmt.Errorf("storage: backend %q cannot read a bounded range", cfg.StorageBackend)
 	}
 	q := db.Queries()
 	settings, poller, err := originSettings(ctx, q)
@@ -111,7 +115,7 @@ func originSettings(ctx context.Context, q *sqlcgen.Queries) (*instancesettings.
 		settingsversion.Cache{Name: "instance settings", Reload: settings.Load}), nil
 }
 
-func newReferenceOriginHandler(l referenceLedger, blobs storage.Backend, limits origin.Limits) *origin.Handler {
+func newReferenceOriginHandler(l referenceLedger, blobs storage.RangeReader, limits origin.Limits) *origin.Handler {
 	return origin.New(ledgerApprover{l}, blobRanges{blobs}, limits, origin.Options{CacheTTL: origin.MaxApprovalTTL})
 }
 
@@ -214,27 +218,19 @@ func (l settingsLimits) ReferenceLimits() (int64, int64) {
 		l.s.Int(instancesettings.KeyIPFSReferenceGatewayBytesPerSecond)
 }
 
-// blobRanges reads a range through the storage seam's seekable Open (a ranged
-// GET on S3, a seek on local disk). The handler's deadline rides on ctx; the
-// local file ignores a context, so each read checks it.
-type blobRanges struct{ b storage.Backend }
+// blobRanges reads exactly the requested bytes through the storage seam's
+// bounded range read: one closed `bytes=start-end` GET on S3, a section read on
+// local disk, so the bucket never sends more than the budget counts. The
+// handler's deadline rides on ctx; the local file ignores a context, so each
+// read checks it.
+type blobRanges struct{ b storage.RangeReader }
 
 func (r blobRanges) ReadRange(ctx context.Context, key string, start, length int64) (io.ReadCloser, int64, error) {
-	rc, err := r.b.Open(ctx, key)
+	rc, total, err := r.b.OpenRange(ctx, key, start, length)
 	if err != nil {
 		return nil, 0, err
 	}
-	total := storage.SizeOf(rc)
-	seeker, ok := rc.(io.Seeker)
-	if !ok || total < 0 {
-		_ = rc.Close()
-		return nil, 0, errors.New("storage reader has no size or cannot seek")
-	}
-	if _, err := seeker.Seek(start, io.SeekStart); err != nil {
-		_ = rc.Close()
-		return nil, 0, err
-	}
-	return ctxReadCloser{ctx: ctx, r: io.LimitReader(rc, length), c: rc}, total, nil
+	return ctxReadCloser{ctx: ctx, r: rc, c: rc}, total, nil
 }
 
 type ctxReadCloser struct {
