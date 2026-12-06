@@ -230,6 +230,54 @@ func (q *Queries) ListEnrollingReferencePinsWithRoot(ctx context.Context, lim in
 	return items, nil
 }
 
+const listPinnedReferencePinsByRoot = `-- name: ListPinnedReferencePinsByRoot :many
+SELECT id, video_id, master_key, state, root_cid, chunker, chunk_size, cid_version, raw_leaves, wrap_with_directory, bytes, objects, last_error_code, enrolled_at, withdrawal_started_at, withdrawn_at, created_at, updated_at FROM ipfs_reference_pins
+WHERE root_cid = $1::text AND state = 'pinned'
+ORDER BY id
+`
+
+// Pinned rows whose root is root_cid. Two videos with byte-identical trees
+// have the same root, and the node holds one pin for it; a block the node
+// refuses to remove reports the root it is "pinned via".
+func (q *Queries) ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]IpfsReferencePin, error) {
+	rows, err := q.db.Query(ctx, listPinnedReferencePinsByRoot, rootCid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IpfsReferencePin
+	for rows.Next() {
+		var i IpfsReferencePin
+		if err := rows.Scan(
+			&i.ID,
+			&i.VideoID,
+			&i.MasterKey,
+			&i.State,
+			&i.RootCid,
+			&i.Chunker,
+			&i.ChunkSize,
+			&i.CidVersion,
+			&i.RawLeaves,
+			&i.WrapWithDirectory,
+			&i.Bytes,
+			&i.Objects,
+			&i.LastErrorCode,
+			&i.EnrolledAt,
+			&i.WithdrawalStartedAt,
+			&i.WithdrawnAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReferenceEnrolmentCandidates = `-- name: ListReferenceEnrolmentCandidates :many
 SELECT e.video_id, e.master_key, s.public_since
 FROM ipfs_public_reference_videos e
@@ -335,6 +383,66 @@ type ListReferencePinsByStateParams struct {
 
 func (q *Queries) ListReferencePinsByState(ctx context.Context, arg ListReferencePinsByStateParams) ([]IpfsReferencePin, error) {
 	rows, err := q.db.Query(ctx, listReferencePinsByState, arg.State, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IpfsReferencePin
+	for rows.Next() {
+		var i IpfsReferencePin
+		if err := rows.Scan(
+			&i.ID,
+			&i.VideoID,
+			&i.MasterKey,
+			&i.State,
+			&i.RootCid,
+			&i.Chunker,
+			&i.ChunkSize,
+			&i.CidVersion,
+			&i.RawLeaves,
+			&i.WrapWithDirectory,
+			&i.Bytes,
+			&i.Objects,
+			&i.LastErrorCode,
+			&i.EnrolledAt,
+			&i.WithdrawalStartedAt,
+			&i.WithdrawnAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReferencePinsLeavingGate = `-- name: ListReferencePinsLeavingGate :many
+SELECT p.id, p.video_id, p.master_key, p.state, p.root_cid, p.chunker, p.chunk_size, p.cid_version, p.raw_leaves, p.wrap_with_directory, p.bytes, p.objects, p.last_error_code, p.enrolled_at, p.withdrawal_started_at, p.withdrawn_at, p.created_at, p.updated_at FROM ipfs_reference_pins p
+WHERE p.state = 'pinned'
+  AND NOT EXISTS (SELECT 1 FROM ipfs_public_reference_videos e
+                  WHERE e.video_id = p.video_id AND e.master_key = p.master_key)
+ORDER BY p.updated_at, p.id
+LIMIT $1::integer
+`
+
+// Pinned rows the withdrawal sweep must take: the (video, generation) has left
+// the 0194 eligibility view (private, unpublished, blocked, owner banned or
+// gone, the video deleted, a new generation, ...). Moderator actions reach the
+// view. The rest of the candidates gate is left out on purpose:
+//   - hold-back: a pinned video already waited, and an admin raising K must
+//     not withdraw what is already enrolled;
+//   - open reports: any user, or a federated Flag activity, can file one, so a
+//     report trigger would let anyone force a withdrawal and a full re-read
+//     against the daily budget, while a pinned video exposes nothing the public
+//     HLS path does not already serve (swarm and routing are off). Whether a
+//     post-enrolment report should withdraw is an open owner question, to be
+//     raised again before swarm announcement is ever enabled.
+func (q *Queries) ListReferencePinsLeavingGate(ctx context.Context, lim int32) ([]IpfsReferencePin, error) {
+	rows, err := q.db.Query(ctx, listReferencePinsLeavingGate, lim)
 	if err != nil {
 		return nil, err
 	}
