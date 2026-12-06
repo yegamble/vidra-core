@@ -489,10 +489,10 @@ func TestReferenceMasterKeyLiveElsewhere(t *testing.T) {
 func TestCountReferencePinsByState(t *testing.T) {
 	l := newRefLedger(t)
 	count := func() (map[string]int64, error) {
-		rows, err := l.q.CountReferencePinsByState(l.ctx)
+		rows, err := l.q.CountReferencePinsByState(l.ctx, []string{"e"}) // set() records code "e"
 		out := map[string]int64{}
 		for _, r := range rows {
-			out[r.State] = r.Pins
+			out[r.State+map[bool]string{true: "/permanent"}[r.Permanent]] += r.Pins
 		}
 		return out, err
 	}
@@ -502,7 +502,7 @@ func TestCountReferencePinsByState(t *testing.T) {
 		t.Fatal(err, err2)
 	}
 	l.set(pin.ID, "enrolling", "failed")
-	if got, err := count(); err != nil || got["enrolling"] != before["enrolling"] || got["failed"] != before["failed"]+1 {
+	if got, err := count(); err != nil || got["enrolling"] != before["enrolling"] || got["failed/permanent"] != before["failed/permanent"]+1 || got["failed"] != before["failed"] {
 		t.Fatalf("after enrol+fail: %v (err %v), before %v", got, err, before)
 	}
 }

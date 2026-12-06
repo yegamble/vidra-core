@@ -469,7 +469,9 @@ func Judge(processes []Process) (FleetFault, bool) {
 	var failing *Process
 	for i := range processes {
 		p := processes[i]
-		if p.State == "stopped" {
+		// The enroller serves no settings, documents or branding; its liveness is
+		// the ipfs_reference_ledger component's to report, not settings_sync's.
+		if p.State == "stopped" || p.Role == RoleIPFSReferenceEnroller {
 			continue
 		}
 		if p.State == "stale" {

@@ -21010,15 +21010,18 @@ components:
             reference roots. An unknown count is omitted. An expired observation
             degrades this component. The ipfs asset mirror has its own verdict.
             ipfs_reference_ledger is present only with IPFS_VERIFIED_PLAYBACK on.
-            It reports pins_enrolling, pins_pinned, pins_withdrawing,
-            pins_withdrawn and pins_failed; enrolment_bytes_today,
-            swarm_bytes_today and gateway_bytes_today (UTC day);
-            daily_cap_bytes and holdback_days. Only enrolment plus swarm bytes
-            count against daily_cap_bytes; gateway (viewer) bytes never degrade
-            it. When degraded, reason is one of enroller_missing,
-            enroller_stale, enroller_unverified, failed_pins or
-            daily_cap_reached. It is down only when the ledger cannot be read,
-            and only down demotes the overall status.
+            Every value is a decimal-string integer. Row counts: pins_enrolling,
+            pins_pinned, pins_withdrawing, pins_withdrawn,
+            pins_failed_retryable and pins_failed_permanent (a refusal that
+            cannot heal until the video changes). Bytes for the current UTC
+            day: enrolment_bytes_today, swarm_bytes_today, gateway_bytes_today
+            and daily_cap_bytes. holdback_days is in days. Only enrolment plus
+            swarm bytes count against daily_cap_bytes; gateway (viewer) bytes
+            never degrade it. When degraded, reason is one of
+            enroller_missing, enroller_stale, enroller_unverified,
+            failed_retryable, daily_cap_reached or failed_permanent. It is down
+            only when the ledger or budget table cannot be read, and only down
+            demotes the overall status.
           example:
             pending: "0"
             dead_lettered: "2"

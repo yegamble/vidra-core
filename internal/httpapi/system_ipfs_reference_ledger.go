@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vidra/vidra-core/internal/instancesettings"
+	"github.com/vidra/vidra-core/internal/ipfsreference"
 	"github.com/vidra/vidra-core/internal/processheartbeat"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -20,7 +21,7 @@ import (
 // referenceLedgerStatusReader is the ledger reads the component makes;
 // *sqlcgen.Queries satisfies it.
 type referenceLedgerStatusReader interface {
-	CountReferencePinsByState(ctx context.Context) ([]sqlcgen.CountReferencePinsByStateRow, error)
+	CountReferencePinsByState(ctx context.Context, permanentCodes []string) ([]sqlcgen.CountReferencePinsByStateRow, error)
 	ReferenceBudgetToday(ctx context.Context) ([]sqlcgen.ReferenceBudgetTodayRow, error)
 }
 
@@ -35,7 +36,8 @@ var referenceDegradedReasons = map[string]string{
 	"enroller_missing":    "No reference enroller is running, so no new videos are being enrolled.",
 	"enroller_stale":      "The reference enroller has stopped checking in, so no new videos are being enrolled.",
 	"enroller_unverified": "The process heartbeats could not be read, so this page cannot say whether the reference enroller is running.",
-	"failed_pins":         "Some reference enrolments failed; each is retried after its retry delay.",
+	"failed_retryable":    "Some reference enrolments failed and will be retried after the retry delay.",
+	"failed_permanent":    "Some reference enrolments were refused for a reason that cannot heal until the video changes; they are retried only after the long permanent-refusal delay.",
 	"daily_cap_reached":   "Today's enrolment and swarm bytes have reached the daily cap; enrolment resumes on the next UTC day.",
 }
 
@@ -45,21 +47,27 @@ func (s *Server) referenceLedgerComponent(ctx context.Context) (componentStatus,
 	}
 	rctx, cancel := context.WithTimeout(ctx, systemProbeTimeout)
 	defer cancel()
-	states, err := s.referenceLedgerStatus.CountReferencePinsByState(rctx)
+	states, err := s.referenceLedgerStatus.CountReferencePinsByState(rctx, ipfsreference.PermanentRefusalCodes())
 	var budget []sqlcgen.ReferenceBudgetTodayRow
 	if err == nil {
 		budget, err = s.referenceLedgerStatus.ReferenceBudgetToday(rctx)
 	}
 	if err != nil {
 		// Never the driver's text: it can name hosts.
-		return componentStatus{Status: "down", Error: "The verified IPFS reference ledger could not be read."}, true
+		return componentStatus{Status: "down", Error: "The verified IPFS reference ledger or its budget table could not be read."}, true
 	}
 	detail := map[string]string{}
 	counts := map[string]int64{}
 	for _, r := range states {
-		counts[r.State] = r.Pins
+		key := r.State
+		if key == "failed" && r.Permanent {
+			key = "failed_permanent"
+		} else if key == "failed" {
+			key = "failed_retryable"
+		}
+		counts[key] += r.Pins
 	}
-	for _, st := range []string{"enrolling", "pinned", "withdrawing", "withdrawn", "failed"} {
+	for _, st := range []string{"enrolling", "pinned", "withdrawing", "withdrawn", "failed_retryable", "failed_permanent"} {
 		detail["pins_"+st] = strconv.FormatInt(counts[st], 10)
 	}
 	bytes := map[string]int64{}
@@ -74,17 +82,20 @@ func (s *Server) referenceLedgerComponent(ctx context.Context) (componentStatus,
 	detail["holdback_days"] = strconv.FormatInt(
 		s.settingInt(instancesettings.KeyIPFSReferenceHoldbackDays, instancesettings.DefaultIPFSReferenceHoldbackDays), 10)
 
-	// First match wins: an enroller that is not running explains the rest.
+	// First match wins: an enroller that is not running explains the rest. A
+	// permanent refusal waits on the video, so it must not hide the cap.
 	reason := s.referenceEnrollerReason(ctx)
 	switch {
 	case reason != "":
-	case counts["failed"] > 0:
-		reason = "failed_pins"
+	case counts["failed_retryable"] > 0:
+		reason = "failed_retryable"
 	// Owner ruling 2026-12-05, "Cap swarm reads only (Recommended)": viewer
 	// (gateway) bytes replace HLS bytes one for one and have no daily cap, so
 	// only enrolment + swarm are measured against it.
 	case dailyCap > 0 && bytes["enrolment"]+bytes["swarm"] >= dailyCap:
 		reason = "daily_cap_reached"
+	case counts["failed_permanent"] > 0:
+		reason = "failed_permanent"
 	}
 	if reason == "" {
 		return componentStatus{Status: "ok", Detail: detail}, true
