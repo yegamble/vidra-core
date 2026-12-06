@@ -423,3 +423,24 @@ func TestPassEnrolsAFreshCandidateBeforeRetryingAFailure(t *testing.T) {
 	}
 	r.wantState(big, "failed", CodeAddFailed)
 }
+
+// A row the enroller withdrew for a cause of its own (here a failed pin) is a
+// failure in all but name: once the sweep ends it withdrawn, it waits the
+// failed-row delay instead of being re-read on the next pass.
+func TestPassRetriesASelfWithdrawnRowOnlyAfterItsDelay(t *testing.T) {
+	r := newRig(t)
+	v := uuid.New()
+	r.video(v)
+	r.n.pinErr = errors.New("pin/add: timeout")
+	r.pass()
+	r.n.pinErr = nil
+	r.l.pins[r.l.pin(v).ID].State = "withdrawn" // as the sweep leaves it
+	spent := r.l.budget["enrolment"]
+	if rep := r.pass(); rep.Pinned != 0 || r.l.budget["enrolment"] != spent {
+		t.Fatalf("re-read inside the retry delay: %+v", rep)
+	}
+	r.l.age(v, 2*time.Hour)
+	if rep := r.pass(); rep.Pinned != 1 {
+		t.Fatalf("not retried after the delay: %+v", rep)
+	}
+}

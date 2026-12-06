@@ -32,7 +32,7 @@ func (l *refLedger) candidate(k int64) bool {
 	l.t.Helper()
 	rows, err := l.q.ListReferenceEnrolmentCandidates(l.ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
 		HoldbackDays: k, RetryFailedAfterSeconds: 3600, PermanentCodes: []string{"permanent"},
-		RetryPermanentAfterSeconds: 86400, Lim: 100000})
+		RetryPermanentAfterSeconds: 86400, SelfWithdrawnCodes: []string{"self"}, Lim: 100000})
 	if err != nil {
 		l.t.Fatalf("list candidates: %v", err)
 	}
@@ -52,7 +52,7 @@ func (l *refLedger) candidate(k int64) bool {
 	}
 	var rows64 int64
 	if err := l.st.Pool.QueryRow(l.ctx, `SELECT count(*) FROM ipfs_reference_pins
-		WHERE video_id = $1 AND state <> 'withdrawn'`, l.videoID).Scan(&rows64); err != nil {
+		WHERE video_id = $1 AND (state <> 'withdrawn' OR last_error_code = 'self')`, l.videoID).Scan(&rows64); err != nil {
 		l.t.Fatal(err)
 	}
 	if (found && !gate) || (rows64 == 0 && found != gate) {
@@ -485,7 +485,8 @@ func TestReferenceCandidatesUntriedBeforeRetried(t *testing.T) {
 	}
 	retried.exec(`UPDATE ipfs_reference_pins SET updated_at = now() - interval '2 hours' WHERE id = $1`, pin.ID)
 	rows, err := retried.q.ListReferenceEnrolmentCandidates(retried.ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
-		HoldbackDays: 7, RetryFailedAfterSeconds: 3600, RetryPermanentAfterSeconds: 86400, Lim: 100000})
+		HoldbackDays: 7, RetryFailedAfterSeconds: 3600, RetryPermanentAfterSeconds: 86400,
+		SelfWithdrawnCodes: []string{"self"}, Lim: 100000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,5 +500,45 @@ func TestReferenceCandidatesUntriedBeforeRetried(t *testing.T) {
 	if at[fresh.videoID] > at[retried.videoID] {
 		t.Fatalf("the retried failure (older clock) is offered before the untried video: %d < %d",
 			at[retried.videoID], at[fresh.videoID])
+	}
+}
+
+// TestReferenceCandidatesSelfWithdrawnWaitsLikeAFailure: a row the enroller
+// withdrew for a cause of its own (a failed pin, an interrupted pass, a heal)
+// waits the failed-row retry delay and sorts with the retried rows; a row
+// withdrawn because the video left the view and came back is offered at once,
+// with the untried ones.
+func TestReferenceCandidatesSelfWithdrawnWaitsLikeAFailure(t *testing.T) {
+	self, left, fresh := newRefLedger(t), newRefLedger(t), newRefLedger(t)
+	for _, l := range []*refLedger{self, left, fresh} {
+		l.publicFor(30 * day)
+	}
+	self.publicFor(60 * day) // the oldest clock: only the retried sort keeps it last
+	for l, code := range map[*refLedger]string{self: "self", left: "left_gate"} {
+		pin, err := l.insert(l.masterKey, 1<<20)
+		if err != nil || l.root(pin.ID, "bafyfixture") != 1 || l.pinned(pin.ID, "bafyfixture") != 1 ||
+			l.set(pin.ID, "pinned", "withdrawing") != 1 || l.set(pin.ID, "withdrawing", "withdrawn") != 1 {
+			t.Fatalf("fixture: %v", err)
+		}
+		l.exec(`UPDATE ipfs_reference_pins SET last_error_code = $2 WHERE id = $1`, pin.ID, code)
+	}
+	if self.candidate(7) || !left.candidate(7) {
+		t.Fatal("a self-withdrawn row was offered inside the retry delay, or a left-the-view row was held back")
+	}
+	self.exec(`UPDATE ipfs_reference_pins SET updated_at = now() - interval '2 hours' WHERE video_id = $1`, self.videoID)
+	rows, err := self.q.ListReferenceEnrolmentCandidates(self.ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
+		HoldbackDays: 7, RetryFailedAfterSeconds: 3600, RetryPermanentAfterSeconds: 86400,
+		SelfWithdrawnCodes: []string{"self"}, Lim: 100000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := map[uuid.UUID]int{}
+	for i, r := range rows {
+		at[r.VideoID] = i + 1
+	}
+	if at[self.videoID] == 0 || at[left.videoID] == 0 || at[fresh.videoID] == 0 ||
+		at[self.videoID] < at[fresh.videoID] || at[self.videoID] < at[left.videoID] {
+		t.Fatalf("positions self %d, left %d, fresh %d; the self-withdrawn row must come after both",
+			at[self.videoID], at[left.videoID], at[fresh.videoID])
 	}
 }

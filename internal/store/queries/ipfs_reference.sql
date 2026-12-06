@@ -201,6 +201,13 @@ LIMIT sqlc.arg(lim)::integer;
 --   (c) a withdrawn row is offered again with the video's original clock: a
 --       moderation-driven withdrawal that does not change privacy/state does
 --       not restart it. Whether it should is an open owner question.
+--   (d) a withdrawn row whose last_error_code is one of self_withdrawn_codes
+--       (the enroller withdrew it for a cause of its own: a failed pin, an
+--       interrupted pass, a heal, or a removal that failed on the way) is a
+--       failed row in all but name: it waits retry_failed_after_seconds and
+--       sorts with the retried rows, so a cause the enroller made cannot
+--       re-read a tree at once, ahead of untried videos. A row withdrawn
+--       because the video left the view is offered as before.
 SELECT e.video_id, e.master_key, s.public_since
 FROM ipfs_public_reference_videos e
 JOIN video_public_since s ON s.video_id = e.video_id
@@ -209,17 +216,19 @@ WHERE s.public_since <= now() - make_interval(
   AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
   AND NOT EXISTS (SELECT 1 FROM ipfs_reference_pins p
                   WHERE p.video_id = e.video_id AND p.master_key = e.master_key
-                    AND p.state <> 'withdrawn'
-                    AND NOT (p.state = 'failed' AND p.updated_at <= now() - make_interval(
+                    AND (p.state <> 'withdrawn' OR p.last_error_code = ANY(sqlc.arg(self_withdrawn_codes)::text[]))
+                    AND NOT (p.state IN ('failed', 'withdrawn') AND p.updated_at <= now() - make_interval(
                         secs => LEAST(GREATEST(CASE WHEN p.last_error_code = ANY(sqlc.arg(permanent_codes)::text[])
                                                     THEN sqlc.arg(retry_permanent_after_seconds)::bigint
                                                     ELSE sqlc.arg(retry_failed_after_seconds)::bigint END, 0),
                                       3153600000)::double precision)))
--- Never-attempted (and withdrawn) candidates come before retried failed rows:
--- a failure that keeps re-reading a large tree must not spend the day's budget
--- ahead of videos that have not been tried yet.
+-- Never-attempted (and view-withdrawn) candidates come before retried failed
+-- and self-withdrawn rows: a failure that keeps re-reading a large tree must
+-- not spend the day's budget ahead of videos that have not been tried yet.
 ORDER BY EXISTS (SELECT 1 FROM ipfs_reference_pins p
-                 WHERE p.video_id = e.video_id AND p.master_key = e.master_key AND p.state = 'failed'),
+                 WHERE p.video_id = e.video_id AND p.master_key = e.master_key
+                   AND (p.state = 'failed' OR (p.state = 'withdrawn'
+                        AND p.last_error_code = ANY(sqlc.arg(self_withdrawn_codes)::text[])))),
          s.public_since, e.video_id
 LIMIT sqlc.arg(lim)::integer;
 
