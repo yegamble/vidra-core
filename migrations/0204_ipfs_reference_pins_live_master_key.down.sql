@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS ipfs_reference_pins_live_master_key_idx;

@@ -223,16 +223,20 @@ WHERE s.public_since <= now() - make_interval(
                   WHERE p.video_id = e.video_id AND p.master_key = e.master_key
                     AND p.state <> 'withdrawn'
                     AND NOT (p.state = 'failed' AND p.updated_at <= now() - make_interval(
-                        secs => LEAST(GREATEST($2::bigint, 0),
+                        secs => LEAST(GREATEST(CASE WHEN p.last_error_code = ANY($2::text[])
+                                                    THEN $3::bigint
+                                                    ELSE $4::bigint END, 0),
                                       3153600000)::double precision)))
 ORDER BY s.public_since, e.video_id
-LIMIT $3::integer
+LIMIT $5::integer
 `
 
 type ListReferenceEnrolmentCandidatesParams struct {
-	HoldbackDays            int64 `json:"holdback_days"`
-	RetryFailedAfterSeconds int64 `json:"retry_failed_after_seconds"`
-	Lim                     int32 `json:"lim"`
+	HoldbackDays               int64    `json:"holdback_days"`
+	PermanentCodes             []string `json:"permanent_codes"`
+	RetryPermanentAfterSeconds int64    `json:"retry_permanent_after_seconds"`
+	RetryFailedAfterSeconds    int64    `json:"retry_failed_after_seconds"`
+	Lim                        int32    `json:"lim"`
 }
 
 type ListReferenceEnrolmentCandidatesRow struct {
@@ -245,7 +249,12 @@ type ListReferenceEnrolmentCandidatesRow struct {
 // opt-out"): a (video, generation) in the 0194 eligibility view that has been
 // public and published for holdback_days (0201's video_public_since), has no OPEN
 // report naming the video, and has no ledger row except a withdrawn one or a
-// failed one last touched at least retry_failed_after_seconds ago.
+// failed one past its retry delay: retry_permanent_after_seconds when its
+// last_error_code is one of permanent_codes (a refusal that cannot heal until
+// the video changes), retry_failed_after_seconds otherwise. The enroller owns
+// both delays and the code list, and enforces their floors.
+// The gate (view, clock, hold-back, open report) is repeated verbatim in
+// ReferenceEnrolmentGate; a store test keeps the two in agreement.
 // holdback_days is the raw admin setting: a negative value means no wait, and
 // it is capped at 100 years so a forced huge value holds back instead of
 // overflowing the timestamp. Oldest clock first, so a capped day enrols the
@@ -263,7 +272,13 @@ type ListReferenceEnrolmentCandidatesRow struct {
 //	    moderation-driven withdrawal that does not change privacy/state does
 //	    not restart it. Whether it should is an open owner question.
 func (q *Queries) ListReferenceEnrolmentCandidates(ctx context.Context, arg ListReferenceEnrolmentCandidatesParams) ([]ListReferenceEnrolmentCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, listReferenceEnrolmentCandidates, arg.HoldbackDays, arg.RetryFailedAfterSeconds, arg.Lim)
+	rows, err := q.db.Query(ctx, listReferenceEnrolmentCandidates,
+		arg.HoldbackDays,
+		arg.PermanentCodes,
+		arg.RetryPermanentAfterSeconds,
+		arg.RetryFailedAfterSeconds,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -450,6 +465,37 @@ func (q *Queries) ReferenceBudgetToday(ctx context.Context) ([]ReferenceBudgetTo
 		return nil, err
 	}
 	return items, nil
+}
+
+const referenceEnrolmentGate = `-- name: ReferenceEnrolmentGate :one
+SELECT EXISTS (
+    SELECT 1
+    FROM ipfs_public_reference_videos e
+    JOIN video_public_since s ON s.video_id = e.video_id
+    WHERE e.video_id = $1::uuid AND e.master_key = $2::text
+      AND s.public_since <= now() - make_interval(
+            days => LEAST(GREATEST($3::bigint, 0), 36500)::integer)
+      AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
+)::boolean AS eligible
+`
+
+type ReferenceEnrolmentGateParams struct {
+	VideoID      uuid.UUID `json:"video_id"`
+	MasterKey    string    `json:"master_key"`
+	HoldbackDays int64     `json:"holdback_days"`
+}
+
+// The candidates gate for one (video, generation), without the ledger
+// anti-join: still in the 0194 view, public and published for holdback_days on
+// the current clock, and no OPEN report. The enroller asks it last, after the
+// add and before pinning, so a report opened or a clock restarted during a long
+// add stops the pin. Keep the WHERE clause identical to
+// ListReferenceEnrolmentCandidates'.
+func (q *Queries) ReferenceEnrolmentGate(ctx context.Context, arg ReferenceEnrolmentGateParams) (bool, error) {
+	row := q.db.QueryRow(ctx, referenceEnrolmentGate, arg.VideoID, arg.MasterKey, arg.HoldbackDays)
+	var eligible bool
+	err := row.Scan(&eligible)
+	return eligible, err
 }
 
 const referenceMasterKeyLiveElsewhere = `-- name: ReferenceMasterKeyLiveElsewhere :one

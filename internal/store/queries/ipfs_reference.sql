@@ -124,7 +124,12 @@ LIMIT sqlc.arg(lim)::integer;
 -- opt-out"): a (video, generation) in the 0194 eligibility view that has been
 -- public and published for holdback_days (0201's video_public_since), has no OPEN
 -- report naming the video, and has no ledger row except a withdrawn one or a
--- failed one last touched at least retry_failed_after_seconds ago.
+-- failed one past its retry delay: retry_permanent_after_seconds when its
+-- last_error_code is one of permanent_codes (a refusal that cannot heal until
+-- the video changes), retry_failed_after_seconds otherwise. The enroller owns
+-- both delays and the code list, and enforces their floors.
+-- The gate (view, clock, hold-back, open report) is repeated verbatim in
+-- ReferenceEnrolmentGate; a store test keeps the two in agreement.
 -- holdback_days is the raw admin setting: a negative value means no wait, and
 -- it is capped at 100 years so a forced huge value holds back instead of
 -- overflowing the timestamp. Oldest clock first, so a capped day enrols the
@@ -150,10 +155,29 @@ WHERE s.public_since <= now() - make_interval(
                   WHERE p.video_id = e.video_id AND p.master_key = e.master_key
                     AND p.state <> 'withdrawn'
                     AND NOT (p.state = 'failed' AND p.updated_at <= now() - make_interval(
-                        secs => LEAST(GREATEST(sqlc.arg(retry_failed_after_seconds)::bigint, 0),
+                        secs => LEAST(GREATEST(CASE WHEN p.last_error_code = ANY(sqlc.arg(permanent_codes)::text[])
+                                                    THEN sqlc.arg(retry_permanent_after_seconds)::bigint
+                                                    ELSE sqlc.arg(retry_failed_after_seconds)::bigint END, 0),
                                       3153600000)::double precision)))
 ORDER BY s.public_since, e.video_id
 LIMIT sqlc.arg(lim)::integer;
+
+-- name: ReferenceEnrolmentGate :one
+-- The candidates gate for one (video, generation), without the ledger
+-- anti-join: still in the 0194 view, public and published for holdback_days on
+-- the current clock, and no OPEN report. The enroller asks it last, after the
+-- add and before pinning, so a report opened or a clock restarted during a long
+-- add stops the pin. Keep the WHERE clause identical to
+-- ListReferenceEnrolmentCandidates'.
+SELECT EXISTS (
+    SELECT 1
+    FROM ipfs_public_reference_videos e
+    JOIN video_public_since s ON s.video_id = e.video_id
+    WHERE e.video_id = sqlc.arg(video_id)::uuid AND e.master_key = sqlc.arg(master_key)::text
+      AND s.public_since <= now() - make_interval(
+            days => LEAST(GREATEST(sqlc.arg(holdback_days)::bigint, 0), 36500)::integer)
+      AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
+)::boolean AS eligible;
 
 -- name: ReferenceMasterKeyLiveElsewhere :one
 -- Whether another video's live pin (enrolling, pinned or withdrawing: its
