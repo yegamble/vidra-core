@@ -325,3 +325,13 @@ func TestBuildCopiesEveryPlaylistWhateverItsSize(t *testing.T) {
 		}
 	}
 }
+
+func TestPrefixIsTheMasterDirectoryAndRefusesWhatBuildRefuses(t *testing.T) {
+	if p, err := Prefix(tsGen); err != nil || p != nativePrefix {
+		t.Fatalf("Prefix(native) = %q, %v; want %q", p, err, nativePrefix)
+	}
+	if p, err := Prefix(Generation{VideoID: videoID, MasterKey: "streaming-playlists/hls/u-master.m3u8",
+		Format: media.HLSFormatTS}); !errors.Is(err, ErrInvalidGeneration) {
+		t.Fatalf("Prefix(master directly under hls/) = %q, %v; want ErrInvalidGeneration", p, err)
+	}
+}

@@ -123,8 +123,8 @@ LIMIT sqlc.arg(lim)::integer;
 -- What the enroller may add next (owner ruling 2026-12-05, "Hold-back, no
 -- opt-out"): a (video, generation) in the 0194 eligibility view that has been
 -- public and published for holdback_days (0201's video_public_since), has no OPEN
--- report naming the video, and has no ledger row except a withdrawn one (a
--- failed row is the enroller's to retry deliberately, not offered again here).
+-- report naming the video, and has no ledger row except a withdrawn one or a
+-- failed one last touched at least retry_failed_after_seconds ago.
 -- holdback_days is the raw admin setting: a negative value means no wait, and
 -- it is capped at 100 years so a forced huge value holds back instead of
 -- overflowing the timestamp. Oldest clock first, so a capped day enrols the
@@ -133,8 +133,10 @@ LIMIT sqlc.arg(lim)::integer;
 --   (a) every offered candidate must end in a ledger row (enrolling, then
 --       pinned or failed); a candidate left without one is offered first again
 --       forever and starves the rest of the list;
---   (b) failed rows are excluded here on purpose: the enroller retries them
---       deliberately, through InsertReferencePin's re-arm;
+--   (b) a failed row is offered again only after the retry delay, and only
+--       through this query, so a retry passes the same hold-back and report
+--       gate as a first enrolment; the enroller retries it through
+--       InsertReferencePin's re-arm;
 --   (c) a withdrawn row is offered again with the video's original clock: a
 --       moderation-driven withdrawal that does not change privacy/state does
 --       not restart it. Whether it should is an open owner question.
@@ -146,6 +148,19 @@ WHERE s.public_since <= now() - make_interval(
   AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
   AND NOT EXISTS (SELECT 1 FROM ipfs_reference_pins p
                   WHERE p.video_id = e.video_id AND p.master_key = e.master_key
-                    AND p.state <> 'withdrawn')
+                    AND p.state <> 'withdrawn'
+                    AND NOT (p.state = 'failed' AND p.updated_at <= now() - make_interval(
+                        secs => LEAST(GREATEST(sqlc.arg(retry_failed_after_seconds)::bigint, 0),
+                                      3153600000)::double precision)))
 ORDER BY s.public_since, e.video_id
 LIMIT sqlc.arg(lim)::integer;
+
+-- name: ReferenceMasterKeyLiveElsewhere :one
+-- Whether another video's live pin (enrolling, pinned or withdrawing: its
+-- blocks may be on the node) already uses master_key. The enroller refuses to
+-- enrol a second video over the same stored tree: an imported master can sit in
+-- a directory two videos share, and one video's withdrawal would then remove
+-- blocks the other still plays from.
+SELECT EXISTS (SELECT 1 FROM ipfs_reference_pins
+               WHERE master_key = sqlc.arg(master_key)::text AND video_id <> sqlc.arg(video_id)::uuid
+                 AND state IN ('enrolling', 'pinned', 'withdrawing'))::boolean AS in_use;

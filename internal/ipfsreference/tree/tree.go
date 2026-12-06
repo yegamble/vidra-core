@@ -169,6 +169,12 @@ func Build(gen Generation, listing []Stored) (Tree, error) {
 	return t, nil
 }
 
+// Prefix is the directory holding gen's master: the one prefix the enroller
+// lists, recursively. It refuses every generation Build refuses as invalid, so
+// a malformed master key can never widen the listing (an imported master
+// directly under the shared hls/ directory would otherwise list every import).
+func Prefix(gen Generation) (string, error) { return generationPrefix(gen) }
+
 // generationPrefix is the directory holding the master. A native master must
 // sit under this video's HLS directory. An imported tree keeps the source
 // instance's own directory id, which cannot be tied to the video here (the
