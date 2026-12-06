@@ -202,8 +202,14 @@ func (a ledgerApprover) Approve(ctx context.Context, oid string) (origin.Object,
 	if err != nil {
 		return origin.Object{}, false, err
 	}
+	// No hash on record (0202) is "", which the handler reads as size-only; the
+	// node still hash-checks every block against its CID.
+	var sum string
+	if row.Sha256 != nil {
+		sum = *row.Sha256
+	}
 	return origin.Object{VideoID: row.VideoID.String(), ObjectKey: row.ObjectKey, Size: row.Size,
-		SHA256: row.Sha256, State: row.State}, true, nil
+		SHA256: sum, State: row.State}, true, nil
 }
 
 type ledgerSink struct{ l referenceLedger }

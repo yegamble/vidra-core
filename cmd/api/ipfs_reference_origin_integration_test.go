@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
@@ -144,12 +142,11 @@ func (f *originFixture) video() *referencedVideo {
 	if _, err := f.blobs.Put(f.ctx, key, strings.NewReader(string(v.body))); err != nil {
 		f.t.Fatal(err)
 	}
-	sum := sha256.Sum256(v.body)
-	if v.oid, err = ipfsreference.OID(v.id.String(), master, "720p/seg-1.m4s", int64(len(v.body)), hex.EncodeToString(sum[:])); err != nil {
+	if v.oid, err = ipfsreference.OID(v.id.String(), master, "720p/seg-1.m4s", int64(len(v.body))); err != nil {
 		f.t.Fatal(err)
 	}
 	if n, err := q.InsertReferenceObject(f.ctx, sqlcgen.InsertReferenceObjectParams{Oid: v.oid, PinID: pin.ID,
-		RelPath: "720p/seg-1.m4s", ObjectKey: key, Size: int64(len(v.body)), Sha256: hex.EncodeToString(sum[:])}); err != nil || n != 1 {
+		RelPath: "720p/seg-1.m4s", ObjectKey: key, Size: int64(len(v.body))}); err != nil || n != 1 { // no hash on record, as for HLS objects (0202)
 		f.t.Fatalf("insert object: n=%d err=%v", n, err)
 	}
 	if n, err := q.RecordReferencePinRoot(f.ctx, sqlcgen.RecordReferencePinRootParams{ID: pin.ID, RootCid: "bafyroot"}); err != nil || n != 1 {
@@ -241,7 +238,7 @@ func TestIPFSReferenceOriginOIDBelongsToOnePin(t *testing.T) {
 	f := startOriginFixture(t)
 	a, b := f.video(), f.video()
 	n, err := f.st.Queries().InsertReferenceObject(f.ctx, sqlcgen.InsertReferenceObjectParams{Oid: a.oid, PinID: b.pin,
-		RelPath: "720p/other.m4s", ObjectKey: "streaming-playlists/x/r1/other.m4s", Size: 1, Sha256: strings.Repeat("0", 64)})
+		RelPath: "720p/other.m4s", ObjectKey: "streaming-playlists/x/r1/other.m4s", Size: 1})
 	if err != nil || n != 0 {
 		t.Fatalf("second pin took the oid over: n=%d err=%v", n, err)
 	}

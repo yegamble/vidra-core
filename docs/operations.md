@@ -1779,9 +1779,9 @@ The verified-playback reference node reads every block back from the bucket
 through this subcommand. It serves an object only while the ledger approves it,
 caches an approval for at most 10 s, and holds no Kubo credential. It is not
 started by this repo's compose file: the vidra meta repo's reference profile
-runs it from the api image. It reads only these variables, and the container
-should be given nothing else (no signing key, encryption keys, mail, OAuth or
-Redis settings):
+runs it from the api image. Its configuration loader reads only these
+variables, and the container should be given nothing else (no signing key,
+encryption keys, mail, OAuth or Redis settings):
 
 - `DATABASE_URL` (required);
 - `IPFS_REFERENCE_ORIGIN_ADDR` (required): the `ip:port` to listen on, a
@@ -1795,9 +1795,31 @@ Redis settings):
   as for the api;
 - `LOG_LEVEL`, `LOG_FORMAT` (optional).
 
-The origin only reads the bucket, so give it a read-only bucket key (and mount
-local storage read-only), not the api's read-write one. Every read is one
-closed byte range of at most 1 MiB. The daily budget and the viewer ceiling come
+That list is what the origin's own code reads, not everything the process can
+pick up. Libraries it links still honour their own environment: the Postgres
+driver reads `PG*` variables (`PGPASSWORD`, `PGSSLMODE`, `PGHOST`, ...) and a
+`.pgpass` / `PGPASSFILE` file, and Go's HTTP transport honours `HTTP_PROXY`,
+`HTTPS_PROXY` and `NO_PROXY` for S3 requests. Do not set those in the origin
+container unless you mean them to apply.
+
+Least privilege:
+
+- **Bucket.** The origin only reads, so give it a read-only bucket key (and
+  mount local storage read-only), not the api's read-write one. Every read is
+  one closed byte range of at most 1 MiB.
+- **Database.** Give it its own Postgres role, not the api's `DATABASE_URL`.
+  From the code, the origin needs:
+  - `SELECT` on `ipfs_reference_objects`, `ipfs_reference_pins` and the view
+    `ipfs_public_reference_videos` (the approval query). The view runs with its
+    owner's rights, so the role needs no grant on the tables behind it;
+  - `SELECT`, `INSERT`, `UPDATE` on `ipfs_reference_budget_days` (the byte
+    counters, an upsert with `RETURNING`);
+  - `SELECT` on `instance_settings` and `settings_version` (the two limits, and
+    the counter that says when to re-read them).
+
+  It writes nothing else. **No migration creates this role yet**: until one
+  does, an operator must create it and grant these by hand, and a dump/restore
+  does not carry the role or its grants across. The daily budget and the viewer ceiling come
 from the `ipfs_reference` admin settings and apply without a restart. The
 origin opens its listener only after its first write of today's byte counts to
 Postgres succeeds, then writes them every 10 s and at shutdown.

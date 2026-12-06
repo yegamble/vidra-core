@@ -30,10 +30,24 @@ func TestLoadIPFSReferenceOriginReadsOnlyItsKeys(t *testing.T) {
 	if c.StorageS3Bucket != "media" || !c.StorageS3UseSSL || c.IPFSReferenceOriginAddr != "172.30.0.10:8785" {
 		t.Fatalf("config = %+v", c)
 	}
+	// A literal, not IPFSReferenceOriginKeys: adding a secret to the loader
+	// and to that list together must still fail here, in review.
+	allowed := []string{
+		"DATABASE_URL", "IPFS_REFERENCE_ORIGIN_ADDR", "LOG_LEVEL", "LOG_FORMAT",
+		"STORAGE_BACKEND", "STORAGE_LOCAL_ROOT",
+		"STORAGE_S3_ENDPOINT", "STORAGE_S3_READ_ENDPOINT", "STORAGE_S3_BUCKET", "STORAGE_S3_ACCESS_KEY",
+		"STORAGE_S3_SECRET_KEY", "STORAGE_S3_REGION", "STORAGE_S3_USE_SSL", "STORAGE_S3_FORCE_PATH_STYLE",
+	}
 	for _, k := range *asked {
-		if !slices.Contains(IPFSReferenceOriginKeys, k) {
-			t.Errorf("read %s, which is not in IPFSReferenceOriginKeys", k)
+		if !slices.Contains(allowed, k) {
+			t.Errorf("read %s, which is not one of the origin's 14 variables", k)
 		}
+	}
+	got := slices.Clone(IPFSReferenceOriginKeys)
+	slices.Sort(got)
+	slices.Sort(allowed)
+	if !slices.Equal(got, allowed) {
+		t.Errorf("IPFSReferenceOriginKeys = %v, want exactly %v", got, allowed)
 	}
 }
 
