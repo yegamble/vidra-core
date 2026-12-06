@@ -127,6 +127,15 @@ LIMIT sqlc.arg(lim)::integer;
 -- it is capped at 100 years so a forced huge value holds back instead of
 -- overflowing the timestamp. Oldest clock first, so a capped day enrols the
 -- longest-waiting videos.
+-- Caller's contract:
+--   (a) every offered candidate must end in a ledger row (enrolling, then
+--       pinned or failed); a candidate left without one is offered first again
+--       forever and starves the rest of the list;
+--   (b) failed rows are excluded here on purpose: the enroller retries them
+--       deliberately, through InsertReferencePin's re-arm;
+--   (c) a withdrawn row is offered again with the video's original clock: a
+--       moderation-driven withdrawal that does not change privacy/state does
+--       not restart it. Whether it should is an open owner question.
 SELECT e.video_id, e.master_key, s.public_since
 FROM ipfs_public_reference_videos e
 JOIN video_public_since s ON s.video_id = e.video_id

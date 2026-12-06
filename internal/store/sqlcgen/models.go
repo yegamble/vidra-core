@@ -1644,7 +1644,7 @@ type VideoPlaybackDim struct {
 	Value   int64       `json:"value"`
 }
 
-// When each currently public+published video last became so (trigger-owned). 1970-01-01 marks a video already public when migration 0201 ran.
+// When each currently public+published video last became so (trigger-owned). 1970-01-01 marks a video already public when migration 0201 first ran.
 type VideoPublicSince struct {
 	VideoID     uuid.UUID `json:"video_id"`
 	PublicSince time.Time `json:"public_since"`

@@ -265,8 +265,10 @@ func TestReferenceCandidatesStayInsideTheView(t *testing.T) {
 }
 
 // TestMigration0201BackfillCountsAsWaited: ruling "Since public, existing
-// count now" — videos already public when 0201 runs are treated as having
-// waited; everything else starts with no clock. Down drops cleanly.
+// count now" — videos already public when 0201 first runs are treated as
+// having waited; everything else starts with no clock. A down/up cycle counts
+// as a first deploy only while the ledger is empty; once enrolment has ever
+// run, the re-up restarts every clock instead of skipping the hold-back.
 func TestMigration0201BackfillCountsAsWaited(t *testing.T) {
 	base := dsn(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
@@ -326,6 +328,28 @@ func TestMigration0201BackfillCountsAsWaited(t *testing.T) {
 	applyMigration(ctx, t, conn, up0201)
 
 	q := sqlcgen.New(conn)
+	epoch := time.Unix(0, 0)
+	// clock returns a video's public_since, or nil when it has no row.
+	clock := func(id uuid.UUID) *time.Time {
+		t.Helper()
+		var at time.Time
+		err := conn.QueryRow(ctx, `SELECT public_since FROM video_public_since WHERE video_id = $1`, id).Scan(&at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &at
+	}
+	isEpoch := func(at *time.Time) bool { return at != nil && at.Equal(epoch) }
+	isRecent := func(at *time.Time) bool {
+		return at != nil && time.Since(*at) < time.Minute && time.Since(*at) > -time.Minute
+	}
+
+	if got := clock(public); !isEpoch(got) {
+		t.Fatalf("first 0201 with an empty ledger: already-public clock = %v, want the epoch", got)
+	}
 	rows, err := q.ListReferenceEnrolmentCandidates(ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{HoldbackDays: 365, Lim: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -334,14 +358,16 @@ func TestMigration0201BackfillCountsAsWaited(t *testing.T) {
 		t.Fatalf("candidates at K=365 right after 0201 = %+v, want only the already-public video %s", rows, public)
 	}
 	for _, id := range []uuid.UUID{private, draft} {
-		var n int
-		if err := conn.QueryRow(ctx, `SELECT count(*) FROM video_public_since WHERE video_id = $1`, id).Scan(&n); err != nil || n != 0 {
-			t.Fatalf("a video not public at 0201 has a clock: rows=%d err=%v", n, err)
+		if got := clock(id); got != nil {
+			t.Fatalf("a video not public at 0201 has a clock: %v", got)
 		}
 	}
 	// Published after the migration: it waits like any other.
 	if _, err := conn.Exec(ctx, `UPDATE videos SET privacy = 'public' WHERE id = $1`, private); err != nil {
 		t.Fatal(err)
+	}
+	if got := clock(private); !isRecent(got) {
+		t.Fatalf("made public after 0201: clock = %v, want now", got)
 	}
 	if rows, err = q.ListReferenceEnrolmentCandidates(ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{HoldbackDays: 7, Lim: 100}); err != nil || len(rows) != 1 {
 		t.Fatalf("a video made public after 0201 skipped the hold-back: rows=%+v err=%v", rows, err)
@@ -351,11 +377,43 @@ func TestMigration0201BackfillCountsAsWaited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, string(down)); err != nil {
-		t.Fatalf("0201 down: %v", err)
+	cycle := func() {
+		t.Helper()
+		if _, err := conn.Exec(ctx, string(down)); err != nil {
+			t.Fatalf("0201 down: %v", err)
+		}
+		if _, err := conn.Exec(ctx, `UPDATE videos SET title = 'between' WHERE id = $1`, draft); err != nil {
+			t.Fatalf("videos writable after 0201 down: %v", err)
+		}
+		applyMigration(ctx, t, conn, up0201)
 	}
-	if _, err := conn.Exec(ctx, `UPDATE videos SET privacy = 'private' WHERE id = $1`, public); err != nil {
-		t.Fatalf("videos writable after 0201 down: %v", err)
+
+	// Down and re-up with an EMPTY ledger: enrolment never ran, so this is
+	// still a first deploy and both public videos count as having waited.
+	cycle()
+	for _, id := range []uuid.UUID{public, private} {
+		if got := clock(id); !isEpoch(got) {
+			t.Fatalf("re-up with an empty ledger: clock(%s) = %v, want the epoch", id, got)
+		}
 	}
-	applyMigration(ctx, t, conn, up0201)
+	if got := clock(draft); got != nil {
+		t.Fatalf("re-up gave a draft a clock: %v", got)
+	}
+
+	// Down and re-up once the ledger has ever held a row: the re-up must hold
+	// back (clocks restart now), never skip the hold-back.
+	if _, err := q.InsertReferencePin(ctx, sqlcgen.InsertReferencePinParams{VideoID: public,
+		MasterKey: "streaming-playlists/" + public.String() + "/r1/master.m3u8", Chunker: "size-1048576",
+		ChunkSize: 1 << 20, CidVersion: 1, RawLeaves: true, WrapWithDirectory: true}); err != nil {
+		t.Fatal(err)
+	}
+	cycle()
+	for _, id := range []uuid.UUID{public, private} {
+		if got := clock(id); !isRecent(got) {
+			t.Fatalf("re-up after enrolment ran: clock(%s) = %v, want now", id, got)
+		}
+	}
+	if rows, err = q.ListReferenceEnrolmentCandidates(ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{HoldbackDays: 1, Lim: 100}); err != nil || len(rows) != 0 {
+		t.Fatalf("re-up after enrolment ran offered candidates at K=1: rows=%+v err=%v", rows, err)
+	}
 }
