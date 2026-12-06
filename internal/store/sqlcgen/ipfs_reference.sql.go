@@ -44,12 +44,12 @@ WHERE ipfs_reference_objects.pin_id = EXCLUDED.pin_id
 `
 
 type InsertReferenceObjectParams struct {
-	Oid       string `json:"oid"`
-	PinID     int64  `json:"pin_id"`
-	RelPath   string `json:"rel_path"`
-	ObjectKey string `json:"object_key"`
-	Size      int64  `json:"size"`
-	Sha256    string `json:"sha256"`
+	Oid       string  `json:"oid"`
+	PinID     int64   `json:"pin_id"`
+	RelPath   string  `json:"rel_path"`
+	ObjectKey string  `json:"object_key"`
+	Size      int64   `json:"size"`
+	Sha256    *string `json:"sha256"`
 }
 
 // Record one object of a pin. Re-recording the same oid for the same pin
@@ -456,7 +456,7 @@ type ReferenceObjectApprovalRow struct {
 	Oid       string    `json:"oid"`
 	ObjectKey string    `json:"object_key"`
 	Size      int64     `json:"size"`
-	Sha256    string    `json:"sha256"`
+	Sha256    *string   `json:"sha256"`
 	PinID     int64     `json:"pin_id"`
 	VideoID   uuid.UUID `json:"video_id"`
 	State     string    `json:"state"`

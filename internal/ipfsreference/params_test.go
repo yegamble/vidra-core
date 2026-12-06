@@ -43,8 +43,7 @@ func TestAddQueryNeverPinsOrRecurses(t *testing.T) {
 const (
 	testVideo  = "0b9b4c6e-2f1a-4d3e-9c8b-7a6f5e4d3c2b"
 	testMaster = "streaming-playlists/" + testVideo + "/r1/master.m3u8"
-	testSHA    = "03e71c6d7dc6bd4e89ceaf32f6488ca0aa69b0de784b706cac5818d680e9d97f" // sha256("segment")
-	testOID    = "5eeabbebf826f4123e00afe1094351fb26a238c58750f999533a282ba86df270"
+	testOID    = "46852e334d563592aa0595696ec5f930c8f805a262f38e251c31bc5c6d1bcf82"
 )
 
 // Kubo records the origin URL of every nocopy leaf, so the URL form and the
@@ -140,13 +139,15 @@ func TestParseOriginPathAgreesWithCheckOriginURL(t *testing.T) {
 	}
 }
 
-// The oid derivation is frozen (spec §0.5) and, by the 2026-12-05 ruling, holds
-// no S3 version id. The golden value was computed outside Go:
+// The oid derivation is not frozen (the origin reads oids from the ledger), but
+// enroller and ledger must agree on it, so it is pinned here. By the 2026-12-05
+// rulings it holds no S3 version id and no content hash. The golden value was
+// computed outside Go:
 //
 //	python3 -c 'import hashlib; print(hashlib.sha256("\0".join([video, master,
-//	    "720p/seg-00001.m4s", "2097152", sha]).encode()).hexdigest())'
+//	    "720p/seg-00001.m4s", "2097152"]).encode()).hexdigest())'
 func TestOIDGolden(t *testing.T) {
-	got, err := OID(testVideo, testMaster, "720p/seg-00001.m4s", 2<<20, testSHA)
+	got, err := OID(testVideo, testMaster, "720p/seg-00001.m4s", 2<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,30 +160,28 @@ func TestOIDGolden(t *testing.T) {
 // share an origin route. Inputs that could make the NUL-joined preimage
 // ambiguous, or the oid differ for the same object, are refused.
 func TestOIDBindsEveryFieldAndRefusesAmbiguousInput(t *testing.T) {
-	base := []any{testVideo, testMaster, "720p/seg-00001.m4s", int64(2 << 20), testSHA}
+	base := []any{testVideo, testMaster, "720p/seg-00001.m4s", int64(2 << 20)}
 	other := []any{"1b9b4c6e-2f1a-4d3e-9c8b-7a6f5e4d3c2b", "streaming-playlists/" + testVideo + "/r2/master.m3u8",
-		"720p/seg-00002.m4s", int64(2<<20 + 1), strings.Repeat("0", 64)}
+		"720p/seg-00002.m4s", int64(2<<20 + 1)}
 	for i := range base {
 		in := append([]any(nil), base...)
 		in[i] = other[i]
-		got, err := OID(in[0].(string), in[1].(string), in[2].(string), in[3].(int64), in[4].(string))
+		got, err := OID(in[0].(string), in[1].(string), in[2].(string), in[3].(int64))
 		if err != nil || got == testOID {
 			t.Errorf("field %d: OID = %q, %v; want a different oid", i, got, err)
 		}
 	}
 	bad := map[string][]any{
-		"upper-case video":  {strings.ToUpper(testVideo), testMaster, "a.m4s", int64(1), testSHA},
-		"master with nul":   {testVideo, testMaster + "\x00x", "a.m4s", int64(1), testSHA},
-		"absolute master":   {testVideo, "/" + testMaster, "a.m4s", int64(1), testSHA},
-		"rel traversal":     {testVideo, testMaster, "../a.m4s", int64(1), testSHA},
-		"rel empty segment": {testVideo, testMaster, "720p//a.m4s", int64(1), testSHA},
-		"rel empty":         {testVideo, testMaster, "", int64(1), testSHA},
-		"negative size":     {testVideo, testMaster, "a.m4s", int64(-1), testSHA},
-		"upper-case sha256": {testVideo, testMaster, "a.m4s", int64(1), strings.ToUpper(testSHA)},
-		"short sha256":      {testVideo, testMaster, "a.m4s", int64(1), testSHA[:63]},
+		"upper-case video":  {strings.ToUpper(testVideo), testMaster, "a.m4s", int64(1)},
+		"master with nul":   {testVideo, testMaster + "\x00x", "a.m4s", int64(1)},
+		"absolute master":   {testVideo, "/" + testMaster, "a.m4s", int64(1)},
+		"rel traversal":     {testVideo, testMaster, "../a.m4s", int64(1)},
+		"rel empty segment": {testVideo, testMaster, "720p//a.m4s", int64(1)},
+		"rel empty":         {testVideo, testMaster, "", int64(1)},
+		"negative size":     {testVideo, testMaster, "a.m4s", int64(-1)},
 	}
 	for name, in := range bad {
-		if got, err := OID(in[0].(string), in[1].(string), in[2].(string), in[3].(int64), in[4].(string)); err == nil {
+		if got, err := OID(in[0].(string), in[1].(string), in[2].(string), in[3].(int64)); err == nil {
 			t.Errorf("%s: OID = %q, want an error", name, got)
 		}
 	}

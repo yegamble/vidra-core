@@ -549,12 +549,12 @@ type IpfsReferenceBudgetDay struct {
 }
 
 type IpfsReferenceObject struct {
-	Oid       string `json:"oid"`
-	PinID     int64  `json:"pin_id"`
-	RelPath   string `json:"rel_path"`
-	ObjectKey string `json:"object_key"`
-	Size      int64  `json:"size"`
-	Sha256    string `json:"sha256"`
+	Oid       string  `json:"oid"`
+	PinID     int64   `json:"pin_id"`
+	RelPath   string  `json:"rel_path"`
+	ObjectKey string  `json:"object_key"`
+	Size      int64   `json:"size"`
+	Sha256    *string `json:"sha256"`
 }
 
 type IpfsReferencePin struct {
