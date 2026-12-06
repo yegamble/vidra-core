@@ -387,3 +387,33 @@ func TestConfirmHeldIsBoundedAndACallerCancelIsNotALoss(t *testing.T) {
 		t.Fatalf("past the bound: ConfirmHeld = %v, %v, leader = %v; want a deadline error and the tenure ended", held, err, e.IsLeader())
 	}
 }
+
+// OnHeldSession runs on the session that holds the lock, under a deadline, and
+// refuses to run at all without leadership.
+func TestOnHeldSessionRunsOnTheLockSession(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	e := newFastElector(t, pool, key)
+	if err := e.OnHeldSession(context.Background(), func(context.Context, *pgxpool.Conn) error {
+		t.Error("ran without leadership")
+		return nil
+	}); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("not leading: err = %v, want ErrNotHeld", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.Run(ctx)
+	waitFor(t, "leadership", 5*time.Second, e.IsLeader)
+	var pid int32
+	if err := e.OnHeldSession(ctx, func(ctx context.Context, c *pgxpool.Conn) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("no deadline on the held-session call")
+		}
+		return c.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := lockHolderPID(t, pool, key); pid != want {
+		t.Fatalf("ran on backend %d, the lock is held by %d", pid, want)
+	}
+}

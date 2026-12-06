@@ -449,10 +449,12 @@ func TestMigration0201BackfillCountsAsWaited(t *testing.T) {
 	}
 
 	// Down and re-up once the ledger has ever held a row: the re-up must hold
-	// back (clocks restart now), never skip the hold-back.
-	if _, err := q.InsertReferencePin(ctx, sqlcgen.InsertReferencePinParams{VideoID: public,
-		MasterKey: "streaming-playlists/" + public.String() + "/r1/master.m3u8", Chunker: "size-1048576",
-		ChunkSize: 1 << 20, CidVersion: 1, RawLeaves: true, WrapWithDirectory: true}); err != nil {
+	// back (clocks restart now), never skip the hold-back. A plain INSERT, not
+	// InsertReferencePin: that write is fenced by 0206, which this schema stops
+	// short of.
+	if _, err := conn.Exec(ctx, `INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
+		cid_version, raw_leaves, wrap_with_directory) VALUES ($1, $2, 'size-1048576', 1048576, 1, true, true)`,
+		public, "streaming-playlists/"+public.String()+"/r1/master.m3u8"); err != nil {
 		t.Fatal(err)
 	}
 	cycle()
