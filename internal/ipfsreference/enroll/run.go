@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/vidra/vidra-core/internal/ipfsreference/kubo"
 )
 
 // LockKey is the single-enroller lock's object id in leaderlock's
@@ -16,6 +18,17 @@ import (
 // running at the same time would do that to rows the first is still adding, so
 // a process that does not hold the lock never runs a pass.
 const LockKey int32 = 2
+
+// Dial builds an Enroller on the reference node's RPC, reading the add-capable
+// token from tokenFile. Only this package may import the node client
+// (kubo/boundary_test.go), so the subcommand builds it here.
+func Dial(l Ledger, s Storage, rpcURL, tokenFile string) (*Enroller, error) {
+	n, err := kubo.New(rpcURL, tokenFile, nil)
+	if err != nil {
+		return nil, err
+	}
+	return New(l, s, n), nil
+}
 
 // Loop runs a pass, then the withdrawal pass, then a heartbeat, every Interval,
 // until ctx ends. A failed pass is logged and the next one starts over: the
@@ -55,7 +68,7 @@ func (l Loop) once(ctx context.Context) {
 		log = slog.Default()
 	}
 	if !l.Locked() {
-		log.Info("ipfs-reference-enroll: another enroller holds the lock; waiting, no pass runs here")
+		log.Info("ipfs-reference-enroll: not holding the single-enroller lock (another enroller has it); waiting, no pass runs here")
 	} else {
 		rep, err := l.Pass(ctx, l.Settings())
 		if err != nil && ctx.Err() == nil {
