@@ -66,23 +66,34 @@ type fakeStorage struct {
 	objects map[string][]byte
 	err     error
 	short   bool
+	size    int64 // when non-zero, the total size the bucket reports instead of the real one
+	mu      sync.Mutex
 	reads   int
-	during  func() // runs inside the read, to change approval mid-I/O
+	during  func(ctx context.Context) error // runs inside the read
 }
 
-func (f *fakeStorage) ReadRange(_ context.Context, key string, start, length int64) (io.ReadCloser, error) {
+func (f *fakeStorage) ReadRange(ctx context.Context, key string, start, length int64) (io.ReadCloser, int64, error) {
+	f.mu.Lock()
 	f.reads++
+	f.mu.Unlock()
 	if f.during != nil {
-		f.during()
+		if err := f.during(ctx); err != nil {
+			return nil, 0, err
+		}
 	}
 	if f.err != nil {
-		return nil, f.err
+		return nil, 0, f.err
 	}
-	b := f.objects[key][start : start+length]
+	all := f.objects[key]
+	b := all[start : start+length]
 	if f.short {
 		b = b[:len(b)-1]
 	}
-	return io.NopCloser(bytes.NewReader(b)), nil
+	total := int64(len(all))
+	if f.size != 0 {
+		total = f.size
+	}
+	return io.NopCloser(bytes.NewReader(b)), total, nil
 }
 
 type fixedLimits struct{ daily, rate int64 }
@@ -329,25 +340,72 @@ func TestApproverErrorIsUnavailableAndNotCached(t *testing.T) {
 	}
 }
 
-// Approval is checked again after the storage read, so a withdrawal (or a
-// re-armed row now naming another object) during I/O stops delivery.
-func TestApprovalIsRecheckedAfterTheRead(t *testing.T) {
-	data := payload(10)
-	moved := obj(StatePinned, data)
-	moved.ObjectKey = "streaming-playlists/other.m4s"
-	for name, after := range map[string]*Object{"withdrawn": nil, "changed": &moved} {
-		r := newRig(t, StatePinned, data, 0, fixedLimits{})
-		r.store.during = func() { r.appr.set(oid, after) }
-		if w := r.do(t, http.MethodGet, route); w.Code != 404 || w.Body.Len() != 0 {
-			t.Errorf("%s during read: %d with %d bytes, want an empty 404", name, w.Code, w.Body.Len())
-		}
-	}
-	// Pinning the same object mid-read is not a change of object.
-	r := newRig(t, StateEnrolling, data, 0, fixedLimits{})
-	pinned := obj(StatePinned, data)
-	r.store.during = func() { r.appr.set(oid, &pinned) }
+// There is no second approval check after the storage read: within the TTL it
+// would only re-read the cache. Withdrawal is honoured when the cached entry
+// expires, and not later (spec §0.3: at most 10 s).
+func TestWithdrawalLandsWhenTheEntryExpires(t *testing.T) {
+	r := newRig(t, StatePinned, payload(10), 3*time.Second, fixedLimits{})
+	r.do(t, http.MethodGet, route)
+	r.store.during = func(context.Context) error { r.appr.set(oid, nil); return nil } // withdrawn mid-read
 	if w := r.do(t, http.MethodGet, route); w.Code != 200 {
-		t.Errorf("pinned during read: %d, want 200", w.Code)
+		t.Fatalf("read inside the TTL: %d, want 200 from the cached approval", w.Code)
+	}
+	r.store.during = nil
+	r.clk.advance(3*time.Second - time.Nanosecond)
+	if w := r.do(t, http.MethodGet, route); w.Code != 200 {
+		t.Fatalf("just inside the TTL: %d, want 200", w.Code)
+	}
+	r.clk.advance(time.Nanosecond)
+	if w := r.do(t, http.MethodGet, route); w.Code != 404 {
+		t.Fatalf("at the TTL: %d, want 404", w.Code)
+	}
+}
+
+// A slow bucket must not stack 1 MiB buffers: requests over the in-flight
+// limit get an empty 503, and a storage read that outlives ReadTimeout is a 502.
+func TestInFlightLimitAndReadTimeout(t *testing.T) {
+	r := newRig(t, StatePinned, payload(10), 0, fixedLimits{})
+	r.h = New(r.appr, r.store, fixedLimits{}, Options{Now: r.clk.now, MaxInFlight: 1, ReadTimeout: time.Hour})
+	entered, release := make(chan struct{}), make(chan struct{})
+	r.store.during = func(context.Context) error { close(entered); <-release; return nil }
+	done := make(chan int)
+	go func() {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RequestURI = route
+		r.h.ServeHTTP(w, req)
+		done <- w.Code
+	}()
+	<-entered
+	if w := r.do(t, http.MethodGet, route); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("over the in-flight limit: %d, want 503", w.Code)
+	}
+	close(release)
+	if code := <-done; code != 200 {
+		t.Fatalf("the in-flight read: %d, want 200", code)
+	}
+	r.store.during = nil
+	if w := r.do(t, http.MethodGet, route); w.Code != 200 {
+		t.Fatalf("after the slot freed: %d, want 200", w.Code)
+	}
+
+	r.h = New(r.appr, r.store, fixedLimits{}, Options{Now: r.clk.now, ReadTimeout: 20 * time.Millisecond})
+	r.store.during = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	if w := r.do(t, http.MethodGet, route); w.Code != http.StatusBadGateway {
+		t.Fatalf("read past the timeout: %d, want 502", w.Code)
+	}
+	if d := New(r.appr, r.store, fixedLimits{}, Options{}); cap(d.slots) != DefaultMaxInFlight || d.readTimeout != DefaultReadTimeout {
+		t.Fatalf("defaults: %d slots, %v timeout", cap(d.slots), d.readTimeout)
+	}
+}
+
+// A key overwritten in the bucket is caught on a ranged read too: the bucket's
+// total size must equal the ledger's.
+func TestBucketSizeMustMatchTheLedger(t *testing.T) {
+	r := newRig(t, StatePinned, payload(3*block), 0, fixedLimits{})
+	r.store.size = 3*block + 1
+	if w := r.do(t, http.MethodGet, route, "bytes=0-9"); w.Code != http.StatusBadGateway {
+		t.Fatalf("size drift on a ranged read: %d, want 502", w.Code)
 	}
 }
 

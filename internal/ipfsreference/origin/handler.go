@@ -2,7 +2,8 @@
 // The node keeps a URL per block, not the bytes, and reads every block back
 // through this handler, which serves an object only while the ledger approves
 // it. It holds no byte cache, and caches a positive approval for at most
-// MaxApprovalTTL so a withdrawal stops reads within that bound.
+// MaxApprovalTTL, so a withdrawal is honoured within that bound (and not
+// sooner: a read that starts on a cached approval completes).
 //
 // The handler is pure: the ledger, the bucket and the settings come in through
 // the interfaces below, satisfied by the ipfs-reference-origin subcommand.
@@ -36,6 +37,12 @@ const (
 	// clamps any longer TTL to it.
 	MaxApprovalTTL = 10 * time.Second
 
+	// Each read buffers up to one block, and anonymous gateway traffic
+	// reaches the origin through the node, so concurrency and storage time
+	// are bounded: a slow bucket must not stack buffers.
+	DefaultMaxInFlight = 48
+	DefaultReadTimeout = 15 * time.Second
+
 	// The ruled defaults (rulings 4 and 12), used whenever a setting reads 0
 	// or negative, so a bad value never means "unlimited". A test pins them to
 	// the instance-settings defaults; they are copied because that package
@@ -58,10 +65,11 @@ type Approver interface {
 	Approve(ctx context.Context, oid string) (o Object, ok bool, err error)
 }
 
-// Storage reads exactly length bytes of key starting at start. It must not
-// follow redirects or hand back anything but the object's own bytes.
+// Storage reads exactly length bytes of key starting at start, and reports the
+// object's total size in the bucket. It must not follow redirects or hand back
+// anything but the object's own bytes.
 type Storage interface {
-	ReadRange(ctx context.Context, key string, start, length int64) (io.ReadCloser, error)
+	ReadRange(ctx context.Context, key string, start, length int64) (body io.ReadCloser, total int64, err error)
 }
 
 // Limits returns the current admin settings: the daily budget for enrolment
@@ -76,10 +84,13 @@ type BudgetSink interface {
 	AddBudgetBytes(ctx context.Context, consumer string, n int64) (int64, error)
 }
 
-// Options tunes a Handler. A CacheTTL of 0 or less disables the cache.
+// Options tunes a Handler. A CacheTTL of 0 or less disables the cache;
+// MaxInFlight and ReadTimeout of 0 or less mean the defaults.
 type Options struct {
-	CacheTTL time.Duration
-	Now      func() time.Time
+	CacheTTL    time.Duration
+	Now         func() time.Time
+	MaxInFlight int
+	ReadTimeout time.Duration
 }
 
 // Handler serves GET and HEAD /v1/references/<video>/<oid>.
@@ -89,6 +100,9 @@ type Handler struct {
 	limits   Limits
 	now      func() time.Time
 	ttl      time.Duration
+
+	slots       chan struct{}
+	readTimeout time.Duration
 
 	mu    sync.Mutex
 	cache map[string]cached
@@ -110,8 +124,15 @@ func New(a Approver, s Storage, l Limits, o Options) *Handler {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	if o.MaxInFlight <= 0 {
+		o.MaxInFlight = DefaultMaxInFlight
+	}
+	if o.ReadTimeout <= 0 {
+		o.ReadTimeout = DefaultReadTimeout
+	}
 	return &Handler{approver: a, storage: s, limits: l, now: o.Now,
-		ttl: min(max(o.CacheTTL, 0), MaxApprovalTTL), cache: map[string]cached{}}
+		ttl: min(max(o.CacheTTL, 0), MaxApprovalTTL), cache: map[string]cached{},
+		slots: make(chan struct{}, o.MaxInFlight), readTimeout: o.ReadTimeout}
 }
 
 // Flush moves the pending byte counts to sink and refreshes today's enrolment
@@ -142,6 +163,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusNotFound)
 		return
 	}
+	select {
+	case h.slots <- struct{}{}:
+		defer func() { <-h.slots }()
+	default:
+		refuse(w, http.StatusServiceUnavailable)
+		return
+	}
 	obj, status := h.approve(r.Context(), video, oid)
 	if status != 0 {
 		refuse(w, status)
@@ -162,14 +190,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if body, status = h.read(r.Context(), obj, start, length); status != 0 {
 			refuse(w, status)
-			return
-		}
-		// Stop delivery if approval was withdrawn, or the row now names
-		// another object, during the storage read. enrolling -> pinned is
-		// not a change of object.
-		again, s := h.approve(r.Context(), video, oid)
-		if again.State = obj.State; s != 0 || again != obj {
-			refuse(w, http.StatusNotFound)
 			return
 		}
 	}
@@ -276,11 +296,20 @@ func (h *Handler) charge(state string, n int64) time.Duration {
 	return 0
 }
 
-// read fetches the range and checks it: exactly length bytes, and the
-// recorded sha256 when the range is the whole object. Any fault is a 502.
+// read fetches the range within ReadTimeout and checks it: the bucket's total
+// size equals the ledger's (so an overwritten key is caught on a ranged read,
+// not only by the node's block hash), exactly length bytes, and the recorded
+// sha256 when the range is the whole object. Any fault is a 502: the object is
+// still approved, so this is a storage failure, not a refusal.
 func (h *Handler) read(ctx context.Context, obj Object, start, length int64) ([]byte, int) {
-	rc, err := h.storage.ReadRange(ctx, obj.ObjectKey, start, length)
+	ctx, cancel := context.WithTimeout(ctx, h.readTimeout)
+	defer cancel()
+	rc, total, err := h.storage.ReadRange(ctx, obj.ObjectKey, start, length)
 	if err != nil {
+		return nil, http.StatusBadGateway
+	}
+	if total != obj.Size {
+		_ = rc.Close()
 		return nil, http.StatusBadGateway
 	}
 	defer func() { _ = rc.Close() }()
