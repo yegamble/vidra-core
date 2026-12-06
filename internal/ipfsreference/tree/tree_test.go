@@ -1,15 +1,17 @@
 package tree
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"math/rand/v2"
+	"path"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/vidra/vidra-core/internal/ipfsreference"
+	"github.com/vidra/vidra-core/internal/media"
+	"github.com/vidra/vidra-core/internal/peertubeimport"
 )
 
 const (
@@ -23,19 +25,32 @@ const (
 	importMaster = importPrefix + "u-master.m3u8"
 )
 
-func digest(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
+var (
+	tsGen     = Generation{VideoID: videoID, MasterKey: nativeMaster, Format: media.HLSFormatTS}
+	cmafGen   = Generation{VideoID: videoID, MasterKey: nativeMaster, Format: media.HLSFormatCMAF}
+	importGen = Generation{VideoID: videoID, MasterKey: importMaster, Format: media.HLSFormatTS}
+)
 
-// stored lists rel paths under prefix, each with a recorded hash and a size
-// that differs per object so a mix-up between objects shows.
+// stored lists rel paths under prefix, each with a size that differs per
+// object so a mix-up between objects shows.
 func stored(prefix string, rels ...string) []Stored {
 	out := make([]Stored, 0, len(rels))
 	for i, rel := range rels {
-		out = append(out, Stored{Key: prefix + rel, Size: int64(1000 + i), SHA256: digest(rel)})
+		out = append(out, Stored{Key: prefix + rel, Size: int64(1000 + i)})
 	}
 	return out
+}
+
+func build(t *testing.T, gen Generation, listing []Stored) []Object {
+	t.Helper()
+	tr, err := Build(gen, listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Generation != gen {
+		t.Fatalf("generation %+v, want the one given %+v", tr.Generation, gen)
+	}
+	return tr.Objects
 }
 
 func rels(objs []Object) []string {
@@ -56,10 +71,7 @@ func TestBuildListsOnlyPlaybackFilesOfATSTree(t *testing.T) {
 		"720p/iframe.m3u8", "720p/iframe.ts", "360p/playlist.m3u8", "360p/seg_00000.ts",
 		"720p/video.mp4", "720p/video-only.mp4", "360p/video.mp4", "audio.m4a", "vp9.webm",
 		"thumbnail.jpg", "r1/master.m3u8")
-	objs, err := Build(videoID, nativeMaster, listing)
-	if err != nil {
-		t.Fatal(err)
-	}
+	objs := build(t, tsGen, listing)
 	want := []string{
 		"360p/playlist.m3u8", "360p/seg_00000.ts",
 		"720p/iframe.m3u8", "720p/iframe.ts", "720p/playlist.m3u8", "720p/seg_00000.ts", "720p/seg_00001.ts",
@@ -78,10 +90,7 @@ func TestBuildListsOnlyPlaybackFilesOfACMAFTree(t *testing.T) {
 		"cmaf/init-0.mp4", "cmaf/init-1.mp4", "cmaf/chunk-0-00001.m4s", "cmaf/chunk-1-00001.m4s",
 		"cmaf/iframe-0.m3u8", "cmaf/iframe-0.mp4",
 		"cmaf/video.mp4", "cmaf/ffmpeg-master.m3u8", "audio.m4a")
-	objs, err := Build(videoID, nativeMaster, listing)
-	if err != nil {
-		t.Fatal(err)
-	}
+	objs := build(t, cmafGen, listing)
 	want := []string{
 		"cmaf/chunk-0-00001.m4s", "cmaf/chunk-1-00001.m4s", "cmaf/iframe-0.m3u8", "cmaf/iframe-0.mp4",
 		"cmaf/init-0.mp4", "cmaf/init-1.mp4", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8", "cmaf/stream.mpd",
@@ -99,23 +108,39 @@ func TestBuildListsOnlyPlaybackFilesOfAnImportedTree(t *testing.T) {
 	listing := stored(importPrefix,
 		"u-master.m3u8", "u-720.m3u8", "u-720-fragmented.mp4", "u-360.m3u8", "u-360-fragmented.mp4",
 		"nested/u-720.m3u8", "vp9.webm", "u-720.json")
-	objs, err := Build(videoID, importMaster, listing)
-	if err != nil {
-		t.Fatal(err)
-	}
+	objs := build(t, importGen, listing)
 	want := []string{"u-360-fragmented.mp4", "u-360.m3u8", "u-720-fragmented.mp4", "u-720.m3u8", "u-master.m3u8"}
 	if got := rels(objs); !slices.Equal(got, want) {
 		t.Fatalf("listed %v, want %v", got, want)
 	}
 }
 
-// A file that is not listed needs no recorded hash: only listed files are ever
-// referenced, so a download without a digest must not block the tree.
-func TestBuildIgnoresHashlessExcludedFiles(t *testing.T) {
-	listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts")
-	listing = append(listing, Stored{Key: nativePrefix + "720p/video.mp4", Size: 9})
-	if _, err := Build(videoID, nativeMaster, listing); err != nil {
-		t.Fatal(err)
+// An in-place generation can hold both packagings: a re-transcode in the other
+// format writes beside the old one. Only the recorded format's children are
+// served (the HLS route 404s the rest, blobverify refuses them), so only they
+// are listed.
+func TestBuildListsOnlyTheRecordedFormatOfAMixedTree(t *testing.T) {
+	listing := stored(nativePrefix,
+		"master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts", "720p/iframe.m3u8", "720p/iframe.ts",
+		"cmaf/stream.mpd", "cmaf/media_0.m3u8", "cmaf/init-0.mp4", "cmaf/chunk-0-00001.m4s")
+	if got, want := rels(build(t, tsGen, listing)), []string{
+		"720p/iframe.m3u8", "720p/iframe.ts", "720p/playlist.m3u8", "720p/seg_00000.ts", "master.m3u8",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("hls-ts listed %v, want %v", got, want)
+	}
+	if got, want := rels(build(t, cmafGen, listing)), []string{
+		"cmaf/chunk-0-00001.m4s", "cmaf/init-0.mp4", "cmaf/media_0.m3u8", "cmaf/stream.mpd", "master.m3u8",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("cmaf listed %v, want %v", got, want)
+	}
+}
+
+// A native tree builds from the storage listing alone: no content hash is
+// needed (core records none for HLS objects).
+func TestBuildNeedsNoContentHash(t *testing.T) {
+	listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts", "720p/video.mp4")
+	if objs := build(t, tsGen, listing); len(objs) != 3 {
+		t.Fatalf("listed %v", rels(objs))
 	}
 }
 
@@ -126,7 +151,7 @@ func TestBuildIsDeterministic(t *testing.T) {
 	listing := stored(nativePrefix,
 		"master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts", "720p/seg_00001.ts", "720p/seg_00010.ts",
 		"1080p/playlist.m3u8", "1080p/seg_00000.ts", "cmaf/stream.mpd", "audio.m4a")
-	first, err := Build(videoID, nativeMaster, listing)
+	first, err := Build(tsGen, listing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,34 +159,33 @@ func TestBuildIsDeterministic(t *testing.T) {
 	for range 20 {
 		shuffled := slices.Clone(listing)
 		rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
-		again, err := Build(videoID, nativeMaster, shuffled)
+		again, err := Build(tsGen, shuffled)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(first, again) {
-			t.Fatalf("order changed:\n%v\n%v", rels(first), rels(again))
+			t.Fatalf("order changed:\n%v\n%v", rels(first.Objects), rels(again.Objects))
 		}
 	}
 }
 
-// Every field the ledger row and the add call need is filled from the frozen
+// Every field the ledger row and the add call need is filled from the shared
 // derivations, and object ids are unique within the tree.
 func TestBuildFillsReferenceFields(t *testing.T) {
 	listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts")
 	listing[2].Size = TinyMaxBytes + 1
-	objs, err := Build(videoID, nativeMaster, listing)
+	tr, err := Build(tsGen, listing)
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
-	for _, o := range objs {
+	var total int64
+	for _, o := range tr.Objects {
+		total += o.Size
 		if o.ObjectKey != nativePrefix+o.RelPath {
 			t.Errorf("%s: object key %q", o.RelPath, o.ObjectKey)
 		}
-		if o.SHA256 != digest(o.RelPath) {
-			t.Errorf("%s: sha256 %q is not the recorded one", o.RelPath, o.SHA256)
-		}
-		oid, err := ipfsreference.OID(videoID, nativeMaster, o.RelPath, o.Size, o.SHA256)
+		oid, err := ipfsreference.OID(videoID, nativeMaster, o.RelPath, o.Size)
 		if err != nil || o.OID != oid {
 			t.Errorf("%s: oid %q, want %q (%v)", o.RelPath, o.OID, oid, err)
 		}
@@ -176,8 +200,11 @@ func TestBuildFillsReferenceFields(t *testing.T) {
 		}
 		seen[o.OID] = true
 	}
-	if objs[0].RelPath != "720p/playlist.m3u8" || objs[1].Tiny {
-		t.Fatalf("expected the oversized segment second and not tiny: %+v", objs)
+	if tr.Bytes != total {
+		t.Errorf("bytes %d, want %d", tr.Bytes, total)
+	}
+	if tr.Objects[1].RelPath != "720p/seg_00000.ts" || tr.Objects[1].Tiny {
+		t.Fatalf("expected the oversized segment second and not tiny: %+v", tr.Objects)
 	}
 }
 
@@ -196,8 +223,8 @@ func TestBuildRefusesKeysThatCouldEscapeTheTree(t *testing.T) {
 		"streaming-playlists/" + videoID + "/r1/master.m3u8",
 	} {
 		listing := append(stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts"),
-			Stored{Key: key, Size: 5, SHA256: digest(key)})
-		if _, err := Build(videoID, nativeMaster, listing); !errors.Is(err, ErrUnsafePath) {
+			Stored{Key: key, Size: 5})
+		if _, err := Build(tsGen, listing); !errors.Is(err, ErrUnsafePath) {
 			t.Errorf("key %q: err = %v, want ErrUnsafePath", key, err)
 		}
 	}
@@ -207,24 +234,30 @@ func TestBuildRefusesKeysThatCouldEscapeTheTree(t *testing.T) {
 // directory: which one Kubo keeps is not something to leave to chance.
 func TestBuildRefusesCollidingPaths(t *testing.T) {
 	listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts", "720p/seg_00000.ts")
-	if _, err := Build(videoID, nativeMaster, listing); !errors.Is(err, ErrCollision) {
+	if _, err := Build(tsGen, listing); !errors.Is(err, ErrCollision) {
 		t.Fatalf("err = %v, want ErrCollision", err)
 	}
 }
 
 // The master must belong to this video's tree; a native master under another
-// video's directory would publish that video's bytes under this one's id.
+// video's directory would publish that video's bytes under this one's id. An
+// imported master must sit in its own directory under hls/, never directly in
+// the shared one, where every imported tree would be its "generation".
 func TestBuildRefusesAGenerationThatIsNotThisVideos(t *testing.T) {
-	cases := []struct{ video, master string }{
-		{otherVideoID, nativeMaster},
-		{"not-a-uuid", nativeMaster},
-		{videoID, ""},
-		{videoID, "master.m3u8"},
-		{videoID, "streaming-playlists/" + videoID + "/../" + otherVideoID + "/master.m3u8"},
-	}
-	for _, c := range cases {
-		if _, err := Build(c.video, c.master, stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts")); !errors.Is(err, ErrInvalidGeneration) {
-			t.Errorf("Build(%q, %q): err = %v, want ErrInvalidGeneration", c.video, c.master, err)
+	for _, gen := range []Generation{
+		{otherVideoID, nativeMaster, media.HLSFormatTS},
+		{"not-a-uuid", nativeMaster, media.HLSFormatTS},
+		{videoID, "", media.HLSFormatTS},
+		{videoID, "master.m3u8", media.HLSFormatTS},
+		{videoID, "streaming-playlists/" + videoID + "/../" + otherVideoID + "/master.m3u8", media.HLSFormatTS},
+		{videoID, nativeMaster, ""},
+		{videoID, nativeMaster, "dash"},
+		{videoID, "streaming-playlists/hls/u-master.m3u8", media.HLSFormatTS},
+		{videoID, "streaming-playlists/hls/a/b/u-master.m3u8", media.HLSFormatTS},
+	} {
+		listing := stored(path.Dir(gen.MasterKey)+"/", "master.m3u8", "u-master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts", "u-720.m3u8", "u-720.mp4")
+		if _, err := Build(gen, listing); !errors.Is(err, ErrInvalidGeneration) {
+			t.Errorf("Build(%+v): err = %v, want ErrInvalidGeneration", gen, err)
 		}
 	}
 }
@@ -241,24 +274,39 @@ func TestBuildRefusesEmptyOrIncompleteGenerations(t *testing.T) {
 		"master only":      stored(nativePrefix, "master.m3u8"),
 		"no media payload": stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8"),
 		"no media list":    stored(nativePrefix, "master.m3u8", "720p/seg_00000.ts"),
+		"other format":     stored(nativePrefix, "master.m3u8", "cmaf/media_0.m3u8", "cmaf/chunk-0-00001.m4s"),
 		"empty segment":    zeroSegment,
 	} {
-		if _, err := Build(videoID, nativeMaster, listing); !errors.Is(err, ErrIncomplete) {
+		if _, err := Build(tsGen, listing); !errors.Is(err, ErrIncomplete) {
 			t.Errorf("%s: err = %v, want ErrIncomplete", name, err)
 		}
 	}
 }
 
-// The object id commits to the object's sha256, and a multipart part's Abspath
-// header is sent before its body, so the hash cannot be taken while the object
-// streams to the node. A listed file without a recorded digest refuses the tree
-// rather than being read a second time here.
-func TestBuildRefusesAListedFileWithoutARecordedHash(t *testing.T) {
-	for _, sum := range []string{"", "missing", digest("x")[:63], "ABCDEF" + digest("x")[6:]} {
-		listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts")
-		listing[2].SHA256 = sum
-		if _, err := Build(videoID, nativeMaster, listing); !errors.Is(err, ErrNoRecordedHash) {
-			t.Errorf("sha256 %q: err = %v, want ErrNoRecordedHash", sum, err)
-		}
+// One tree is bounded in files and in bytes, each with its own error.
+func TestBuildRefusesATreeAboveItsCaps(t *testing.T) {
+	many := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8")
+	for i := range MaxObjects {
+		many = append(many, Stored{Key: nativePrefix + "720p/seg_" + strconv.Itoa(i) + ".ts", Size: 1})
+	}
+	if _, err := Build(tsGen, many); !errors.Is(err, ErrTooManyObjects) {
+		t.Errorf("%d objects: err = %v, want ErrTooManyObjects", len(many), err)
+	}
+	if _, err := Build(tsGen, many[:MaxObjects]); err != nil {
+		t.Errorf("exactly %d objects: %v", MaxObjects, err)
+	}
+	large := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts", "720p/seg_00001.ts")
+	large[2].Size, large[3].Size = MaxBytes/2, MaxBytes/2
+	if _, err := Build(tsGen, large); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("over %d bytes: err = %v, want ErrTooLarge", int64(MaxBytes), err)
+	}
+}
+
+// The caps are the PeerTube importer's bounds on one HLS tree, not a second
+// opinion about how large a tree may be.
+func TestCapsEqualTheImportersTreeBounds(t *testing.T) {
+	if MaxObjects != peertubeimport.MaxHLSTreeObjects || MaxBytes != peertubeimport.MaxHLSTreeBytes {
+		t.Fatalf("caps %d objects / %d bytes; importer %d / %d", MaxObjects, int64(MaxBytes),
+			peertubeimport.MaxHLSTreeObjects, int64(peertubeimport.MaxHLSTreeBytes))
 	}
 }
