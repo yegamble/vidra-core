@@ -1,0 +1,24 @@
+# format=hls-ts master=master.m3u8
+360p/iframe.m3u8 584
+360p/iframe.ts 109228
+360p/playlist.m3u8 203
+360p/seg_00000.ts 732260
+360p/seg_00001.ts 239888
+360p/video-only.mp4 832720
+360p/video.mp4 930274
+480p/iframe.m3u8 589
+480p/iframe.ts 177660
+480p/playlist.m3u8 203
+480p/seg_00000.ts 1264676
+480p/seg_00001.ts 423000
+480p/video-only.mp4 1514825
+480p/video.mp4 1628749
+720p/iframe.m3u8 591
+720p/iframe.ts 323548
+720p/playlist.m3u8 203
+720p/seg_00000.ts 2435164
+720p/seg_00001.ts 812912
+720p/video-only.mp4 3041161
+720p/video.mp4 3155069
+audio.m4a 111238
+master.m3u8 594
