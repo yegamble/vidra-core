@@ -156,9 +156,17 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "ipfs-reference-enroll":
+			// The only holder of the reference node's add-capable token; see
+			// ipfs_reference_enroll.go. Runs until SIGTERM.
+			if err := runIPFSReferenceEnroll(os.Args[2:]); err != nil {
+				slog.Error("ipfs-reference-enroll failed", "error", err)
+				os.Exit(1)
+			}
+			return
 		default:
 			slog.Error("unknown subcommand", "argv", os.Args[1],
-				"usage", "api ["+migrateUsage+"|"+verifyBlobsUsage+"|"+ownerRecoveryUsage+"|"+retainedUsage+"|"+normalizeImagesUsage+"|"+ipfsReferenceOriginUsage+"] (no arguments runs the server)")
+				"usage", "api ["+migrateUsage+"|"+verifyBlobsUsage+"|"+ownerRecoveryUsage+"|"+retainedUsage+"|"+normalizeImagesUsage+"|"+ipfsReferenceOriginUsage+"|"+ipfsReferenceEnrollUsage+"] (no arguments runs the server)")
 			os.Exit(1)
 		}
 	}

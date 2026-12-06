@@ -28776,7 +28776,7 @@ components:
                 example: vidra-worker-1:1
               role:
                 type: string
-                enum: [all, api, worker]
+                enum: [all, api, worker, ipfs-reference-enroll]
               hostname:
                 type: string
               pid:
