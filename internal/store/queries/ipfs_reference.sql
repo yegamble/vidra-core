@@ -116,3 +116,34 @@ SELECT * FROM ipfs_reference_pins
 WHERE state = sqlc.arg(state)::text
 ORDER BY updated_at, id
 LIMIT sqlc.arg(lim)::integer;
+
+-- name: ListReferenceEnrolmentCandidates :many
+-- What the enroller may add next (owner ruling 2026-12-05, "Hold-back, no
+-- opt-out"): a (video, generation) in the 0194 eligibility view that has been
+-- public and published for holdback_days (0201's video_public_since), has no OPEN
+-- report naming the video, and has no ledger row except a withdrawn one (a
+-- failed row is the enroller's to retry deliberately, not offered again here).
+-- holdback_days is the raw admin setting: a negative value means no wait, and
+-- it is capped at 100 years so a forced huge value holds back instead of
+-- overflowing the timestamp. Oldest clock first, so a capped day enrols the
+-- longest-waiting videos.
+-- Caller's contract:
+--   (a) every offered candidate must end in a ledger row (enrolling, then
+--       pinned or failed); a candidate left without one is offered first again
+--       forever and starves the rest of the list;
+--   (b) failed rows are excluded here on purpose: the enroller retries them
+--       deliberately, through InsertReferencePin's re-arm;
+--   (c) a withdrawn row is offered again with the video's original clock: a
+--       moderation-driven withdrawal that does not change privacy/state does
+--       not restart it. Whether it should is an open owner question.
+SELECT e.video_id, e.master_key, s.public_since
+FROM ipfs_public_reference_videos e
+JOIN video_public_since s ON s.video_id = e.video_id
+WHERE s.public_since <= now() - make_interval(
+        days => LEAST(GREATEST(sqlc.arg(holdback_days)::bigint, 0), 36500)::integer)
+  AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
+  AND NOT EXISTS (SELECT 1 FROM ipfs_reference_pins p
+                  WHERE p.video_id = e.video_id AND p.master_key = e.master_key
+                    AND p.state <> 'withdrawn')
+ORDER BY s.public_since, e.video_id
+LIMIT sqlc.arg(lim)::integer;

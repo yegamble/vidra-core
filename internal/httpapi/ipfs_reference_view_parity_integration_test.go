@@ -8,6 +8,7 @@
 // anonymous GET of its HLS master playlist answer 200?" through the real router
 // and handler — under every value of the setting that moves the anonymous gate.
 // The view may be STRICTER than the gate; those rows are logged, not failed.
+// The enroller's candidates query (0201 hold-back) is held to the same fence.
 //
 // Run with:
 //
@@ -33,6 +34,7 @@ import (
 	"github.com/vidra/vidra-core/internal/moderation"
 	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/transcode"
 	"github.com/vidra/vidra-core/internal/video"
 )
@@ -210,6 +212,25 @@ func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
 	}
 
 	q := st.Queries()
+	// The enroller's candidates (0201 hold-back) must be a subset of the view,
+	// and so, below, of what the anonymous gate serves. K=0 is the widest the
+	// hold-back can be.
+	candidate := map[uuid.UUID]bool{}
+	cands, err := q.ListReferenceEnrolmentCandidates(ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{HoldbackDays: 0, Lim: 100000})
+	if err != nil {
+		t.Fatalf("list candidates: %v", err)
+	}
+	for _, c := range cands {
+		candidate[c.VideoID] = true
+	}
+	if !candidate[ids[0]] {
+		t.Fatalf("the admitted shape %s is not a candidate at K=0; the fixture no longer exercises the candidates query", cases[0].name())
+	}
+	for i, id := range ids {
+		if candidate[id] && !admitted[id] {
+			t.Errorf("a CANDIDATE outside the view: %s", cases[i].name())
+		}
+	}
 	for _, access := range []string{instancesettings.SensitiveAnonymousAccessOpen, instancesettings.SensitiveAnonymousAccessSignIn} {
 		cfg := testConfig()
 		settings := instancesettings.NewService(newInstanceSettingsFakeRepo(), settingsDefaultsFromConfig(cfg))
@@ -240,6 +261,8 @@ func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
 				t.Fatalf("[%s] the admitted shape is refused (%d); the harness is not reaching the gate: %s", access, rec.Code, rec.Body.String())
 			}
 			switch {
+			case candidate[ids[i]] && !allowed:
+				t.Errorf("[sensitive_anonymous_access=%s] enrolment CANDIDATE but the anonymous gate REFUSES (%d): %s", access, rec.Code, c.name())
 			case admitted[ids[i]] && !allowed:
 				t.Errorf("[sensitive_anonymous_access=%s] view ADMITS but the anonymous gate REFUSES (%d): %s", access, rec.Code, c.name())
 			case allowed && !admitted[ids[i]]:
