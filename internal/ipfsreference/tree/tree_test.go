@@ -83,7 +83,8 @@ func TestBuildListsOnlyPlaybackFilesOfATSTree(t *testing.T) {
 }
 
 // The CMAF packager's generation: one "cmaf" directory shared by HLS and DASH.
-// The muxer's scratch master and the progressive MP4 are not playback files.
+// The muxer's scratch master and the progressive MP4 are not playback files,
+// and the DASH manifest is left out: no HLS playlist references it.
 func TestBuildListsOnlyPlaybackFilesOfACMAFTree(t *testing.T) {
 	listing := stored(nativePrefix,
 		"master.m3u8", "cmaf/stream.mpd", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8",
@@ -93,7 +94,7 @@ func TestBuildListsOnlyPlaybackFilesOfACMAFTree(t *testing.T) {
 	objs := build(t, cmafGen, listing)
 	want := []string{
 		"cmaf/chunk-0-00001.m4s", "cmaf/chunk-1-00001.m4s", "cmaf/iframe-0.m3u8", "cmaf/iframe-0.mp4",
-		"cmaf/init-0.mp4", "cmaf/init-1.mp4", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8", "cmaf/stream.mpd",
+		"cmaf/init-0.mp4", "cmaf/init-1.mp4", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8",
 		"master.m3u8",
 	}
 	if got := rels(objs); !slices.Equal(got, want) {
@@ -129,7 +130,7 @@ func TestBuildListsOnlyTheRecordedFormatOfAMixedTree(t *testing.T) {
 		t.Fatalf("hls-ts listed %v, want %v", got, want)
 	}
 	if got, want := rels(build(t, cmafGen, listing)), []string{
-		"cmaf/chunk-0-00001.m4s", "cmaf/init-0.mp4", "cmaf/media_0.m3u8", "cmaf/stream.mpd", "master.m3u8",
+		"cmaf/chunk-0-00001.m4s", "cmaf/init-0.mp4", "cmaf/media_0.m3u8", "master.m3u8",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("cmaf listed %v, want %v", got, want)
 	}
@@ -192,7 +193,7 @@ func TestBuildFillsReferenceFields(t *testing.T) {
 		if url, _ := ipfsreference.OriginURL(videoID, o.OID); o.OriginURL != url || ipfsreference.CheckOriginURL(o.OriginURL) != nil {
 			t.Errorf("%s: origin url %q, want %q", o.RelPath, o.OriginURL, url)
 		}
-		if o.Tiny != (o.Size <= TinyMaxBytes) {
+		if o.Tiny != (o.Size <= TinyMaxBytes || path.Ext(o.RelPath) == ".m3u8") {
 			t.Errorf("%s: tiny=%v for %d bytes", o.RelPath, o.Tiny, o.Size)
 		}
 		if seen[o.OID] {
@@ -308,5 +309,19 @@ func TestCapsEqualTheImportersTreeBounds(t *testing.T) {
 	if MaxObjects != peertubeimport.MaxHLSTreeObjects || MaxBytes != peertubeimport.MaxHLSTreeBytes {
 		t.Fatalf("caps %d objects / %d bytes; importer %d / %d", MaxObjects, int64(MaxBytes),
 			peertubeimport.MaxHLSTreeObjects, int64(peertubeimport.MaxHLSTreeBytes))
+	}
+}
+
+// Every playlist is added by copy, however large: with no recorded hash only
+// the size would tie a by-reference playlist to the bytes the reference check
+// read, and a long video's media playlist exceeds TinyMaxBytes.
+func TestBuildCopiesEveryPlaylistWhateverItsSize(t *testing.T) {
+	listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts")
+	listing[1].Size = TinyMaxBytes * 4
+	listing[2].Size = TinyMaxBytes + 1
+	for _, o := range build(t, tsGen, listing) {
+		if want := o.RelPath != "720p/seg_00000.ts"; o.Tiny != want {
+			t.Errorf("%s (%d bytes): tiny=%v, want %v", o.RelPath, o.Size, o.Tiny, want)
+		}
 	}
 }
