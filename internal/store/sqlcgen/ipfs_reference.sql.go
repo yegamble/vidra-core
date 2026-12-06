@@ -239,14 +239,22 @@ WHERE s.public_since <= now() - make_interval(
   AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
   AND NOT EXISTS (SELECT 1 FROM ipfs_reference_pins p
                   WHERE p.video_id = e.video_id AND p.master_key = e.master_key
-                    AND p.state <> 'withdrawn')
+                    AND p.state <> 'withdrawn'
+                    AND NOT (p.state = 'failed' AND p.updated_at <= now() - make_interval(
+                        secs => LEAST(GREATEST(CASE WHEN p.last_error_code = ANY($2::text[])
+                                                    THEN $3::bigint
+                                                    ELSE $4::bigint END, 0),
+                                      3153600000)::double precision)))
 ORDER BY s.public_since, e.video_id
-LIMIT $2::integer
+LIMIT $5::integer
 `
 
 type ListReferenceEnrolmentCandidatesParams struct {
-	HoldbackDays int64 `json:"holdback_days"`
-	Lim          int32 `json:"lim"`
+	HoldbackDays               int64    `json:"holdback_days"`
+	PermanentCodes             []string `json:"permanent_codes"`
+	RetryPermanentAfterSeconds int64    `json:"retry_permanent_after_seconds"`
+	RetryFailedAfterSeconds    int64    `json:"retry_failed_after_seconds"`
+	Lim                        int32    `json:"lim"`
 }
 
 type ListReferenceEnrolmentCandidatesRow struct {
@@ -258,8 +266,13 @@ type ListReferenceEnrolmentCandidatesRow struct {
 // What the enroller may add next (owner ruling 2026-12-05, "Hold-back, no
 // opt-out"): a (video, generation) in the 0194 eligibility view that has been
 // public and published for holdback_days (0201's video_public_since), has no OPEN
-// report naming the video, and has no ledger row except a withdrawn one (a
-// failed row is the enroller's to retry deliberately, not offered again here).
+// report naming the video, and has no ledger row except a withdrawn one or a
+// failed one past its retry delay: retry_permanent_after_seconds when its
+// last_error_code is one of permanent_codes (a refusal that cannot heal until
+// the video changes), retry_failed_after_seconds otherwise. The enroller owns
+// both delays and the code list, and enforces their floors.
+// The gate (view, clock, hold-back, open report) is repeated verbatim in
+// ReferenceEnrolmentGate; a store test keeps the two in agreement.
 // holdback_days is the raw admin setting: a negative value means no wait, and
 // it is capped at 100 years so a forced huge value holds back instead of
 // overflowing the timestamp. Oldest clock first, so a capped day enrols the
@@ -269,13 +282,21 @@ type ListReferenceEnrolmentCandidatesRow struct {
 //	(a) every offered candidate must end in a ledger row (enrolling, then
 //	    pinned or failed); a candidate left without one is offered first again
 //	    forever and starves the rest of the list;
-//	(b) failed rows are excluded here on purpose: the enroller retries them
-//	    deliberately, through InsertReferencePin's re-arm;
+//	(b) a failed row is offered again only after the retry delay, and only
+//	    through this query, so a retry passes the same hold-back and report
+//	    gate as a first enrolment; the enroller retries it through
+//	    InsertReferencePin's re-arm;
 //	(c) a withdrawn row is offered again with the video's original clock: a
 //	    moderation-driven withdrawal that does not change privacy/state does
 //	    not restart it. Whether it should is an open owner question.
 func (q *Queries) ListReferenceEnrolmentCandidates(ctx context.Context, arg ListReferenceEnrolmentCandidatesParams) ([]ListReferenceEnrolmentCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, listReferenceEnrolmentCandidates, arg.HoldbackDays, arg.Lim)
+	rows, err := q.db.Query(ctx, listReferenceEnrolmentCandidates,
+		arg.HoldbackDays,
+		arg.PermanentCodes,
+		arg.RetryPermanentAfterSeconds,
+		arg.RetryFailedAfterSeconds,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -462,6 +483,60 @@ func (q *Queries) ReferenceBudgetToday(ctx context.Context) ([]ReferenceBudgetTo
 		return nil, err
 	}
 	return items, nil
+}
+
+const referenceEnrolmentGate = `-- name: ReferenceEnrolmentGate :one
+SELECT EXISTS (
+    SELECT 1
+    FROM ipfs_public_reference_videos e
+    JOIN video_public_since s ON s.video_id = e.video_id
+    WHERE e.video_id = $1::uuid AND e.master_key = $2::text
+      AND s.public_since <= now() - make_interval(
+            days => LEAST(GREATEST($3::bigint, 0), 36500)::integer)
+      AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.video_id = e.video_id AND r.status = 'open')
+)::boolean AS eligible
+`
+
+type ReferenceEnrolmentGateParams struct {
+	VideoID      uuid.UUID `json:"video_id"`
+	MasterKey    string    `json:"master_key"`
+	HoldbackDays int64     `json:"holdback_days"`
+}
+
+// The candidates gate for one (video, generation), without the ledger
+// anti-join: still in the 0194 view, public and published for holdback_days on
+// the current clock, and no OPEN report. The enroller asks it last, after the
+// add and before pinning, so a report opened or a clock restarted during a long
+// add stops the pin. Keep the WHERE clause identical to
+// ListReferenceEnrolmentCandidates'.
+func (q *Queries) ReferenceEnrolmentGate(ctx context.Context, arg ReferenceEnrolmentGateParams) (bool, error) {
+	row := q.db.QueryRow(ctx, referenceEnrolmentGate, arg.VideoID, arg.MasterKey, arg.HoldbackDays)
+	var eligible bool
+	err := row.Scan(&eligible)
+	return eligible, err
+}
+
+const referenceMasterKeyLiveElsewhere = `-- name: ReferenceMasterKeyLiveElsewhere :one
+SELECT EXISTS (SELECT 1 FROM ipfs_reference_pins
+               WHERE master_key = $1::text AND video_id <> $2::uuid
+                 AND state IN ('enrolling', 'pinned', 'withdrawing'))::boolean AS in_use
+`
+
+type ReferenceMasterKeyLiveElsewhereParams struct {
+	MasterKey string    `json:"master_key"`
+	VideoID   uuid.UUID `json:"video_id"`
+}
+
+// Whether another video's live pin (enrolling, pinned or withdrawing: its
+// blocks may be on the node) already uses master_key. The enroller refuses to
+// enrol a second video over the same stored tree: an imported master can sit in
+// a directory two videos share, and one video's withdrawal would then remove
+// blocks the other still plays from.
+func (q *Queries) ReferenceMasterKeyLiveElsewhere(ctx context.Context, arg ReferenceMasterKeyLiveElsewhereParams) (bool, error) {
+	row := q.db.QueryRow(ctx, referenceMasterKeyLiveElsewhere, arg.MasterKey, arg.VideoID)
+	var in_use bool
+	err := row.Scan(&in_use)
+	return in_use, err
 }
 
 const referenceObjectApproval = `-- name: ReferenceObjectApproval :one
