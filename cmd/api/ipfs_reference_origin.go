@@ -29,8 +29,8 @@ import (
 // to the bucket (spec §0.3): it runs internal/ipfsreference/origin against the
 // ledger in Postgres and the configured storage. It needs no Kubo access at
 // all. Nothing starts it unless the vidra meta repo's Compose profile is
-// enabled, which runs it from the api image with the api's database and
-// STORAGE_* settings plus IPFS_REFERENCE_ORIGIN_ADDR:
+// enabled, which runs it from the api image with only the variables in
+// config.IPFSReferenceOriginKeys (database, storage, bind address, logging):
 //
 //	api ipfs-reference-origin
 const ipfsReferenceOriginUsage = "ipfs-reference-origin"
@@ -53,22 +53,23 @@ func runIPFSReferenceOrigin(args []string) error {
 	if len(args) > 0 {
 		return fmt.Errorf("takes no arguments (got %q); usage: api %s", args[0], ipfsReferenceOriginUsage)
 	}
-	cfg, err := config.Load()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runIPFSReferenceOriginWith(ctx, os.LookupEnv)
+}
+
+// runIPFSReferenceOriginWith runs the origin until ctx ends, reading its
+// configuration only through lookup and only the origin's own variables: not
+// config.Load, which would make the container hold every server secret.
+func runIPFSReferenceOriginWith(ctx context.Context, lookup func(string) (string, bool)) error {
+	cfg, err := config.LoadIPFSReferenceOrigin(lookup)
 	if err != nil {
 		return err
-	}
-	// config.Load already refused a malformed value; an unset one is refused
-	// here, so there is no default bind and never a wildcard one.
-	if cfg.IPFSReferenceOriginAddr == "" {
-		return errors.New("IPFS_REFERENCE_ORIGIN_ADDR is required: the private ip:port to listen on")
 	}
 	logger, err := observability.NewLogger(os.Stdout, cfg.LogLevel, cfg.LogFormat)
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	db, err := store.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
@@ -201,8 +202,14 @@ func (a ledgerApprover) Approve(ctx context.Context, oid string) (origin.Object,
 	if err != nil {
 		return origin.Object{}, false, err
 	}
+	// No hash on record (0202) is "", which the handler reads as size-only; the
+	// node still hash-checks every block against its CID.
+	var sum string
+	if row.Sha256 != nil {
+		sum = *row.Sha256
+	}
 	return origin.Object{VideoID: row.VideoID.String(), ObjectKey: row.ObjectKey, Size: row.Size,
-		SHA256: row.Sha256, State: row.State}, true, nil
+		SHA256: sum, State: row.State}, true, nil
 }
 
 type ledgerSink struct{ l referenceLedger }

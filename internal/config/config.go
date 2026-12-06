@@ -963,8 +963,9 @@ type Config struct {
 	IPFSReferenceStatusFile     string
 	IPFSReferencePlaybackSocket string
 	// IPFSReferenceOriginAddr is the ip:port the ipfs-reference-origin
-	// subcommand listens on. Only that subcommand reads it, and it refuses to
-	// start without one; the Compose profile sets it (vidra meta repo).
+	// subcommand listens on. Only LoadIPFSReferenceOrigin sets it; LoadFrom
+	// (the api and worker) never reads it, so their environment need not carry
+	// it.
 	IPFSReferenceOriginAddr string
 	// IPFSAPIURL is the Kubo RPC address (e.g. http://ipfs:5001). Required when
 	// enabled. IPFSGatewayURL is the public-facing gateway base emitted in API
@@ -1384,16 +1385,6 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		JWTAudience:                            getEnv("JWT_AUDIENCE", "vidra"),
 		JWTAccessTTL:                           p.Duration("JWT_ACCESS_TTL", 15*time.Minute),
 		JWTRefreshTTL:                          p.Duration("JWT_REFRESH_TTL", 720*time.Hour),
-		StorageBackend:                         getEnv("STORAGE_BACKEND", "local"),
-		StorageLocalRoot:                       getEnv("STORAGE_LOCAL_ROOT", "./data/media"),
-		StorageS3Endpoint:                      getEnv("STORAGE_S3_ENDPOINT", ""),
-		StorageS3ReadEndpoint:                  getEnv("STORAGE_S3_READ_ENDPOINT", ""),
-		StorageS3Bucket:                        getEnv("STORAGE_S3_BUCKET", ""),
-		StorageS3AccessKey:                     getEnv("STORAGE_S3_ACCESS_KEY", ""),
-		StorageS3SecretKey:                     getEnv("STORAGE_S3_SECRET_KEY", ""),
-		StorageS3Region:                        getEnv("STORAGE_S3_REGION", ""),
-		StorageS3UseSSL:                        p.Bool("STORAGE_S3_USE_SSL", true),
-		StorageS3ForcePathStyle:                p.Bool("STORAGE_S3_FORCE_PATH_STYLE", false),
 		StorageMigrationTargetBackend:          getEnv("STORAGE_MIGRATION_TARGET_BACKEND", ""),
 		StorageMigrationTargetLocalRoot:        getEnv("STORAGE_MIGRATION_TARGET_LOCAL_ROOT", ""),
 		StorageMigrationTargetS3Endpoint:       getEnv("STORAGE_MIGRATION_TARGET_S3_ENDPOINT", ""),
@@ -1423,7 +1414,6 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		IPFSManagerSocket:                      strings.TrimSpace(getEnv("IPFS_MANAGER_SOCKET", "")),
 		IPFSReferenceStatusFile:                strings.TrimSpace(getEnv("IPFS_REFERENCE_STATUS_FILE", "")),
 		IPFSReferencePlaybackSocket:            strings.TrimSpace(getEnv("IPFS_REFERENCE_PLAYBACK_SOCKET", "")),
-		IPFSReferenceOriginAddr:                strings.TrimSpace(getEnv("IPFS_REFERENCE_ORIGIN_ADDR", "")),
 		IPFSAPIURL:                             strings.TrimRight(getEnv("IPFS_API_URL", ""), "/"),
 		IPFSRPCToken:                           getEnv("IPFS_RPC_TOKEN", ""),
 		IPFSGatewayURL:                         strings.TrimRight(getEnv("IPFS_GATEWAY_URL", ""), "/"),
@@ -1514,6 +1504,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 	// unpinned label follow the admin overlay's instance name instead of this
 	// boot-time default.
 	cfg.TOTPIssuerPinned = cfg.TOTPIssuer != ""
+	cfg.readPrimaryStorage(p)
 	if cfg.TOTPIssuer == "" {
 		cfg.TOTPIssuer = cfg.InstanceName
 	}
@@ -1663,16 +1654,7 @@ func (c *Config) validate() error {
 	default:
 		add(varErrorf("VIDRA_ENV", "config: invalid VIDRA_ENV %q (want development|test|production)", c.Environment))
 	}
-	switch c.LogLevel {
-	case "debug", "info", "warn", "error":
-	default:
-		add(varErrorf("LOG_LEVEL", "config: invalid LOG_LEVEL %q (want debug|info|warn|error)", c.LogLevel))
-	}
-	switch c.LogFormat {
-	case "json", "text":
-	default:
-		add(varErrorf("LOG_FORMAT", "config: invalid LOG_FORMAT %q (want json|text)", c.LogFormat))
-	}
+	c.validateLogging(add)
 	if c.OTelEnabled {
 		switch c.OTelExporterProtocol {
 		case "grpc", "http/protobuf":
@@ -1760,33 +1742,7 @@ func (c *Config) validate() error {
 	// The backend SELECTS which keys are required, so an unrecognised value can
 	// only report itself: listing five missing S3 keys under "unsupported
 	// STORAGE_BACKEND" would send an operator to fix the wrong five lines.
-	switch c.StorageBackend {
-	case "local":
-		if strings.TrimSpace(c.StorageLocalRoot) == "" {
-			add(varErrorf("STORAGE_LOCAL_ROOT", "config: STORAGE_LOCAL_ROOT is required for the local storage backend"))
-		}
-	case "s3":
-		if strings.TrimSpace(c.StorageS3Endpoint) == "" {
-			add(varErrorf("STORAGE_S3_ENDPOINT", "config: STORAGE_S3_ENDPOINT is required for the s3 storage backend"))
-		}
-		if strings.Contains(c.StorageS3Endpoint, "://") {
-			add(varErrorf("STORAGE_S3_ENDPOINT", "config: STORAGE_S3_ENDPOINT must be host[:port] without a scheme (got %q); use STORAGE_S3_USE_SSL to pick http/https", c.StorageS3Endpoint))
-		}
-		if strings.TrimSpace(c.StorageS3Bucket) == "" {
-			add(varErrorf("STORAGE_S3_BUCKET", "config: STORAGE_S3_BUCKET is required for the s3 storage backend"))
-		}
-		if strings.Contains(c.StorageS3ReadEndpoint, "://") {
-			add(varErrorf("STORAGE_S3_READ_ENDPOINT", "config: STORAGE_S3_READ_ENDPOINT must be host[:port] without a scheme; use STORAGE_S3_USE_SSL to pick http/https"))
-		}
-		if strings.TrimSpace(c.StorageS3AccessKey) == "" {
-			add(varErrorf("STORAGE_S3_ACCESS_KEY", "config: STORAGE_S3_ACCESS_KEY is required for the s3 storage backend"))
-		}
-		if strings.TrimSpace(c.StorageS3SecretKey) == "" {
-			add(varErrorf("STORAGE_S3_SECRET_KEY", "config: STORAGE_S3_SECRET_KEY is required for the s3 storage backend"))
-		}
-	default:
-		add(varErrorf("STORAGE_BACKEND", "config: unsupported STORAGE_BACKEND %q (want local|s3)", c.StorageBackend))
-	}
+	c.validatePrimaryStorage(add)
 	// Storage migration target. Empty = the feature is off and nothing else here
 	// is read; otherwise it is a full second backend and gets the same treatment
 	// as the primary — plus the one check that only makes sense for a pair.
@@ -2357,11 +2313,6 @@ func (c *Config) validateIPFS() error {
 	}
 	if c.IPFSReferenceStatusFile != "" && (!filepath.IsAbs(c.IPFSReferenceStatusFile) || strings.ContainsRune(c.IPFSReferenceStatusFile, 0)) {
 		errs = append(errs, varErrorf("IPFS_REFERENCE_STATUS_FILE", "config: IPFS_REFERENCE_STATUS_FILE must be an absolute file path"))
-	}
-	if a := c.IPFSReferenceOriginAddr; a != "" {
-		if err := CheckPrivateBindAddr(a); err != nil {
-			errs = append(errs, varErrorf("IPFS_REFERENCE_ORIGIN_ADDR", "config: IPFS_REFERENCE_ORIGIN_ADDR %v", err))
-		}
 	}
 	if err := c.validateIPFSPrivate(); err != nil {
 		errs = append(errs, err)
@@ -3183,4 +3134,65 @@ func CheckPrivateBindAddr(addr string) error {
 		return errors.New("must be a loopback or private address, never a wildcard or public one")
 	}
 	return nil
+}
+
+// readPrimaryStorage reads the primary storage backend's settings. It is shared
+// by LoadFrom and LoadIPFSReferenceOrigin so the two cannot drift.
+func (c *Config) readPrimaryStorage(p *envParser) {
+	c.StorageBackend = p.Str("STORAGE_BACKEND", "local")
+	c.StorageLocalRoot = p.Str("STORAGE_LOCAL_ROOT", "./data/media")
+	c.StorageS3Endpoint = p.Str("STORAGE_S3_ENDPOINT", "")
+	c.StorageS3ReadEndpoint = p.Str("STORAGE_S3_READ_ENDPOINT", "")
+	c.StorageS3Bucket = p.Str("STORAGE_S3_BUCKET", "")
+	c.StorageS3AccessKey = p.Str("STORAGE_S3_ACCESS_KEY", "")
+	c.StorageS3SecretKey = p.Str("STORAGE_S3_SECRET_KEY", "")
+	c.StorageS3Region = p.Str("STORAGE_S3_REGION", "")
+	c.StorageS3UseSSL = p.Bool("STORAGE_S3_USE_SSL", true)
+	c.StorageS3ForcePathStyle = p.Bool("STORAGE_S3_FORCE_PATH_STYLE", false)
+}
+
+func (c *Config) validateLogging(add func(error)) {
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		add(varErrorf("LOG_LEVEL", "config: invalid LOG_LEVEL %q (want debug|info|warn|error)", c.LogLevel))
+	}
+	switch c.LogFormat {
+	case "json", "text":
+	default:
+		add(varErrorf("LOG_FORMAT", "config: invalid LOG_FORMAT %q (want json|text)", c.LogFormat))
+	}
+}
+
+// validatePrimaryStorage checks the primary backend's settings. The backend
+// SELECTS which keys are required, so an unrecognised value can only report
+// itself.
+func (c *Config) validatePrimaryStorage(add func(error)) {
+	switch c.StorageBackend {
+	case "local":
+		if strings.TrimSpace(c.StorageLocalRoot) == "" {
+			add(varErrorf("STORAGE_LOCAL_ROOT", "config: STORAGE_LOCAL_ROOT is required for the local storage backend"))
+		}
+	case "s3":
+		if strings.TrimSpace(c.StorageS3Endpoint) == "" {
+			add(varErrorf("STORAGE_S3_ENDPOINT", "config: STORAGE_S3_ENDPOINT is required for the s3 storage backend"))
+		}
+		if strings.Contains(c.StorageS3Endpoint, "://") {
+			add(varErrorf("STORAGE_S3_ENDPOINT", "config: STORAGE_S3_ENDPOINT must be host[:port] without a scheme (got %q); use STORAGE_S3_USE_SSL to pick http/https", c.StorageS3Endpoint))
+		}
+		if strings.TrimSpace(c.StorageS3Bucket) == "" {
+			add(varErrorf("STORAGE_S3_BUCKET", "config: STORAGE_S3_BUCKET is required for the s3 storage backend"))
+		}
+		if strings.Contains(c.StorageS3ReadEndpoint, "://") {
+			add(varErrorf("STORAGE_S3_READ_ENDPOINT", "config: STORAGE_S3_READ_ENDPOINT must be host[:port] without a scheme; use STORAGE_S3_USE_SSL to pick http/https"))
+		}
+		if strings.TrimSpace(c.StorageS3AccessKey) == "" {
+			add(varErrorf("STORAGE_S3_ACCESS_KEY", "config: STORAGE_S3_ACCESS_KEY is required for the s3 storage backend"))
+		}
+		if strings.TrimSpace(c.StorageS3SecretKey) == "" {
+			add(varErrorf("STORAGE_S3_SECRET_KEY", "config: STORAGE_S3_SECRET_KEY is required for the s3 storage backend"))
+		}
+	default:
+		add(varErrorf("STORAGE_BACKEND", "config: unsupported STORAGE_BACKEND %q (want local|s3)", c.StorageBackend))
+	}
 }

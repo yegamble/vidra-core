@@ -4,18 +4,19 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/config"
 	"github.com/vidra/vidra-core/internal/instancesettings"
 	"github.com/vidra/vidra-core/internal/ipfsreference"
 	"github.com/vidra/vidra-core/internal/ipfsreference/origin"
@@ -141,12 +142,11 @@ func (f *originFixture) video() *referencedVideo {
 	if _, err := f.blobs.Put(f.ctx, key, strings.NewReader(string(v.body))); err != nil {
 		f.t.Fatal(err)
 	}
-	sum := sha256.Sum256(v.body)
-	if v.oid, err = ipfsreference.OID(v.id.String(), master, "720p/seg-1.m4s", int64(len(v.body)), hex.EncodeToString(sum[:])); err != nil {
+	if v.oid, err = ipfsreference.OID(v.id.String(), master, "720p/seg-1.m4s", int64(len(v.body))); err != nil {
 		f.t.Fatal(err)
 	}
 	if n, err := q.InsertReferenceObject(f.ctx, sqlcgen.InsertReferenceObjectParams{Oid: v.oid, PinID: pin.ID,
-		RelPath: "720p/seg-1.m4s", ObjectKey: key, Size: int64(len(v.body)), Sha256: hex.EncodeToString(sum[:])}); err != nil || n != 1 {
+		RelPath: "720p/seg-1.m4s", ObjectKey: key, Size: int64(len(v.body))}); err != nil || n != 1 { // no hash on record, as for HLS objects (0202)
 		f.t.Fatalf("insert object: n=%d err=%v", n, err)
 	}
 	if n, err := q.RecordReferencePinRoot(f.ctx, sqlcgen.RecordReferencePinRootParams{ID: pin.ID, RootCid: "bafyroot"}); err != nil || n != 1 {
@@ -238,7 +238,7 @@ func TestIPFSReferenceOriginOIDBelongsToOnePin(t *testing.T) {
 	f := startOriginFixture(t)
 	a, b := f.video(), f.video()
 	n, err := f.st.Queries().InsertReferenceObject(f.ctx, sqlcgen.InsertReferenceObjectParams{Oid: a.oid, PinID: b.pin,
-		RelPath: "720p/other.m4s", ObjectKey: "streaming-playlists/x/r1/other.m4s", Size: 1, Sha256: strings.Repeat("0", 64)})
+		RelPath: "720p/other.m4s", ObjectKey: "streaming-playlists/x/r1/other.m4s", Size: 1})
 	if err != nil || n != 0 {
 		t.Fatalf("second pin took the oid over: n=%d err=%v", n, err)
 	}
@@ -298,5 +298,66 @@ func TestIPFSReferenceOriginFlushesBudget(t *testing.T) {
 			t.Fatalf("gateway budget grew by %d, want at least %d", read()-before, len(v.body))
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// The subcommand starts and serves with only the origin's own variables set,
+// and asks for no other: no signing key, encryption keys, mail, OAuth or Redis.
+func TestIPFSReferenceOriginStartsWithOnlyItsVariables(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping ipfs-reference-origin integration test")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	env := map[string]string{"DATABASE_URL": dsn, "IPFS_REFERENCE_ORIGIN_ADDR": addr,
+		"STORAGE_BACKEND": "local", "STORAGE_LOCAL_ROOT": t.TempDir(), "LOG_LEVEL": "error"}
+	var mu sync.Mutex
+	asked := map[string]bool{}
+	lookup := func(k string) (string, bool) {
+		mu.Lock()
+		asked[k] = true
+		mu.Unlock()
+		v, ok := env[k]
+		return v, ok
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runIPFSReferenceOriginWith(ctx, lookup) }()
+	url := "http://" + addr + "/v1/references/" + uuid.NewString() + "/" + strings.Repeat("0", 64)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		res, err := http.Get(url)
+		if err == nil {
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusNotFound {
+				t.Fatalf("unknown oid: %d, want 404", res.StatusCode)
+			}
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("origin exited before serving: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("origin never served: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for k := range asked {
+		if !slices.Contains(config.IPFSReferenceOriginKeys, k) {
+			t.Errorf("the origin read %s", k)
+		}
 	}
 }
