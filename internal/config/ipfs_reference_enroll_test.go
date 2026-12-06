@@ -19,7 +19,7 @@ func TestLoadIPFSReferenceEnrollReadsOnlyItsKeys(t *testing.T) {
 		t.Fatalf("only the enroller's variables set: %v", err)
 	}
 	if c.RPCURL != "http://172.30.82.2:5001" || c.RPCTokenFile != "/run/secrets/rpc" || c.Interval != 2*time.Minute ||
-		c.RetryFailedAfter != 6*time.Hour || c.RetryPermanentAfter != 7*24*time.Hour || c.StorageLocalRoot != "/data/media" {
+		c.RetryFailedAfter != 6*time.Hour || c.RetryPermanentAfter != 7*24*time.Hour || c.PassTimeout != time.Hour || c.StorageLocalRoot != "/data/media" {
 		t.Fatalf("config = %+v", c)
 	}
 	// A literal, not IPFSReferenceEnrollKeys: adding a secret to the loader and
@@ -30,6 +30,7 @@ func TestLoadIPFSReferenceEnrollReadsOnlyItsKeys(t *testing.T) {
 		"STORAGE_S3_SECRET_KEY", "STORAGE_S3_REGION", "STORAGE_S3_USE_SSL", "STORAGE_S3_FORCE_PATH_STYLE",
 		"IPFS_REFERENCE_RPC_URL", "IPFS_REFERENCE_RPC_TOKEN_FILE", "IPFS_REFERENCE_ENROLL_INTERVAL",
 		"IPFS_REFERENCE_ENROLL_RETRY_FAILED_AFTER", "IPFS_REFERENCE_ENROLL_RETRY_PERMANENT_AFTER",
+		"IPFS_REFERENCE_ENROLL_PASS_TIMEOUT",
 	}
 	for _, k := range *asked {
 		if !slices.Contains(allowed, k) {
@@ -58,6 +59,8 @@ func TestLoadIPFSReferenceEnrollRefuses(t *testing.T) {
 		"permanent < failed":  {"IPFS_REFERENCE_ENROLL_RETRY_PERMANENT_AFTER", "1h"},
 		"negative retry":      {"IPFS_REFERENCE_ENROLL_RETRY_FAILED_AFTER", "-1h"},
 		"bad backend":         {"STORAGE_BACKEND", "ftp"},
+		"bad pass timeout":    {"IPFS_REFERENCE_ENROLL_PASS_TIMEOUT", "forever"},
+		"timeout < interval":  {"IPFS_REFERENCE_ENROLL_PASS_TIMEOUT", "1m"},
 		"bad log level":       {"LOG_LEVEL", "loud"},
 		"s3 without a bucket": {"STORAGE_BACKEND", "s3"},
 	} {

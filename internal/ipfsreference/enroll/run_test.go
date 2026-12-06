@@ -10,6 +10,31 @@ import (
 	"time"
 )
 
+// fakeLock is a held (or not held) single-enroller lock.
+type fakeLock struct {
+	mu    sync.Mutex
+	ok    bool
+	held  bool // what ConfirmHeld answers
+	since time.Time
+	lost  chan struct{}
+}
+
+func newFakeLock(ok bool) *fakeLock {
+	return &fakeLock{ok: ok, held: ok, since: time.Now().Add(-time.Hour), lost: make(chan struct{})}
+}
+
+func (f *fakeLock) Tenure() (<-chan struct{}, time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lost, f.since, f.ok
+}
+
+func (f *fakeLock) ConfirmHeld(context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.held, nil
+}
+
 // loopRig records what the loop called, in order.
 type loopRig struct {
 	mu    sync.Mutex
@@ -29,11 +54,20 @@ func (r *loopRig) snapshot() []string {
 	return append([]string(nil), r.calls...)
 }
 
-func (r *loopRig) loop(locked bool, holdback *int64) Loop {
+func (r *loopRig) count(s string) int {
 	n := 0
-	return Loop{
-		Interval: 5 * time.Millisecond,
-		Locked:   func() bool { return locked },
+	for _, c := range r.snapshot() {
+		if c == s {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *loopRig) loop(lock Lock, holdback *int64) *Loop {
+	n := 0
+	return &Loop{
+		Interval: 5 * time.Millisecond, PassTimeout: time.Minute, Lock: lock,
 		Settings: func() Settings { return Settings{HoldbackDays: *holdback} },
 		Pass: func(_ context.Context, set Settings) (Report, error) {
 			r.mu.Lock()
@@ -52,7 +86,7 @@ func (r *loopRig) loop(locked bool, holdback *int64) Loop {
 	}
 }
 
-func runUntil(t *testing.T, l Loop, done func() bool) {
+func runUntil(t *testing.T, l *Loop, done func() bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -67,55 +101,129 @@ func runUntil(t *testing.T, l Loop, done func() bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the loop did not stop on cancel")
 	}
+	if !done() {
+		t.Fatal("the condition never held")
+	}
 }
 
 func TestLoopSurvivesAFailingPassAndCallsTheHooks(t *testing.T) {
-	r := &loopRig{}
+	rig := &loopRig{}
 	holdback := int64(7)
-	l := r.loop(true, &holdback)
+	l := rig.loop(newFakeLock(true), &holdback)
 	inner := l.Pass
 	l.Pass = func(ctx context.Context, set Settings) (Report, error) {
 		holdback = 3 // an admin change between passes reaches the next one
 		return inner(ctx, set)
 	}
-	runUntil(t, l, func() bool { return len(r.snapshot()) >= 6 })
-	got := r.snapshot()
-	want := []string{"pass", "withdraw", "beat", "pass", "withdraw", "beat"}
-	for i, w := range want {
+	runUntil(t, l, func() bool { return len(rig.snapshot()) >= 6 })
+	got := rig.snapshot()
+	for i, w := range []string{"pass", "withdraw", "beat", "pass", "withdraw", "beat"} {
 		if got[i] != w {
-			t.Fatalf("calls = %v, want a prefix of %v", got, want)
+			t.Fatalf("calls = %v", got)
 		}
 	}
-	if r.sets[0].HoldbackDays != 7 || r.sets[1].HoldbackDays != 3 {
-		t.Fatalf("settings per pass = %+v; each pass must read them afresh", r.sets)
+	if rig.sets[0].HoldbackDays != 7 || rig.sets[1].HoldbackDays != 3 {
+		t.Fatalf("settings per pass = %+v; each pass must read them afresh", rig.sets)
 	}
 }
 
 func TestLoopWithoutTheLockRunsNoPass(t *testing.T) {
-	r := &loopRig{}
-	holdback := int64(7)
-	l := r.loop(false, &holdback)
-	beats := func() int {
-		n := 0
-		for _, c := range r.snapshot() {
-			if c == "beat" {
-				n++
-			}
-		}
-		return n
-	}
-	runUntil(t, l, func() bool { return beats() >= 3 })
-	for _, c := range r.snapshot() {
-		if c != "beat" {
-			t.Fatalf("a process without the lock called %s; calls = %v", c, r.snapshot())
+	for name, lock := range map[string]*fakeLock{
+		"not leader":                newFakeLock(false),
+		"leader by flag, not by db": {ok: true, held: false, lost: make(chan struct{})},
+		"lock just acquired":        {ok: true, held: true, since: time.Now().Add(time.Hour), lost: make(chan struct{})},
+	} {
+		rig := &loopRig{}
+		holdback := int64(7)
+		l := rig.loop(lock, &holdback)
+		l.Settle = 2 * time.Hour
+		runUntil(t, l, func() bool { return rig.count("beat") >= 3 })
+		if rig.count("pass")+rig.count("withdraw") != 0 {
+			t.Errorf("%s: calls = %v; no pass may run", name, rig.snapshot())
 		}
 	}
 }
 
 func TestLoopToleratesNilHooks(t *testing.T) {
-	r := &loopRig{}
+	rig := &loopRig{}
 	holdback := int64(7)
-	l := r.loop(true, &holdback)
+	l := rig.loop(newFakeLock(true), &holdback)
 	l.Withdraw, l.Beat = nil, nil
-	runUntil(t, l, func() bool { return len(r.snapshot()) >= 2 })
+	runUntil(t, l, func() bool { return len(rig.snapshot()) >= 2 })
+}
+
+// blockingPass blocks until its context ends and records why.
+func blockingPass(rig *loopRig) func(context.Context, Settings) (Report, error) {
+	return func(ctx context.Context, _ Settings) (Report, error) {
+		rig.note("pass")
+		<-ctx.Done()
+		rig.note(context.Cause(ctx).Error())
+		return Report{}, ctx.Err()
+	}
+}
+
+func TestLoopTimesOutAStalledPass(t *testing.T) {
+	rig := &loopRig{}
+	holdback := int64(7)
+	l := rig.loop(newFakeLock(true), &holdback)
+	l.PassTimeout = 20 * time.Millisecond
+	l.Pass = blockingPass(rig)
+	runUntil(t, l, func() bool { return rig.count("pass") >= 2 })
+	if rig.count(context.DeadlineExceeded.Error()) == 0 {
+		t.Fatalf("calls = %v; the first pass must end by its timeout", rig.snapshot())
+	}
+}
+
+func TestLoopCancelsThePassWhenTheLockIsLost(t *testing.T) {
+	rig := &loopRig{}
+	holdback := int64(7)
+	lock := newFakeLock(true)
+	l := rig.loop(lock, &holdback)
+	l.Pass = blockingPass(rig)
+	runUntil(t, l, func() bool {
+		if rig.count("pass") == 1 {
+			lock.mu.Lock()
+			if lock.ok {
+				lock.ok, lock.held = false, false
+				close(lock.lost)
+			}
+			lock.mu.Unlock()
+		}
+		return rig.count(errLockLost.Error()) == 1 && rig.count("beat") >= 2
+	})
+	if rig.count("pass") != 1 {
+		t.Fatalf("calls = %v; no pass may start after the lock is lost", rig.snapshot())
+	}
+}
+
+// A pass that ignores its context hangs the loop; the loop must then stop
+// reporting itself healthy, so the poller-tick heartbeat stops too.
+func TestLoopReportsAHungPassUnhealthy(t *testing.T) {
+	rig := &loopRig{}
+	holdback := int64(7)
+	l := rig.loop(newFakeLock(true), &holdback)
+	l.PassTimeout = 10 * time.Millisecond
+	release := make(chan struct{})
+	l.Pass = func(context.Context, Settings) (Report, error) { rig.note("pass"); <-release; return Report{}, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go l.Run(ctx)
+	for rig.count("pass") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	if !l.Healthy(time.Now()) {
+		t.Fatal("unhealthy at the start of a pass")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if l.Healthy(time.Now()) {
+		t.Fatal("still healthy with a pass hung past its timeout plus an interval")
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for !l.Healthy(time.Now()) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !l.Healthy(time.Now()) {
+		t.Fatal("not healthy again after the pass returned")
+	}
 }

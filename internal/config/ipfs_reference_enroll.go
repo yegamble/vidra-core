@@ -18,6 +18,7 @@ var IPFSReferenceEnrollKeys = []string{
 	"STORAGE_S3_SECRET_KEY", "STORAGE_S3_REGION", "STORAGE_S3_USE_SSL", "STORAGE_S3_FORCE_PATH_STYLE",
 	"IPFS_REFERENCE_RPC_URL", "IPFS_REFERENCE_RPC_TOKEN_FILE", "IPFS_REFERENCE_ENROLL_INTERVAL",
 	"IPFS_REFERENCE_ENROLL_RETRY_FAILED_AFTER", "IPFS_REFERENCE_ENROLL_RETRY_PERMANENT_AFTER",
+	"IPFS_REFERENCE_ENROLL_PASS_TIMEOUT",
 }
 
 // MinIPFSReferenceEnrollInterval stops a typo from turning the loop into a
@@ -30,6 +31,10 @@ type IPFSReferenceEnroll struct {
 	*Config
 	RPCURL, RPCTokenFile                            string
 	Interval, RetryFailedAfter, RetryPermanentAfter time.Duration
+	// PassTimeout bounds one pass plus its withdrawal pass: the node client has
+	// no timeout of its own, so a stalled add or pin would otherwise hang the
+	// loop while the lock stays held.
+	PassTimeout time.Duration
 }
 
 // LoadIPFSReferenceEnroll is the ipfs-reference-enroll subcommand's loader. It
@@ -47,6 +52,7 @@ func LoadIPFSReferenceEnroll(lookup func(key string) (string, bool)) (*IPFSRefer
 		Interval:            p.Duration("IPFS_REFERENCE_ENROLL_INTERVAL", 5*time.Minute),
 		RetryFailedAfter:    p.Duration("IPFS_REFERENCE_ENROLL_RETRY_FAILED_AFTER", 6*time.Hour),
 		RetryPermanentAfter: p.Duration("IPFS_REFERENCE_ENROLL_RETRY_PERMANENT_AFTER", 7*24*time.Hour),
+		PassTimeout:         p.Duration("IPFS_REFERENCE_ENROLL_PASS_TIMEOUT", time.Hour),
 	}
 	c.readPrimaryStorage(p)
 	if err := p.Err(); err != nil {
@@ -65,6 +71,9 @@ func LoadIPFSReferenceEnroll(lookup func(key string) (string, bool)) (*IPFSRefer
 	}
 	if c.Interval < MinIPFSReferenceEnrollInterval {
 		add(varErrorf("IPFS_REFERENCE_ENROLL_INTERVAL", "config: IPFS_REFERENCE_ENROLL_INTERVAL must be at least %s", MinIPFSReferenceEnrollInterval))
+	}
+	if c.PassTimeout < c.Interval {
+		add(varErrorf("IPFS_REFERENCE_ENROLL_PASS_TIMEOUT", "config: IPFS_REFERENCE_ENROLL_PASS_TIMEOUT must be at least IPFS_REFERENCE_ENROLL_INTERVAL"))
 	}
 	if c.RetryFailedAfter <= 0 || c.RetryPermanentAfter < c.RetryFailedAfter {
 		add(varErrorf("IPFS_REFERENCE_ENROLL_RETRY_PERMANENT_AFTER",
