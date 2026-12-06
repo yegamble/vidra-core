@@ -198,3 +198,26 @@ SELECT EXISTS (
 SELECT EXISTS (SELECT 1 FROM ipfs_reference_pins
                WHERE master_key = sqlc.arg(master_key)::text AND video_id <> sqlc.arg(video_id)::uuid
                  AND state IN ('enrolling', 'pinned', 'withdrawing'))::boolean AS in_use;
+
+-- name: ListReferencePinsLeavingGate :many
+-- Pinned rows the withdrawal sweep must take: the (video, generation) has left
+-- the 0194 eligibility view (private, unpublished, blocked, owner banned or
+-- gone, the video deleted, a new generation, ...) or an OPEN report now names
+-- the video, the report half of the candidates gate. The hold-back half is left
+-- out on purpose: a pinned video already waited, and an admin raising K must
+-- not withdraw what is already enrolled.
+SELECT p.* FROM ipfs_reference_pins p
+WHERE p.state = 'pinned'
+  AND (NOT EXISTS (SELECT 1 FROM ipfs_public_reference_videos e
+                   WHERE e.video_id = p.video_id AND e.master_key = p.master_key)
+       OR EXISTS (SELECT 1 FROM reports r WHERE r.video_id = p.video_id AND r.status = 'open'))
+ORDER BY p.updated_at, p.id
+LIMIT sqlc.arg(lim)::integer;
+
+-- name: ListPinnedReferencePinsByRoot :many
+-- Pinned rows whose root is root_cid. Two videos with byte-identical trees
+-- have the same root, and the node holds one pin for it; a block the node
+-- refuses to remove reports the root it is "pinned via".
+SELECT * FROM ipfs_reference_pins
+WHERE root_cid = sqlc.arg(root_cid)::text AND state = 'pinned'
+ORDER BY id;

@@ -1,0 +1,236 @@
+package enroll
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/vidra/vidra-core/internal/ipfsreference"
+	"github.com/vidra/vidra-core/internal/ipfsreference/kubo"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
+)
+
+// The withdrawal sweep (build plan C7d). Withdrawal removes the blocks, not
+// only the pin (council ruling, round 2): a pinned (video, generation) that
+// leaves the gate, and every withdrawing row (including an interrupted
+// enrolment with a root, which Pass moves there), ends with no pin and none of
+// its own blocks on the node.
+//
+// Sweeper.Pass must run under the same single-enroller lock as Enroller.Pass:
+// the add uses pin=false, so a removal racing an add could delete a block the
+// add has just stored and not yet pinned.
+
+// Sweep reason codes, written to last_error_code.
+const (
+	CodeLeftGate      = "left_gate"       // the video left the view or has an open report
+	CodeSharedBlock   = "shared_block"    // withdrawn to heal a block shared with a withdrawn video
+	CodeUnpinFailed   = "unpin_failed"    // pin/rm failed; retried
+	CodeWalkFailed    = "walk_failed"     // listing the DAG failed; retried
+	CodeBlockRmFailed = "block_rm_failed" // the node kept a block for a reason the sweep cannot clear; retried
+)
+
+// blockRmBatch bounds one block/rm call.
+const blockRmBatch = 256
+
+// SweepLedger is the slice of the generated queries the sweep uses.
+type SweepLedger interface {
+	ListReferencePinsByState(ctx context.Context, arg sqlcgen.ListReferencePinsByStateParams) ([]sqlcgen.IpfsReferencePin, error)
+	ListReferencePinsLeavingGate(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
+	ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
+	SetReferencePinState(ctx context.Context, arg sqlcgen.SetReferencePinStateParams) (int64, error)
+}
+
+// SweepNode is the node calls the sweep makes (*kubo.Client). None walks a DAG
+// recursively: Refs lists one dag-pb node's links.
+type SweepNode interface {
+	PinRm(ctx context.Context, root string) error
+	Refs(ctx context.Context, node string) ([]string, error)
+	BlockRm(ctx context.Context, cids []string) (map[string]string, error)
+	FilestoreLs(ctx context.Context, id string) ([]kubo.FilestoreEntry, error)
+}
+
+type Sweeper struct {
+	l SweepLedger
+	n SweepNode
+}
+
+func NewSweeper(l SweepLedger, n SweepNode) *Sweeper { return &Sweeper{l: l, n: n} }
+
+// SweepReport is what one sweep did. Pending rows stay withdrawing and are
+// retried next pass; Healed rows were withdrawn to repair a shared block.
+type SweepReport struct {
+	Withdrawn, Pending, Healed int
+}
+
+// Pass moves up to batch pinned rows that left the gate to withdrawing, then
+// withdraws up to batch withdrawing rows (and any row it heals on the way).
+func (s *Sweeper) Pass(ctx context.Context, batch int32) (SweepReport, error) {
+	var rep SweepReport
+	leaving, err := s.l.ListReferencePinsLeavingGate(ctx, batch)
+	if err != nil {
+		return rep, fmt.Errorf("withdraw: leaving: %w", err)
+	}
+	for _, p := range leaving {
+		if _, err := s.set(ctx, p.ID, "pinned", "withdrawing", CodeLeftGate); err != nil {
+			return rep, err
+		}
+	}
+	queue, err := s.l.ListReferencePinsByState(ctx, sqlcgen.ListReferencePinsByStateParams{State: "withdrawing", Lim: batch})
+	if err != nil {
+		return rep, fmt.Errorf("withdraw: withdrawing: %w", err)
+	}
+	done := map[int64]bool{}
+	for i := 0; i < len(queue); i++ {
+		p := queue[i]
+		if done[p.ID] || p.RootCid == nil {
+			continue
+		}
+		done[p.ID] = true
+		heal, same, code, err := s.withdraw(ctx, p)
+		if err != nil {
+			return rep, err
+		}
+		for _, h := range append(heal, same...) {
+			if moved, err := s.set(ctx, h.ID, "pinned", "withdrawing", CodeSharedBlock); err != nil {
+				return rep, err
+			} else if moved {
+				rep.Healed++
+				h.State, h.LastErrorCode = "withdrawing", CodeSharedBlock
+				queue = append(queue, h)
+			}
+		}
+		to, reason := "withdrawn", p.LastErrorCode
+		if code != "" {
+			to, reason = "withdrawing", code
+		}
+		// A row with the same root has exactly this DAG: it ends with this one.
+		for _, row := range append([]sqlcgen.IpfsReferencePin{p}, same...) {
+			if row.ID != p.ID {
+				done[row.ID], reason = true, CodeSharedBlock
+			}
+			if _, err := s.set(ctx, row.ID, "withdrawing", to, reason); err != nil {
+				return rep, err
+			}
+			if to == "withdrawn" {
+				rep.Withdrawn++
+			} else {
+				rep.Pending++
+			}
+		}
+	}
+	return rep, nil
+}
+
+// withdraw removes p's pin and blocks. It returns the pinned rows to heal
+// (they read a block through p's origin URLs), the pinned rows sharing p's
+// root, and a code when p must stay withdrawing for a retry.
+func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (heal, same []sqlcgen.IpfsReferencePin, code string, err error) {
+	root := *p.RootCid
+	if same, err = s.l.ListPinnedReferencePinsByRoot(ctx, root); err != nil {
+		return nil, nil, "", fmt.Errorf("withdraw: same root: %w", err)
+	}
+	// Walk before unpinning, while every block is still held.
+	nodes, leaves, err := s.walk(ctx, root)
+	if err != nil {
+		return nil, same, CodeWalkFailed, ctx.Err()
+	}
+	if err := s.n.PinRm(ctx, root); err != nil && !strings.Contains(err.Error(), "not pinned") {
+		return nil, same, CodeUnpinFailed, ctx.Err()
+	}
+	// Leaves first. Nodes only once every leaf is gone, children before parents
+	// and the root last: a retry must still be able to walk to every leaf a
+	// failed removal left behind, and a node missing on that walk then means
+	// its whole subtree is already gone.
+	if heal, code, err = s.remove(ctx, p, leaves); err != nil || code != "" {
+		return heal, same, code, err
+	}
+	slices.Reverse(nodes)
+	heal, code, err = s.remove(ctx, p, nodes)
+	return heal, same, code, err
+}
+
+// remove deletes ids from the node in batches. A refusal is done when the
+// block is gone or another root holds it under its own reference; a block
+// another pinned video reads through p's origin URL names that video to heal.
+func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
+	refused := map[string]string{}
+	for batch := range slices.Chunk(ids, blockRmBatch) {
+		r, err := s.n.BlockRm(ctx, batch)
+		if err != nil {
+			return nil, CodeBlockRmFailed, ctx.Err()
+		}
+		for id, why := range r {
+			refused[id] = why
+		}
+	}
+	prefix := ipfsreference.OriginBase + "/v1/references/" + p.VideoID.String() + "/"
+	for id, why := range refused {
+		via, shared := strings.CutPrefix(why, "pinned via ")
+		switch {
+		case strings.Contains(why, "not found"):
+		case shared && kubo.IsDagPB(id):
+			// A dag-pb node is stored on the node, never read from an origin.
+		case shared:
+			entries, err := s.n.FilestoreLs(ctx, id)
+			if err != nil {
+				code = CodeBlockRmFailed
+				continue
+			}
+			if !slices.ContainsFunc(entries, func(e kubo.FilestoreEntry) bool { return strings.HasPrefix(e.FilePath, prefix) }) {
+				continue // the other video's own copy or reference: not p's to remove
+			}
+			// The other video reads this block through p's URL, which the origin
+			// now refuses: withdraw it too, so the enroller re-adds it with its
+			// own URLs. p finishes once that has removed the block.
+			rows, err := s.l.ListPinnedReferencePinsByRoot(ctx, via)
+			if err != nil {
+				return nil, "", fmt.Errorf("withdraw: pinned via: %w", err)
+			}
+			heal, code = append(heal, rows...), CodeSharedBlock
+		default:
+			code = CodeBlockRmFailed
+		}
+	}
+	return heal, code, nil
+}
+
+// walk lists root's DAG one dag-pb node at a time and never opens a raw leaf.
+func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string, err error) {
+	seen := map[string]bool{root: true}
+	for queue := []string{root}; len(queue) > 0; queue = queue[1:] {
+		nodes = append(nodes, queue[0])
+		links, err := s.n.Refs(ctx, queue[0])
+		if err != nil && strings.Contains(err.Error(), "not found") {
+			// Removed by an earlier, interrupted sweep, which removes nodes only
+			// after every leaf: the subtree is gone. A missing root: all of it.
+			nodes = nodes[:len(nodes)-1]
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, l := range links {
+			if seen[l] {
+				continue
+			}
+			seen[l] = true
+			if kubo.IsDagPB(l) {
+				queue = append(queue, l)
+			} else {
+				leaves = append(leaves, l)
+			}
+		}
+	}
+	return nodes, leaves, nil
+}
+
+// set is a compare-and-set over SetReferencePinState; a stale view moves
+// nothing and reports false.
+func (s *Sweeper) set(ctx context.Context, id int64, from, to, code string) (bool, error) {
+	n, err := s.l.SetReferencePinState(ctx, sqlcgen.SetReferencePinStateParams{ID: id, FromState: from, ToState: to, ErrorCode: code})
+	if err != nil {
+		return false, fmt.Errorf("withdraw: %s -> %s: %w", from, to, err)
+	}
+	return n == 1, nil
+}
