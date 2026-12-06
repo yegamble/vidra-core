@@ -85,15 +85,23 @@ func TestLoopFencesOncePerTenure(t *testing.T) {
 	}
 }
 
-// A fenced pass ends the iteration: the withdrawal pass does not run.
-func TestLoopRunsNoWithdrawalAfterAFencedPass(t *testing.T) {
+// A fenced withdrawal ends the iteration: no enrolment pass runs on the stale
+// epoch, and the next iteration takes a new one before withdrawing again.
+func TestLoopRunsNoPassAfterAFencedWithdrawal(t *testing.T) {
 	rig := &loopRig{}
 	holdback := int64(7)
 	l := rig.loop(newFakeLock(true), &holdback)
-	l.Pass = func(context.Context, Settings) (Report, error) { rig.note("pass"); return Report{}, ErrFenced }
-	runUntil(t, l, func() bool { return rig.count("pass") >= 2 })
-	if rig.count("withdraw") != 0 {
-		t.Fatalf("calls = %v; no withdrawal may follow a fenced pass", rig.snapshot())
+	var bumps int64
+	l.Fence = func(context.Context) (int64, error) { bumps++; return bumps, nil }
+	var got []int64
+	l.Withdraw = func(_ context.Context, epoch int64) error {
+		rig.note("withdraw")
+		got = append(got, epoch)
+		return ErrFenced
+	}
+	runUntil(t, l, func() bool { return rig.count("withdraw") >= 2 })
+	if rig.count("pass") != 0 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("calls = %v, epochs %v; no pass may follow a fenced withdrawal, and each retry re-fences", rig.snapshot(), got)
 	}
 }
 
