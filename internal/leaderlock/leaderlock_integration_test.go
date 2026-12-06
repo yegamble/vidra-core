@@ -257,3 +257,78 @@ func TestTwoIntLockSpaceIsSeparateFromTheOneBigintForm(t *testing.T) {
 	}
 	_, _ = b.Exec(ctx, `SELECT pg_advisory_unlock($1, $2)`, class, key)
 }
+
+// lockHolderPID is the backend holding key's advisory lock, as pg_locks sees it.
+func lockHolderPID(t *testing.T, pool *pgxpool.Pool, key int32) int32 {
+	t.Helper()
+	var pid int32
+	if err := pool.QueryRow(context.Background(), `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted
+		AND classid = $1::int4::oid AND objid = $2::int4::oid AND objsubid = 2`, SingletonCronClass, key).Scan(&pid); err != nil {
+		t.Fatalf("finding the lock holder: %v", err)
+	}
+	return pid
+}
+
+func closedWithin(ch <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
+
+// A caller doing work under the lock needs to know when the lock is gone, and
+// must be able to ask the server rather than a cached flag. Killing the lock's
+// session is what a crash or partition looks like from PostgreSQL's side.
+func TestTenureEndsWhenTheLockSessionDies(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// A long interval: only ConfirmHeld can notice the loss here, not verify.
+	e := New(pool, SingletonCronClass, key, t.Name(), quietLogger()).WithInterval(time.Hour)
+	go e.Run(ctx)
+	waitFor(t, "the elector to lead", 5*time.Second, e.IsLeader)
+
+	lost, since, ok := e.Tenure()
+	if !ok || since.IsZero() || closedWithin(lost, 0) {
+		t.Fatalf("tenure = %v, %v, %v; want an open tenure", lost, since, ok)
+	}
+	if held, err := e.ConfirmHeld(ctx); err != nil || !held {
+		t.Fatalf("ConfirmHeld = %v, %v while holding the lock", held, err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, lockHolderPID(t, pool, key)); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := e.ConfirmHeld(ctx); held {
+		t.Fatal("ConfirmHeld = true after the lock's session was terminated")
+	}
+	if !closedWithin(lost, time.Second) || e.IsLeader() {
+		t.Fatal("the tenure did not end when ConfirmHeld found the lock gone")
+	}
+}
+
+// The regular check notices a dead session by itself, and a clean release ends
+// the tenure too.
+func TestTenureEndsOnVerifyAndOnRelease(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	e := newFastElector(t, pool, key)
+	go e.Run(ctx)
+	waitFor(t, "the elector to lead", 5*time.Second, e.IsLeader)
+	lost, _, _ := e.Tenure()
+	if _, err := pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, lockHolderPID(t, pool, key)); err != nil {
+		t.Fatal(err)
+	}
+	if !closedWithin(lost, 2*time.Second) {
+		t.Fatal("verify did not end the tenure after the lock's session died")
+	}
+	waitFor(t, "the elector to lead again", 5*time.Second, e.IsLeader)
+	lost, _, _ = e.Tenure()
+	cancel()
+	if !closedWithin(lost, 2*time.Second) {
+		t.Fatal("release did not end the tenure")
+	}
+}
