@@ -484,3 +484,25 @@ func TestReferenceMasterKeyLiveElsewhere(t *testing.T) {
 		t.Fatal("a failed row holds the master key")
 	}
 }
+
+// TestCountReferencePinsByState: the database is shared, so assert one pin's deltas.
+func TestCountReferencePinsByState(t *testing.T) {
+	l := newRefLedger(t)
+	count := func() (map[string]int64, error) {
+		rows, err := l.q.CountReferencePinsByState(l.ctx)
+		out := map[string]int64{}
+		for _, r := range rows {
+			out[r.State] = r.Pins
+		}
+		return out, err
+	}
+	before, err := count()
+	pin, err2 := l.insert(l.masterKey, 262144)
+	if err != nil || err2 != nil {
+		t.Fatal(err, err2)
+	}
+	l.set(pin.ID, "enrolling", "failed")
+	if got, err := count(); err != nil || got["enrolling"] != before["enrolling"] || got["failed"] != before["failed"]+1 {
+		t.Fatalf("after enrol+fail: %v (err %v), before %v", got, err, before)
+	}
+}

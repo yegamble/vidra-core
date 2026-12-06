@@ -76,6 +76,11 @@ const (
 	forgetSweepEvery = time.Hour
 )
 
+// RoleIPFSReferenceEnroller is the reference enroller's heartbeat role, which
+// the admin page's ipfs_reference_ledger component reads. 0133's role CHECK
+// must be widened by a migration before the enroller's first Beat can land.
+const RoleIPFSReferenceEnroller = "ipfs-reference-enroll"
+
 // Repository is the persistence this package needs. *sqlcgen.Queries satisfies
 // it directly; tests substitute an in-memory fake.
 type Repository interface {

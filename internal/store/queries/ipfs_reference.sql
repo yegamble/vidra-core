@@ -101,6 +101,13 @@ SELECT consumer, bytes FROM ipfs_reference_budget_days
 WHERE day = (now() AT TIME ZONE 'UTC')::date
 ORDER BY consumer;
 
+-- name: CountReferencePinsByState :many
+-- The admin status page's ledger summary: one row per state present. Counts
+-- only, so the page never carries a video id, root or error code.
+SELECT state, count(*)::bigint AS pins FROM ipfs_reference_pins
+GROUP BY state
+ORDER BY state;
+
 -- name: ReferenceObjectApproval :one
 -- The origin's per-read gate: an object is served only while its pin is live
 -- (enrolling or pinned) AND its video/generation is still in the 0194

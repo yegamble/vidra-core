@@ -52,6 +52,39 @@ func (q *Queries) AddReferenceOriginBudgetBytes(ctx context.Context, arg AddRefe
 	return bytes, err
 }
 
+const countReferencePinsByState = `-- name: CountReferencePinsByState :many
+SELECT state, count(*)::bigint AS pins FROM ipfs_reference_pins
+GROUP BY state
+ORDER BY state
+`
+
+type CountReferencePinsByStateRow struct {
+	State string `json:"state"`
+	Pins  int64  `json:"pins"`
+}
+
+// The admin status page's ledger summary: one row per state present. Counts
+// only, so the page never carries a video id, root or error code.
+func (q *Queries) CountReferencePinsByState(ctx context.Context) ([]CountReferencePinsByStateRow, error) {
+	rows, err := q.db.Query(ctx, countReferencePinsByState)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountReferencePinsByStateRow
+	for rows.Next() {
+		var i CountReferencePinsByStateRow
+		if err := rows.Scan(&i.State, &i.Pins); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertReferenceObject = `-- name: InsertReferenceObject :execrows
 INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size, sha256)
 VALUES ($1, $2, $3, $4, $5, $6)
