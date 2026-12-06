@@ -2,6 +2,7 @@ package enroll
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -36,7 +37,6 @@ func (r *sweepRig) state(v uuid.UUID) string { return r.l.pin(v).State }
 func TestSweepWithdrawsAVideoThatLeftTheGate(t *testing.T) {
 	for name, leave := range map[string]func(r *sweepRig, v uuid.UUID){
 		"left the view (private, unpublished, blocked, deleted, new generation)": func(r *sweepRig, v uuid.UUID) { delete(r.l.view, v) },
-		"open report": func(r *sweepRig, v uuid.UUID) { r.l.reports[v] = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newSweepRig(t)
@@ -172,5 +172,62 @@ func TestSweepFinishesAfterAnInterruptedRemoval(t *testing.T) {
 		if id == cidOf(0x55, "a1") || id == cidOf(0x55, "a2") {
 			t.Fatal("listed a raw leaf")
 		}
+	}
+}
+
+// An open report does not withdraw a pinned video: anyone can file one, and
+// the pinned video exposes nothing the public HLS path does not already serve
+// (swarm and routing are off). Whether a post-enrolment report should withdraw
+// is an open owner question.
+func TestSweepDoesNotWithdrawOnAReport(t *testing.T) {
+	r := newSweepRig(t)
+	a := uuid.New()
+	r.k.add(r.l, a, []string{"a1"})
+	r.l.reports[a] = true
+	if rep := r.pass(); rep.Withdrawn+rep.Pending != 0 || r.state(a) != "pinned" {
+		t.Fatalf("report = %+v, state %s", rep, r.state(a))
+	}
+}
+
+// Only Kubo's own not-found for exactly that block means "already gone". Any
+// other failure listing the root, even one whose text says "not found",
+// leaves the row withdrawing: ending it withdrawn would remove nothing.
+func TestSweepDoesNotTakeAnyNotFoundAsTheRootGone(t *testing.T) {
+	r := newSweepRig(t)
+	a := uuid.New()
+	root := r.k.add(r.l, a, []string{"a1"})
+	delete(r.l.view, a)
+	r.k.refsErr[root] = errors.New("kubo: refs: routing: not found")
+	if rep := r.pass(); rep.Pending != 1 || r.l.pin(a).LastErrorCode != CodeWalkFailed {
+		t.Fatalf("report = %+v, row %s/%s", rep, r.state(a), r.l.pin(a).LastErrorCode)
+	}
+	if len(r.k.referencing(a)) != 1 {
+		t.Fatal("blocks were removed")
+	}
+}
+
+// A block kept "pinned via" a root no ledger row names cannot be healed: the
+// row waits with its own code. A malformed root in the refusal is not looked up.
+func TestSweepSharedBlockWithNoPinnedRow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		via  func(r *sweepRig) string
+		code string
+	}{
+		"root with no row": {func(r *sweepRig) string { return "" }, CodeSharedBlockNoRow},
+		"malformed root":   {func(r *sweepRig) string { return "../not-a-cid" }, CodeBlockRmFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSweepRig(t)
+			a := uuid.New()
+			r.k.add(r.l, a, []string{"shared", "a1"})
+			// A pin the ledger does not know holds the shared block.
+			other := cidOf(0x70, "unledgered")
+			r.k.blocks[other], r.k.links[other], r.k.pins[other] = "", []string{cidOf(0x55, "shared")}, true
+			r.k.viaOverride = tc.via(r)
+			delete(r.l.view, a)
+			if rep := r.pass(); rep.Pending != 1 || rep.Healed != 0 || r.l.pin(a).LastErrorCode != tc.code {
+				t.Fatalf("report = %+v, code %s", rep, r.l.pin(a).LastErrorCode)
+			}
+		})
 	}
 }

@@ -24,7 +24,7 @@ func (f *fakeLedger) ListReferencePinsLeavingGate(_ context.Context, lim int32) 
 	defer f.mu.Unlock()
 	var out []sqlcgen.IpfsReferencePin
 	for _, p := range f.sorted() {
-		if p.State == "pinned" && (f.view[p.VideoID] != p.MasterKey || f.reports[p.VideoID]) && int32(len(out)) < lim {
+		if p.State == "pinned" && f.view[p.VideoID] != p.MasterKey && int32(len(out)) < lim {
 			out = append(out, *p)
 		}
 	}
@@ -61,11 +61,16 @@ type fakeKubo struct {
 	links  map[string][]string // dag-pb node -> its links
 	pins   map[string]bool     // recursive pins
 	broken map[string]bool     // block/rm fails for these (a transient error)
-	refsOn []string
+	// refsErr fails Refs on a node; viaOverride, when set, replaces the root a
+	// "pinned via" refusal names.
+	refsErr     map[string]error
+	viaOverride string
+	refsOn      []string
 }
 
 func newFakeKubo(t *testing.T) *fakeKubo {
-	return &fakeKubo{t: t, blocks: map[string]string{}, links: map[string][]string{}, pins: map[string]bool{}, broken: map[string]bool{}}
+	return &fakeKubo{t: t, blocks: map[string]string{}, links: map[string][]string{}, pins: map[string]bool{}, broken: map[string]bool{},
+		refsErr: map[string]error{}}
 }
 
 func cidOf(codec byte, label string) string {
@@ -115,8 +120,11 @@ func (k *fakeKubo) Refs(_ context.Context, node string) ([]string, error) {
 		k.t.Errorf("Refs on %s, which is not a dag-pb node: opening a raw leaf reads the bucket", node)
 	}
 	k.refsOn = append(k.refsOn, node)
+	if err := k.refsErr[node]; err != nil {
+		return nil, err
+	}
 	if _, ok := k.blocks[node]; !ok {
-		return nil, errors.New("kubo: refs: block not found")
+		return nil, errors.New("kubo: refs: block was not found locally (offline): ipld: could not find " + node)
 	}
 	return k.links[node], nil
 }
@@ -141,11 +149,13 @@ func (k *fakeKubo) BlockRm(_ context.Context, ids []string) (map[string]string, 
 		_, ok := k.blocks[id]
 		switch via := k.via(id); {
 		case !ok:
-			refused[id] = "blockstore: block not found"
+			refused[id] = "ipld: could not find " + id
 		case k.broken[id]:
 			refused[id] = "datastore: i/o timeout"
 		case via == id:
 			refused[id] = "pinned: recursive"
+		case via != "" && k.viaOverride != "":
+			refused[id] = "pinned via " + k.viaOverride
 		case via != "":
 			refused[id] = "pinned via " + via
 		default:

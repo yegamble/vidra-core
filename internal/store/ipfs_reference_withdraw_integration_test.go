@@ -27,9 +27,11 @@ func (l *refLedger) leaving(q *sqlcgen.Queries) bool {
 }
 
 // TestReferencePinsLeavingGate: a pinned row is taken by the withdrawal sweep
-// when its video goes private, is unpublished, blocked or deleted, moves to a
-// new generation, or gets an open report; an eligible pinned row is not, and
-// neither is one whose hold-back merely grew.
+// when its video goes private, is unpublished, blocked or deleted, or moves to
+// a new generation; an eligible pinned row is not, nor one whose hold-back
+// merely grew, nor one with an open report: any user (or a federated Flag)
+// can file one, and withdrawing on it would let anyone force a withdrawal and
+// a full re-read against the daily budget.
 func TestReferencePinsLeavingGate(t *testing.T) {
 	l := newRefLedger(t)
 	l.publicFor(day)
@@ -44,14 +46,18 @@ func TestReferencePinsLeavingGate(t *testing.T) {
 		t.Fatal("an eligible pinned row (inside any hold-back) is listed for withdrawal")
 	}
 	reporter, _ := seedOwnerChannel(l.ctx, t, l.st, "ipfswd")
+	l.exec(`INSERT INTO reports (reporter_id, target_type, video_id, reason) VALUES ($1, 'video', $2, 'test')`,
+		reporter, l.videoID)
+	if l.leaving(l.q) {
+		t.Fatal("an open report lists a pinned row for withdrawal")
+	}
+	l.exec(`DELETE FROM reports WHERE video_id = $1`, l.videoID)
 	for _, tc := range []struct{ name, change string }{
 		{"private", "UPDATE videos SET privacy='private' WHERE id=$1"},
 		{"unpublished", "UPDATE videos SET state='draft' WHERE id=$1"},
 		{"blocked", "INSERT INTO video_blocks(video_id) VALUES($1)"},
 		{"deleted", "DELETE FROM videos WHERE id=$1"},
 		{"new generation", "UPDATE videos SET transcode_generation=2 WHERE id=$1"},
-		{"open report", "INSERT INTO reports (reporter_id, target_type, video_id, reason) VALUES ('" +
-			reporter.String() + "', 'video', $1, 'test')"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tx, err := l.st.Pool.Begin(l.ctx)

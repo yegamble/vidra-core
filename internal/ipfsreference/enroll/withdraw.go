@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vidra/vidra-core/internal/ipfs"
 	"github.com/vidra/vidra-core/internal/ipfsreference"
 	"github.com/vidra/vidra-core/internal/ipfsreference/kubo"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -23,11 +24,12 @@ import (
 
 // Sweep reason codes, written to last_error_code.
 const (
-	CodeLeftGate      = "left_gate"       // the video left the view or has an open report
-	CodeSharedBlock   = "shared_block"    // withdrawn to heal a block shared with a withdrawn video
-	CodeUnpinFailed   = "unpin_failed"    // pin/rm failed; retried
-	CodeWalkFailed    = "walk_failed"     // listing the DAG failed; retried
-	CodeBlockRmFailed = "block_rm_failed" // the node kept a block for a reason the sweep cannot clear; retried
+	CodeLeftGate         = "left_gate"           // the video left the eligibility view
+	CodeSharedBlock      = "shared_block"        // withdrawn to heal a block shared with a withdrawn video
+	CodeSharedBlockNoRow = "shared_block_no_row" // a block read through this video's URL is pinned by a root no row names
+	CodeUnpinFailed      = "unpin_failed"        // pin/rm failed; retried
+	CodeWalkFailed       = "walk_failed"         // listing the DAG failed; retried
+	CodeBlockRmFailed    = "block_rm_failed"     // the node kept a block for a reason the sweep cannot clear; retried
 )
 
 // blockRmBatch bounds one block/rm call.
@@ -168,7 +170,7 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 	for id, why := range refused {
 		via, shared := strings.CutPrefix(why, "pinned via ")
 		switch {
-		case strings.Contains(why, "not found"):
+		case missing(why, id):
 		case shared && kubo.IsDagPB(id):
 			// A dag-pb node is stored on the node, never read from an origin.
 		case shared:
@@ -183,9 +185,19 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 			// The other video reads this block through p's URL, which the origin
 			// now refuses: withdraw it too, so the enroller re-adds it with its
 			// own URLs. p finishes once that has removed the block.
+			if ipfs.ValidateCID(via) != nil {
+				code = CodeBlockRmFailed
+				continue
+			}
 			rows, err := s.l.ListPinnedReferencePinsByRoot(ctx, via)
 			if err != nil {
 				return nil, "", fmt.Errorf("withdraw: pinned via: %w", err)
+			}
+			if len(rows) == 0 {
+				if code == "" {
+					code = CodeSharedBlockNoRow
+				}
+				continue
 			}
 			heal, code = append(heal, rows...), CodeSharedBlock
 		default:
@@ -201,7 +213,7 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 	for queue := []string{root}; len(queue) > 0; queue = queue[1:] {
 		nodes = append(nodes, queue[0])
 		links, err := s.n.Refs(ctx, queue[0])
-		if err != nil && strings.Contains(err.Error(), "not found") {
+		if err != nil && missing(err.Error(), queue[0]) {
 			// Removed by an earlier, interrupted sweep, which removes nodes only
 			// after every leaf: the subtree is gone. A missing root: all of it.
 			nodes = nodes[:len(nodes)-1]
@@ -223,6 +235,14 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 		}
 	}
 	return nodes, leaves, nil
+}
+
+// missing reports whether msg is Kubo's own not-found for exactly the block
+// id: go-ipld-format's ErrNotFound, "ipld: could not find <cid>", which an
+// offline refs or block/rm returns for a block the node does not hold. Any
+// other failure, whatever its text, is not proof the block is gone.
+func missing(msg, id string) bool {
+	return strings.HasSuffix(msg, "could not find "+id)
 }
 
 // set is a compare-and-set over SetReferencePinState; a stale view moves
