@@ -114,9 +114,12 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 		// newer holder has taken one (migration 0206).
 		Fence: func(ctx context.Context) (int64, error) {
 			var epoch int64
+			// The epoch row is keyed by the very lock the elector holds, read
+			// back from it so the two cannot drift.
+			class, key := lock.LockID()
 			err := lock.OnHeldSession(ctx, func(ctx context.Context, c *pgxpool.Conn) (err error) {
 				epoch, err = sqlcgen.New(c).BumpReferenceEnrollEpoch(ctx, sqlcgen.BumpReferenceEnrollEpochParams{
-					LockClass: leaderlock.SingletonCronClass, LockKey: enroll.LockKey})
+					LockClass: class, LockKey: key})
 				return err
 			})
 			return epoch, err
