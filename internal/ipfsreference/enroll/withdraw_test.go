@@ -448,3 +448,26 @@ func TestSweepWaitsOnAWithdrawingViaRoot(t *testing.T) {
 	delete(r.l.view, b)
 	r.withdrawsCleanly([]uuid.UUID{a, b}, 10)
 }
+
+// A row whose removal ran out of time goes to the back of the queue, so a
+// stalled removal cannot take every pass's whole share and starve the rows
+// behind it.
+func TestSweepSendsATimedOutRemovalToTheBack(t *testing.T) {
+	r := newSweepRig(t)
+	a, b := uuid.New(), uuid.New()
+	r.k.stall[r.k.add(r.l, a, []string{"a1"})] = true
+	r.k.add(r.l, b, []string{"b1"})
+	delete(r.l.view, a)
+	delete(r.l.view, b)
+	for i := 0; i < 2; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		_, err := r.s.Pass(ctx, r.l.epoch, 100)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("sweep %d = %v", i, err)
+		}
+	}
+	if r.state(b) != "withdrawn" || r.state(a) != "withdrawing" {
+		t.Fatalf("a %s, b %s; the row behind the stalled one never ran", r.state(a), r.state(b))
+	}
+}

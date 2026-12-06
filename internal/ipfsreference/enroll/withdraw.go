@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vidra/vidra-core/internal/ipfs"
 	"github.com/vidra/vidra-core/internal/ipfsreference"
@@ -129,6 +130,7 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 		done[p.ID] = true
 		heal, same, code, err := s.withdraw(ctx, p)
 		if err != nil {
+			s.toBack(ctx, p, code)
 			return rep, err
 		}
 		// Oldest rows first, so the cap's choice does not depend on map order.
@@ -331,6 +333,21 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 // other failure, whatever its text, is not proof the block is gone.
 func missing(msg, id string) bool {
 	return strings.HasSuffix(msg, "could not find "+id)
+}
+
+// toBack re-records a row whose removal ran out of time, moving it behind the
+// rows waiting with it (oldest updated_at first), so a removal that keeps
+// stalling cannot take every pass's share. Only on a deadline; fenced.
+func (s *Sweeper) toBack(ctx context.Context, p sqlcgen.IpfsReferencePin, code string) {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return
+	}
+	if code == "" {
+		code = p.LastErrorCode
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = s.set(wctx, p.ID, "withdrawing", "withdrawing", code)
 }
 
 // guard runs before every destructive node call: the pass is still live, this
