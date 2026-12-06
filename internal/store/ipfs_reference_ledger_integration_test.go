@@ -338,6 +338,42 @@ func TestIPFSReferenceObjectHashIsOptional(t *testing.T) {
 	}
 }
 
+// Re-recording an object without a hash keeps the hash already recorded; one
+// with a hash replaces it.
+func TestIPFSReferenceObjectReRecordKeepsTheHash(t *testing.T) {
+	l := newRefLedger(t)
+	pin, err := l.insert(l.masterKey, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := "oid-" + uuid.NewString()
+	record := func(sum *string) {
+		t.Helper()
+		if n, err := l.q.InsertReferenceObject(l.ctx, sqlcgen.InsertReferenceObjectParams{Oid: oid, PinID: pin.ID,
+			RelPath: "720p/seg_00000.ts", ObjectKey: l.masterKey, Size: 42, Sha256: sum}); err != nil || n != 1 {
+			t.Fatalf("record = %d, %v", n, err)
+		}
+	}
+	hash := func() *string {
+		t.Helper()
+		row, err := l.q.ReferenceObjectApproval(l.ctx, oid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.Sha256
+	}
+	first, second := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	record(&first)
+	record(nil)
+	if got := hash(); got == nil || *got != first {
+		t.Fatalf("after a hashless re-record the hash is %v, want the recorded %s", got, first)
+	}
+	record(&second)
+	if got := hash(); got == nil || *got != second {
+		t.Fatalf("after a re-record with a hash it is %v, want %s", got, second)
+	}
+}
+
 // scratchDB connects to a fresh, uniquely named database that is dropped when
 // the test ends.
 func scratchDB(ctx context.Context, t *testing.T, tag string) *pgx.Conn {

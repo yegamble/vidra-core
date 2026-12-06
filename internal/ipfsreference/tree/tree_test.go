@@ -193,7 +193,7 @@ func TestBuildFillsReferenceFields(t *testing.T) {
 		if url, _ := ipfsreference.OriginURL(videoID, o.OID); o.OriginURL != url || ipfsreference.CheckOriginURL(o.OriginURL) != nil {
 			t.Errorf("%s: origin url %q, want %q", o.RelPath, o.OriginURL, url)
 		}
-		if o.Tiny != (o.Size <= TinyMaxBytes) {
+		if o.Tiny != (o.Size <= TinyMaxBytes || path.Ext(o.RelPath) == ".m3u8") {
 			t.Errorf("%s: tiny=%v for %d bytes", o.RelPath, o.Tiny, o.Size)
 		}
 		if seen[o.OID] {
@@ -309,5 +309,19 @@ func TestCapsEqualTheImportersTreeBounds(t *testing.T) {
 	if MaxObjects != peertubeimport.MaxHLSTreeObjects || MaxBytes != peertubeimport.MaxHLSTreeBytes {
 		t.Fatalf("caps %d objects / %d bytes; importer %d / %d", MaxObjects, int64(MaxBytes),
 			peertubeimport.MaxHLSTreeObjects, int64(peertubeimport.MaxHLSTreeBytes))
+	}
+}
+
+// Every playlist is added by copy, however large: with no recorded hash only
+// the size would tie a by-reference playlist to the bytes the reference check
+// read, and a long video's media playlist exceeds TinyMaxBytes.
+func TestBuildCopiesEveryPlaylistWhateverItsSize(t *testing.T) {
+	listing := stored(nativePrefix, "master.m3u8", "720p/playlist.m3u8", "720p/seg_00000.ts")
+	listing[1].Size = TinyMaxBytes * 4
+	listing[2].Size = TinyMaxBytes + 1
+	for _, o := range build(t, tsGen, listing) {
+		if want := o.RelPath != "720p/seg_00000.ts"; o.Tiny != want {
+			t.Errorf("%s (%d bytes): tiny=%v, want %v", o.RelPath, o.Size, o.Tiny, want)
+		}
 	}
 }

@@ -2,7 +2,13 @@ package tree
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/vidra/vidra-core/internal/media"
 )
 
 const (
@@ -146,5 +152,59 @@ func TestCheckReferencesRefusesAnImportedMasterThatIsNotFlatAndRelative(t *testi
 		if err := CheckReferences(tr, bodies); !errors.Is(err, ErrDanglingReference) {
 			t.Errorf("%s (%q): err = %v, want ErrDanglingReference", name, uri, err)
 		}
+	}
+}
+
+// Real packager output, end to end. testdata/packager/{ts,cmaf} is one
+// transcode per packager of the 8 s 720p clip the media integration fixtures
+// use (hd720WithAudio), run through media's newPackagedFixture with ffmpeg 8.1
+// on 2026-12-05: every playlist byte for byte as stored (the masters are this
+// repo's own renderers' output, the media and trick-play playlists ffmpeg's
+// after the packager's fix-ups), and listing.txt the stored generation's
+// every key with its stored size, downloads and the DASH manifest included.
+func TestCheckReferencesAcceptsRealPackagerOutput(t *testing.T) {
+	for name, format := range map[string]string{"ts": media.HLSFormatTS, "cmaf": media.HLSFormatCMAF} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join("testdata", "packager", name)
+			raw, err := os.ReadFile(filepath.Join(dir, "listing.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var listing []Stored
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				if strings.HasPrefix(line, "#") {
+					continue
+				}
+				rel, size, _ := strings.Cut(line, " ")
+				n, err := strconv.ParseInt(size, 10, 64)
+				if err != nil {
+					t.Fatalf("listing line %q: %v", line, err)
+				}
+				listing = append(listing, Stored{Key: nativePrefix + rel, Size: n})
+			}
+			gen := Generation{VideoID: videoID, MasterKey: nativeMaster, Format: format}
+			tr := mustBuild(t, gen, listing)
+			bodies := map[string][]byte{}
+			for _, o := range tr.Objects {
+				switch {
+				case strings.HasSuffix(o.RelPath, ".m3u8"):
+					if bodies[o.RelPath], err = os.ReadFile(filepath.Join(dir, filepath.FromSlash(o.RelPath))); err != nil {
+						t.Fatal(err)
+					}
+					if !o.Tiny {
+						t.Errorf("playlist %s is not added by copy", o.RelPath)
+					}
+				case strings.HasSuffix(o.RelPath, ".mp4") && !strings.Contains(o.RelPath, "init-") && !strings.Contains(o.RelPath, "iframe-"),
+					strings.HasSuffix(o.RelPath, ".m4a"), strings.HasSuffix(o.RelPath, ".mpd"):
+					t.Errorf("%s is in the tree", o.RelPath)
+				}
+			}
+			if err := CheckReferences(tr, bodies); err != nil {
+				t.Fatalf("real %s tree: %v", name, err)
+			}
+			if len(tr.Objects) == len(listing) {
+				t.Fatal("nothing was excluded; the listing should carry downloads")
+			}
+		})
 	}
 }

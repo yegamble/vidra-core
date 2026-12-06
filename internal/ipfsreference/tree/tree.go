@@ -36,10 +36,11 @@ import (
 
 const (
 	// TinyMaxBytes is the size at or under which an object is added by copy
-	// rather than by reference (spec §6.2 placeholder). Playlists and init
-	// segments are that small and are the files most likely to be
-	// byte-identical across videos; copying them keeps one video's withdrawal
-	// from removing a block another video's tree still references by URL.
+	// rather than by reference (spec §6.2 placeholder). Init segments are that
+	// small and are among the files most likely to be byte-identical across
+	// videos; copying them keeps one video's withdrawal from removing a block
+	// another video's tree still references by URL. Every playlist is copied
+	// whatever its size (see Object.Tiny).
 	TinyMaxBytes = 32 << 10
 	// MaxObjects and MaxBytes bound one tree. They equal the bounds the
 	// PeerTube importer puts on one HLS tree (peertubeimport.MaxHLSTreeObjects,
@@ -96,7 +97,12 @@ type Object struct {
 	Size      int64
 	OID       string // ipfsreference.OID of this object
 	OriginURL string // the part's Abspath
-	Tiny      bool   // add by copy, not by reference
+	// Tiny means add by copy, not by reference. It is set for every object of
+	// at most TinyMaxBytes and for EVERY playlist: with no recorded hash, only
+	// the size would tie a by-reference playlist to the bytes CheckReferences
+	// read, and a long media playlist is larger than TinyMaxBytes. A copied
+	// playlist is the bytes the node holds, so what was checked is what plays.
+	Tiny bool
 }
 
 // Tree is a built playback tree and the generation it was built for.
@@ -153,7 +159,7 @@ func Build(gen Generation, listing []Stored) (Tree, error) {
 		t.Bytes += s.Size
 		t.Objects = append(t.Objects, Object{
 			RelPath: rel, ObjectKey: s.Key, Size: s.Size,
-			OID: oid, OriginURL: origin, Tiny: s.Size <= TinyMaxBytes,
+			OID: oid, OriginURL: origin, Tiny: s.Size <= TinyMaxBytes || path.Ext(rel) == ".m3u8",
 		})
 	}
 	if !playable(t.Objects, path.Base(gen.MasterKey)) {
