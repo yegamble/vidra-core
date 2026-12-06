@@ -20,12 +20,13 @@ import (
 )
 
 // candidate reports whether the ledger's video is an enrolment candidate under
-// a hold-back of k days. The query is global, so the answer is filtered to this
-// test's video; the limit is far above any shared-database backlog.
+// a hold-back of k days and a one-hour failed-row retry delay. The query is
+// global, so the answer is filtered to this test's video; the limit is far
+// above any shared-database backlog.
 func (l *refLedger) candidate(k int64) bool {
 	l.t.Helper()
 	rows, err := l.q.ListReferenceEnrolmentCandidates(l.ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
-		HoldbackDays: k, Lim: 100000})
+		HoldbackDays: k, RetryFailedAfterSeconds: 3600, Lim: 100000})
 	if err != nil {
 		l.t.Fatalf("list candidates: %v", err)
 	}
@@ -164,8 +165,10 @@ func TestReferenceCandidatesOpenReport(t *testing.T) {
 	}
 }
 
-// TestReferenceCandidatesLedger: a (video, generation) with a live, failed or
-// withdrawing ledger row is not offered again; a withdrawn one is.
+// TestReferenceCandidatesLedger: a (video, generation) with a live, recently
+// failed or withdrawing ledger row is not offered again; a withdrawn one is,
+// and so is a failed one once the retry delay has passed, but still only
+// through the hold-back and report gate.
 func TestReferenceCandidatesLedger(t *testing.T) {
 	l := newRefLedger(t)
 	l.publicFor(30 * day)
@@ -202,7 +205,15 @@ func TestReferenceCandidatesLedger(t *testing.T) {
 		t.Fatal("fixture: enrolling -> failed did not move")
 	}
 	if l.candidate(7) {
-		t.Fatal("a failed enrolment is offered again by the candidates query")
+		t.Fatal("a failed enrolment is offered again before the retry delay")
+	}
+	l.exec(`UPDATE ipfs_reference_pins SET updated_at = now() - interval '2 hours' WHERE id = $1`, failed.ID)
+	if !l.candidate(7) {
+		t.Fatal("a failed enrolment past the retry delay is not offered again")
+	}
+	l.publicFor(day)
+	if l.candidate(7) {
+		t.Fatal("a failed enrolment is retried inside the hold-back")
 	}
 }
 
