@@ -116,6 +116,30 @@ func TestCheckOriginURLRefusesAnythingOutsideTheOriginPrefix(t *testing.T) {
 	}
 }
 
+// The origin parses the raw request target with the same rule the enroller's
+// URL check uses, so the two cannot drift: every refused Abspath above is also
+// refused as a request target once the origin base is stripped.
+func TestParseOriginPathAgreesWithCheckOriginURL(t *testing.T) {
+	video, oid, err := ParseOriginPath("/v1/references/" + testVideo + "/" + testOID)
+	if err != nil || video != testVideo || oid != testOID {
+		t.Fatalf("ParseOriginPath = %q, %q, %v", video, oid, err)
+	}
+	for _, target := range []string{
+		"", "/", "/v1/references/" + testVideo,
+		"/v1/references/" + testVideo + "/" + testOID + "/",
+		"/v1/references/" + testVideo + "/" + testOID + "/x",
+		"/v1/references/" + testVideo + "/" + testOID + "?x=1",
+		"/v1/references/" + strings.ToUpper(testVideo) + "/" + testOID,
+		"//v1/references/" + testVideo + "/" + testOID,
+		"/v1/references/" + testVideo + "/../" + testOID,
+		"http://ipfs-reference-origin:8785/v1/references/" + testVideo + "/" + testOID,
+	} {
+		if _, _, err := ParseOriginPath(target); err == nil {
+			t.Errorf("ParseOriginPath accepted %q", target)
+		}
+	}
+}
+
 // The oid derivation is frozen (spec §0.5) and, by the 2026-12-05 ruling, holds
 // no S3 version id. The golden value was computed outside Go:
 //
