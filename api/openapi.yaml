@@ -23295,9 +23295,8 @@ components:
             password, private, unlisted or live session, and never for an
             imported (PeerTube) tree, because eligibility matches only native
             generation keys (streaming-playlists/<video>/r<N>/master.m3u8,
-            N > 0). For the hls.js engine
-            only, and only when the viewer opted in (or the admin made it the
-            default): fetch gateway_path with a client that hash-checks every
+            N > 0). For the hls.js engine only, and only when the viewer opted
+            in (or the admin made it the default): fetch gateway_path with a client that hash-checks every
             block against root_cid. Any verification error, timeout or stall
             falls back to authoritative_hls_url. Native HLS players must ignore
             it. Independent of ipfs_hls_url, whose meaning is unchanged.

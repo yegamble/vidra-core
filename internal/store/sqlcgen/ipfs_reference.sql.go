@@ -39,21 +39,23 @@ INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size, sha
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (oid) DO UPDATE
 SET rel_path = EXCLUDED.rel_path, object_key = EXCLUDED.object_key,
-    size = EXCLUDED.size, sha256 = EXCLUDED.sha256
+    size = EXCLUDED.size, sha256 = COALESCE(EXCLUDED.sha256, ipfs_reference_objects.sha256)
 WHERE ipfs_reference_objects.pin_id = EXCLUDED.pin_id
 `
 
 type InsertReferenceObjectParams struct {
-	Oid       string `json:"oid"`
-	PinID     int64  `json:"pin_id"`
-	RelPath   string `json:"rel_path"`
-	ObjectKey string `json:"object_key"`
-	Size      int64  `json:"size"`
-	Sha256    string `json:"sha256"`
+	Oid       string  `json:"oid"`
+	PinID     int64   `json:"pin_id"`
+	RelPath   string  `json:"rel_path"`
+	ObjectKey string  `json:"object_key"`
+	Size      int64   `json:"size"`
+	Sha256    *string `json:"sha256"`
 }
 
 // Record one object of a pin. Re-recording the same oid for the same pin
-// refreshes it; an oid owned by another pin is not taken over (0 rows).
+// refreshes it; an oid owned by another pin is not taken over (0 rows). A
+// re-record without a hash keeps the one already recorded (0202: the hash is
+// optional), so the origin's whole-object check is never silently dropped.
 func (q *Queries) InsertReferenceObject(ctx context.Context, arg InsertReferenceObjectParams) (int64, error) {
 	result, err := q.db.Exec(ctx, insertReferenceObject,
 		arg.Oid,
@@ -456,7 +458,7 @@ type ReferenceObjectApprovalRow struct {
 	Oid       string    `json:"oid"`
 	ObjectKey string    `json:"object_key"`
 	Size      int64     `json:"size"`
-	Sha256    string    `json:"sha256"`
+	Sha256    *string   `json:"sha256"`
 	PinID     int64     `json:"pin_id"`
 	VideoID   uuid.UUID `json:"video_id"`
 	State     string    `json:"state"`

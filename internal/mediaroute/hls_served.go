@@ -1,9 +1,12 @@
 package mediaroute
 
 import (
+	"errors"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // THE SET OF FILES THE HLS ROUTES SERVE, written down once.
@@ -110,4 +113,58 @@ func HLSServedRel(rel, masterKey string, peertube bool) bool {
 	}
 	canonical, cmaf, _ := HLSChildShape(rendition, file)
 	return canonical || cmaf
+}
+
+// HLSServedRelInFormat is HLSServedRel for a tree whose recorded packaging
+// format is known (streaming_playlists.format). The MPEG-TS and CMAF naming
+// schemes are mutually exclusive, and a native child of the OTHER scheme is not
+// served: handleGetHLSFile answers 404 for it and blobverify refuses a
+// reference to it, so an in-place tree holding both never exposes the stale
+// half. cmafTree is format == media.HLSFormatCMAF. An imported PeerTube tree has
+// no format of its own and is unaffected; the master is always served.
+func HLSServedRelInFormat(rel, masterKey string, peertube, cmafTree bool) bool {
+	if !HLSServedRel(rel, masterKey, peertube) {
+		return false
+	}
+	if peertube || !strings.Contains(rel, "/") {
+		return true
+	}
+	rendition, file, _ := strings.Cut(rel, "/")
+	_, cmaf, _ := HLSChildShape(rendition, file)
+	return cmaf == cmafTree
+}
+
+// ErrUnservableHLSReference is ResolveHLSReference's refusal.
+var ErrUnservableHLSReference = errors.New("unservable HLS dependency reference")
+
+// ResolveHLSReference resolves one URI written in the stored playlist parent
+// (a storage key inside the tree) to the storage key it names, and refuses
+// anything a player could not fetch through the HLS routes: an absolute URL,
+// a host, a rooted path, an escape, a query or fragment, a percent escape, a
+// control character, a key outside the master's own directory, or a file
+// HLSServedRelInFormat does not serve. It never fetches. Escapes are refused
+// rather than decoded because URL routers and storage backends disagree on
+// them, and stored native and imported names need none.
+func ResolveHLSReference(masterKey string, cmafTree bool, parent, raw string) (string, error) {
+	canonical := func(s string) bool {
+		return s != "" && s != ".." && !strings.HasPrefix(s, "../") && !strings.HasPrefix(s, "/") && path.Clean(s) == s &&
+			!strings.ContainsAny(s, "\\%?#") && strings.IndexFunc(s, unicode.IsControl) < 0
+	}
+	prefix := path.Dir(masterKey) + "/"
+	if !canonical(masterKey) || prefix == "./" || !canonical(parent) || !strings.HasPrefix(parent, prefix) {
+		return "", ErrUnservableHLSReference
+	}
+	if raw == "" || strings.ContainsAny(raw, "\\%?#") || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return "", ErrUnservableHLSReference
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.IsAbs() || u.Host != "" || strings.HasPrefix(u.Path, "/") {
+		return "", ErrUnservableHLSReference
+	}
+	key := path.Join(path.Dir(parent), u.Path)
+	if !strings.HasPrefix(key, prefix) ||
+		!HLSServedRelInFormat(strings.TrimPrefix(key, prefix), masterKey, IsPeerTubeHLSMasterKey(masterKey), cmafTree) {
+		return "", ErrUnservableHLSReference
+	}
+	return key, nil
 }

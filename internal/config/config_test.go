@@ -2471,3 +2471,19 @@ func TestIPFSRepoBudgetDefaultsOffAndRejectsNegative(t *testing.T) {
 		t.Fatal("a negative IPFS_REPO_BUDGET_BYTES must be refused, not read as off")
 	}
 }
+
+// The origin's bind is validated wherever config loads, so a wildcard or public
+// value fails the api too instead of waiting for the origin to start.
+func TestIPFSReferenceOriginAddrMustBePrivate(t *testing.T) {
+	for _, addr := range []string{"0.0.0.0:8785", ":8785", "203.0.113.7:8785", "origin.example.com:8785"} {
+		t.Setenv("IPFS_REFERENCE_ORIGIN_ADDR", addr)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "IPFS_REFERENCE_ORIGIN_ADDR") {
+			t.Fatalf("%q accepted: %v", addr, err)
+		}
+	}
+	t.Setenv("IPFS_REFERENCE_ORIGIN_ADDR", "172.30.0.10:8785")
+	cfg, err := Load()
+	if err != nil || cfg.IPFSReferenceOriginAddr != "172.30.0.10:8785" {
+		t.Fatalf("private addr: %v", err)
+	}
+}
