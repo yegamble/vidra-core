@@ -25,17 +25,17 @@ import (
 // died keeps running until the loop notices (Lock's tenure ends, or ConfirmHeld
 // at the next pass) and cancels it; a new holder waits Settle, then takes the
 // next epoch (Loop.Fence) before its first pass. From that bump on, every Pass
-// write to ipfs_reference_pins and ipfs_reference_objects, and its enrolment
-// budget charge, is refused for the old holder in the same statement (ErrFenced
-// ends its pass); a write already in flight finishes first, as the bump waits
-// for it.
+// write to ipfs_reference_pins and ipfs_reference_objects is refused for the old
+// holder in the same statement (ErrFenced ends its pass); a write already in
+// flight finishes first, as the bump waits for it.
 //
 // What the epoch does NOT fence: anything on the node. A stale holder's add,
 // PinAdd, unpin or block removal still reaches the node until its pass is
-// cancelled, and its reads (storage, ledger, budget) are unfenced. Sweeper does
-// not carry an epoch yet: its writes are refused once any holder has bumped, so
-// wiring the withdrawal pass needs the tenure's epoch passed to it, and its node
-// actions need their own guard, before Withdraw is set.
+// cancelled, its reads are unfenced, and so is its enrolment budget charge (the
+// bytes were read; refusing the charge would undercount the cap). The bump
+// itself runs on the lock's own session and only while it holds the lock, so a
+// holder whose session died cannot bump over its successor. Sweeper.Pass takes
+// the epoch, but its node actions need their own guard before Withdraw is set.
 const LockKey int32 = 2
 
 // Lock is the single-enroller lock (*leaderlock.Elector).
@@ -74,10 +74,11 @@ type Loop struct {
 	// or the daily budget applies on the next pass without a restart.
 	Settings func() Settings
 	Pass     func(context.Context, Settings) (Report, error)
-	// Fence takes the next ledger epoch (BumpReferenceEnrollEpoch). It runs once
-	// per tenure, before that tenure's first pass, and every pass carries the
-	// result as Settings.Epoch. nil leaves Epoch 0, which the ledger refuses once
-	// any holder has bumped.
+	// Fence takes the next ledger epoch (BumpReferenceEnrollEpoch, on the lock's
+	// session). It runs before a tenure's first pass and again after a fenced
+	// pass, bounded by PassTimeout, and every pass carries the result as
+	// Settings.Epoch. nil leaves Epoch 0, which the ledger refuses once any
+	// holder has bumped.
 	Fence func(context.Context) (int64, error)
 	// Withdraw is the withdrawal pass; nil skips it.
 	Withdraw func(context.Context) error
@@ -158,7 +159,9 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) 
 	default:
 	}
 	if l.Fence != nil && !l.fencedFor.Equal(since) {
-		epoch, err := l.Fence(ctx)
+		fctx, cancel := context.WithTimeout(ctx, l.PassTimeout)
+		epoch, err := l.Fence(fctx)
+		cancel()
 		if err != nil {
 			l.log().Warn("ipfs-reference-enroll: could not take the ledger epoch; no pass runs", "error", err)
 			return
@@ -180,6 +183,10 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) 
 	}()
 	rep, err := l.Pass(ctx, set)
 	if errors.Is(err, ErrFenced) {
+		// Forget the epoch: the next iteration re-confirms the lock and bumps
+		// again. Only the lock's own session can bump, so a real holder fenced
+		// by a reset epoch (0206 down/up) recovers, and a stale one cannot.
+		l.fencedFor = time.Time{}
 		l.log().Warn("ipfs-reference-enroll: a newer enroller took the ledger epoch; this pass ended and no withdrawal runs", "error", err)
 		return
 	}

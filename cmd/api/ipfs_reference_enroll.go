@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/vidra/vidra-core/internal/config"
 	"github.com/vidra/vidra-core/internal/instancesettings"
 	"github.com/vidra/vidra-core/internal/ipfsreference/enroll"
@@ -17,6 +19,7 @@ import (
 	"github.com/vidra/vidra-core/internal/observability"
 	"github.com/vidra/vidra-core/internal/processheartbeat"
 	"github.com/vidra/vidra-core/internal/store"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/version"
 )
 
@@ -106,13 +109,21 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 				RetryFailedAfter: cfg.RetryFailedAfter, RetryPermanentAfter: cfg.RetryPermanentAfter, Batch: enrollBatch,
 			}
 		},
-		// Each new tenure takes the next ledger epoch before its first pass; the
-		// enroller's ledger writes and budget charge are refused once a newer
-		// holder has taken one (migration 0206).
-		Fence: q.BumpReferenceEnrollEpoch, Pass: enroller.Pass,
-		// Withdraw stays nil. The Sweeper (withdraw.go) does not carry the epoch
-		// yet, and its unpins and block removals act on the node, which no
-		// database token fences (enroll.LockKey).
+		// Each new tenure takes the next ledger epoch before its first pass, on
+		// the lock's own session; the enroller's ledger writes are refused once a
+		// newer holder has taken one (migration 0206).
+		Fence: func(ctx context.Context) (int64, error) {
+			var epoch int64
+			err := lock.OnHeldSession(ctx, func(ctx context.Context, c *pgxpool.Conn) (err error) {
+				epoch, err = sqlcgen.New(c).BumpReferenceEnrollEpoch(ctx, sqlcgen.BumpReferenceEnrollEpochParams{
+					LockClass: leaderlock.SingletonCronClass, LockKey: enroll.LockKey})
+				return err
+			})
+			return epoch, err
+		},
+		Pass: enroller.Pass,
+		// Withdraw stays nil: the Sweeper's unpins and block removals act on the
+		// node, which no database token fences (enroll.LockKey).
 		Beat: heartbeat.Beat, Logger: logger,
 	}
 	// The poller's tick keeps the heartbeat inside the status page's staleness

@@ -63,6 +63,15 @@ func wantDenied(t *testing.T, what string, err error) {
 	}
 }
 
+// wantDeniedOn is wantDenied for one table: permission denied names it.
+func wantDeniedOn(t *testing.T, what, table string, err error) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" || pgErr.Message != "permission denied for table "+table {
+		t.Errorf("%s as the origin role: err=%v, want permission denied for table %s", what, err, table)
+	}
+}
+
 // TestIPFSReferenceOriginRunsAsItsGroupRole starts the origin as a member of
 // the group (startup reads the settings and writes today's enrolment counter
 // before it listens), serves an approved object through the eligibility view,
@@ -101,11 +110,13 @@ func TestIPFSReferenceOriginRunsAsItsGroupRole(t *testing.T) {
 	exec := func(sql string) error { _, err := f.serve.Pool.Exec(f.ctx, sql); return err }
 	var n int64
 	wantDenied(t, "read users", f.serve.Pool.QueryRow(f.ctx, `SELECT count(*) FROM users`).Scan(&n))
+	// The ledger writes also read the 0206 epoch, which the role cannot read
+	// either; the denial must be for the ledger table itself.
 	_, err = q.SetReferencePinState(f.ctx, sqlcgen.SetReferencePinStateParams{ID: v.pin, FromState: "pinned", ToState: "withdrawing"})
-	wantDenied(t, "withdraw a pin", err)
+	wantDeniedOn(t, "withdraw a pin", "ipfs_reference_pins", err)
 	_, err = q.InsertReferenceObject(f.ctx, sqlcgen.InsertReferenceObjectParams{Oid: strings.Repeat("f", 64), PinID: v.pin,
 		RelPath: "x.m4s", ObjectKey: "streaming-playlists/x.m4s", Size: 1})
-	wantDenied(t, "enrol an object", err)
+	wantDeniedOn(t, "enrol an object", "ipfs_reference_objects", err)
 	wantDenied(t, "delete an object", exec(`DELETE FROM ipfs_reference_objects WHERE false`))
 	wantDenied(t, "delete a budget day", exec(`DELETE FROM ipfs_reference_budget_days WHERE false`))
 	wantDenied(t, "change a setting", exec(`UPDATE instance_settings SET value = value WHERE false`))

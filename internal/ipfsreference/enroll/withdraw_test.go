@@ -23,7 +23,7 @@ func newSweepRig(t *testing.T) *sweepRig {
 
 func (r *sweepRig) pass() SweepReport {
 	r.t.Helper()
-	rep, err := r.s.Pass(context.Background(), 100)
+	rep, err := r.s.Pass(context.Background(), r.l.epoch, 100)
 	if err != nil {
 		r.t.Fatalf("sweep: %v", err)
 	}

@@ -1,16 +1,25 @@
 -- Verified-IPFS reference ledger (migration 0200). The write queries are for
 -- the enroller only; the origin and the API use the reads.
 --
--- Every enroller write is fenced (0206): it changes nothing unless
+-- Every enroller ledger write (not the budget charge) is fenced (0206): it changes nothing unless
 -- sqlc.arg(epoch) is still the stored enroller epoch, read FOR SHARE in the same
 -- statement, so BumpReferenceEnrollEpoch waits for a write in flight and every
 -- write after the bump by an older holder matches nothing. A zero-row result is
--- told apart from a fenced one with ReferenceEnrollEpochHeld afterwards: the
--- epoch only grows, so once it has moved on it never matches again.
+-- told apart from a fenced one with ReferenceEnrollEpochHeld afterwards: within
+-- one schema lifetime the epoch only grows, so once it has moved on it never
+-- matches again (a 0206 down/up restarts it at 0).
 
 -- name: BumpReferenceEnrollEpoch :one
--- A new lock holder takes the next epoch once, before its first pass.
-UPDATE ipfs_reference_enroll_epoch SET epoch = epoch + 1 WHERE id = 1 RETURNING epoch;
+-- A new lock holder takes the next epoch before its first pass, run on the
+-- lock's own session (leaderlock OnHeldSession): the row changes only while
+-- THIS session holds the advisory lock (lock_class, lock_key), so a holder
+-- whose session died cannot bump late over its successor. pgx.ErrNoRows when
+-- the lock is not held here.
+UPDATE ipfs_reference_enroll_epoch SET epoch = epoch + 1
+WHERE id = 1 AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.granted
+    AND l.pid = pg_backend_pid() AND l.classid = sqlc.arg(lock_class)::int4::oid
+    AND l.objid = sqlc.arg(lock_key)::int4::oid AND l.objsubid = 2)
+RETURNING epoch;
 
 -- name: ReferenceEnrollEpochHeld :one
 SELECT EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch
@@ -112,12 +121,11 @@ ORDER BY updated_at, id
 LIMIT sqlc.arg(lim)::integer;
 
 -- name: AddReferenceBudgetBytes :one
--- Add to today's (UTC) counter for one consumer and return the new total. The
--- enroller's write, so fenced: a stale epoch yields pgx.ErrNoRows.
+-- Add to today's (UTC) counter for one consumer and return the new total.
+-- Not fenced: the bytes were already read, and refusing the charge would
+-- undercount the daily cap on every failover.
 INSERT INTO ipfs_reference_budget_days (day, consumer, bytes)
-SELECT (now() AT TIME ZONE 'UTC')::date, sqlc.arg(consumer)::text, sqlc.arg(bytes)::bigint
-WHERE EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
-              WHERE f.id = 1 AND f.epoch = sqlc.arg(epoch)::bigint FOR SHARE)
+VALUES ((now() AT TIME ZONE 'UTC')::date, sqlc.arg(consumer)::text, sqlc.arg(bytes)::bigint)
 ON CONFLICT (day, consumer) DO UPDATE
 SET bytes = ipfs_reference_budget_days.bytes + EXCLUDED.bytes, updated_at = now()
 RETURNING bytes;

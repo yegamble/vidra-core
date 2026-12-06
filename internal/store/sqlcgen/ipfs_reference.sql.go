@@ -15,9 +15,7 @@ import (
 
 const addReferenceBudgetBytes = `-- name: AddReferenceBudgetBytes :one
 INSERT INTO ipfs_reference_budget_days (day, consumer, bytes)
-SELECT (now() AT TIME ZONE 'UTC')::date, $1::text, $2::bigint
-WHERE EXISTS (SELECT 1 FROM ipfs_reference_enroll_epoch f
-              WHERE f.id = 1 AND f.epoch = $3::bigint FOR SHARE)
+VALUES ((now() AT TIME ZONE 'UTC')::date, $1::text, $2::bigint)
 ON CONFLICT (day, consumer) DO UPDATE
 SET bytes = ipfs_reference_budget_days.bytes + EXCLUDED.bytes, updated_at = now()
 RETURNING bytes
@@ -26,13 +24,13 @@ RETURNING bytes
 type AddReferenceBudgetBytesParams struct {
 	Consumer string `json:"consumer"`
 	Bytes    int64  `json:"bytes"`
-	Epoch    int64  `json:"epoch"`
 }
 
-// Add to today's (UTC) counter for one consumer and return the new total. The
-// enroller's write, so fenced: a stale epoch yields pgx.ErrNoRows.
+// Add to today's (UTC) counter for one consumer and return the new total.
+// Not fenced: the bytes were already read, and refusing the charge would
+// undercount the daily cap on every failover.
 func (q *Queries) AddReferenceBudgetBytes(ctx context.Context, arg AddReferenceBudgetBytesParams) (int64, error) {
-	row := q.db.QueryRow(ctx, addReferenceBudgetBytes, arg.Consumer, arg.Bytes, arg.Epoch)
+	row := q.db.QueryRow(ctx, addReferenceBudgetBytes, arg.Consumer, arg.Bytes)
 	var bytes int64
 	err := row.Scan(&bytes)
 	return bytes, err
@@ -58,21 +56,35 @@ func (q *Queries) AddReferenceOriginBudgetBytes(ctx context.Context, arg AddRefe
 
 const bumpReferenceEnrollEpoch = `-- name: BumpReferenceEnrollEpoch :one
 
-UPDATE ipfs_reference_enroll_epoch SET epoch = epoch + 1 WHERE id = 1 RETURNING epoch
+UPDATE ipfs_reference_enroll_epoch SET epoch = epoch + 1
+WHERE id = 1 AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks l WHERE l.locktype = 'advisory' AND l.granted
+    AND l.pid = pg_backend_pid() AND l.classid = $1::int4::oid
+    AND l.objid = $2::int4::oid AND l.objsubid = 2)
+RETURNING epoch
 `
+
+type BumpReferenceEnrollEpochParams struct {
+	LockClass int32 `json:"lock_class"`
+	LockKey   int32 `json:"lock_key"`
+}
 
 // Verified-IPFS reference ledger (migration 0200). The write queries are for
 // the enroller only; the origin and the API use the reads.
 //
-// Every enroller write is fenced (0206): it changes nothing unless
+// Every enroller ledger write (not the budget charge) is fenced (0206): it changes nothing unless
 // sqlc.arg(epoch) is still the stored enroller epoch, read FOR SHARE in the same
 // statement, so BumpReferenceEnrollEpoch waits for a write in flight and every
 // write after the bump by an older holder matches nothing. A zero-row result is
-// told apart from a fenced one with ReferenceEnrollEpochHeld afterwards: the
-// epoch only grows, so once it has moved on it never matches again.
-// A new lock holder takes the next epoch once, before its first pass.
-func (q *Queries) BumpReferenceEnrollEpoch(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, bumpReferenceEnrollEpoch)
+// told apart from a fenced one with ReferenceEnrollEpochHeld afterwards: within
+// one schema lifetime the epoch only grows, so once it has moved on it never
+// matches again (a 0206 down/up restarts it at 0).
+// A new lock holder takes the next epoch before its first pass, run on the
+// lock's own session (leaderlock OnHeldSession): the row changes only while
+// THIS session holds the advisory lock (lock_class, lock_key), so a holder
+// whose session died cannot bump late over its successor. pgx.ErrNoRows when
+// the lock is not held here.
+func (q *Queries) BumpReferenceEnrollEpoch(ctx context.Context, arg BumpReferenceEnrollEpochParams) (int64, error) {
+	row := q.db.QueryRow(ctx, bumpReferenceEnrollEpoch, arg.LockClass, arg.LockKey)
 	var epoch int64
 	err := row.Scan(&epoch)
 	return epoch, err

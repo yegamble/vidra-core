@@ -190,9 +190,6 @@ func (f *fakeLedger) ReferenceBudgetToday(context.Context) ([]sqlcgen.ReferenceB
 func (f *fakeLedger) AddReferenceBudgetBytes(_ context.Context, a sqlcgen.AddReferenceBudgetBytesParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if a.Epoch != f.epoch {
-		return 0, pgx.ErrNoRows
-	}
 	f.budget[a.Consumer] += a.Bytes
 	return f.budget[a.Consumer], nil
 }

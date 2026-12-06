@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/vidra/vidra-core/internal/leaderlock"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
@@ -60,6 +62,63 @@ func shadowLedger(t *testing.T) (*pgxpool.Pool, *sqlcgen.Queries) {
 	return pool, sqlcgen.New(pool)
 }
 
+// holder is a session holding an advisory lock in the enroller's lock class,
+// under a key of its own, as an elector's session would; bump runs the real
+// guarded bump on it.
+type holder struct {
+	c   *pgxpool.Conn
+	key int32
+}
+
+func newHolder(t *testing.T, pool *pgxpool.Pool) *holder {
+	t.Helper()
+	ctx := context.Background()
+	c, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &holder{c: c, key: 1_000_000 + rand.Int32N(1_000_000_000)}
+	if _, err := c.Exec(ctx, `SELECT pg_advisory_lock($1, $2)`, leaderlock.SingletonCronClass, h.key); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = c.Exec(context.Background(), `SELECT pg_advisory_unlock($1, $2)`, leaderlock.SingletonCronClass, h.key)
+		c.Release()
+	})
+	return h
+}
+
+func (h *holder) params() sqlcgen.BumpReferenceEnrollEpochParams {
+	return sqlcgen.BumpReferenceEnrollEpochParams{LockClass: leaderlock.SingletonCronClass, LockKey: h.key}
+}
+
+func (h *holder) bump(ctx context.Context) (int64, error) {
+	return sqlcgen.New(h.c).BumpReferenceEnrollEpoch(ctx, h.params())
+}
+
+// Only a session holding the lock can bump: a holder whose lock is gone (its
+// session died, or it unlocked) cannot bump late over its successor.
+func TestOnlyTheLockSessionCanBump(t *testing.T) {
+	pool, q := shadowLedger(t)
+	ctx := context.Background()
+	h := newHolder(t, pool)
+	if _, err := q.BumpReferenceEnrollEpoch(ctx, h.params()); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("bump from a session without the lock: %v, want no row", err)
+	}
+	if e, err := h.bump(ctx); err != nil || e != 1 {
+		t.Fatalf("bump on the lock session = %d, %v", e, err)
+	}
+	if _, err := h.c.Exec(ctx, `SELECT pg_advisory_unlock($1, $2)`, leaderlock.SingletonCronClass, h.key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.bump(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("bump after unlocking: %v, want no row", err)
+	}
+	if held, err := q.ReferenceEnrollEpochHeld(ctx, 1); err != nil || !held {
+		t.Fatalf("epoch moved by a refused bump (held(1) = %v, %v)", held, err)
+	}
+}
+
 func seedPin(t *testing.T, q *sqlcgen.Queries, epoch int64) sqlcgen.InsertReferencePinRow {
 	t.Helper()
 	v := uuid.New()
@@ -85,11 +144,12 @@ func toFailed(id, epoch int64) sqlcgen.SetReferencePinStateParams {
 	return sqlcgen.SetReferencePinStateParams{ID: id, FromState: "enrolling", ToState: "failed", ErrorCode: CodeAddFailed, Epoch: epoch}
 }
 
-// A stale epoch changes no row in any fenced write; the current one does.
+// A stale epoch changes no row in any fenced ledger write; the current one
+// does. The budget charge is not fenced: read bytes are always counted.
 func TestFencedWritesRefuseAStaleEpoch(t *testing.T) {
 	pool, q := shadowLedger(t)
 	ctx := context.Background()
-	cur, err := q.BumpReferenceEnrollEpoch(ctx)
+	cur, err := newHolder(t, pool).bump(ctx)
 	if err != nil || cur != 1 {
 		t.Fatalf("bump = %d, %v", cur, err)
 	}
@@ -110,17 +170,12 @@ func TestFencedWritesRefuseAStaleEpoch(t *testing.T) {
 	if n, err := q.SetReferencePinState(ctx, toFailed(row.ID, stale)); err != nil || n != 0 {
 		t.Fatalf("stale set state: rows %d, %v", n, err)
 	}
-	if _, err := q.AddReferenceBudgetBytes(ctx, sqlcgen.AddReferenceBudgetBytesParams{Consumer: "enrolment", Bytes: 5,
-		Epoch: stale}); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("stale budget: %v, want no row", err)
-	}
-	var pins, objects, budget int
-	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM ipfs_reference_pins), (SELECT count(*) FROM ipfs_reference_objects),
-		(SELECT count(*) FROM ipfs_reference_budget_days)`).Scan(&pins, &objects, &budget); err != nil {
+	var pins, objects int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM ipfs_reference_pins), (SELECT count(*) FROM ipfs_reference_objects)`).Scan(&pins, &objects); err != nil {
 		t.Fatal(err)
 	}
-	if state, _ := pinState(t, pool, row.ID); pins != 1 || objects != 0 || budget != 0 || state != "enrolling" {
-		t.Fatalf("pins %d objects %d budget %d state %s; a stale write must change nothing", pins, objects, budget, state)
+	if state, _ := pinState(t, pool, row.ID); pins != 1 || objects != 0 || state != "enrolling" {
+		t.Fatalf("pins %d objects %d state %s; a stale write must change nothing", pins, objects, state)
 	}
 	if held, err := q.ReferenceEnrollEpochHeld(ctx, stale); err != nil || held {
 		t.Fatalf("stale epoch held = %v, %v", held, err)
@@ -128,8 +183,8 @@ func TestFencedWritesRefuseAStaleEpoch(t *testing.T) {
 	if n, err := q.SetReferencePinState(ctx, toFailed(row.ID, cur)); err != nil || n != 1 {
 		t.Fatalf("current set state: rows %d, %v", n, err)
 	}
-	if _, err := q.AddReferenceBudgetBytes(ctx, sqlcgen.AddReferenceBudgetBytesParams{Consumer: "enrolment", Bytes: 5, Epoch: cur}); err != nil {
-		t.Fatalf("current budget: %v", err)
+	if n, err := q.AddReferenceBudgetBytes(ctx, sqlcgen.AddReferenceBudgetBytesParams{Consumer: "enrolment", Bytes: 5}); err != nil || n != 5 {
+		t.Fatalf("budget charge after a stale write = %d, %v; it is not fenced", n, err)
 	}
 }
 
@@ -155,7 +210,8 @@ func waitBlocked(t *testing.T, pool *pgxpool.Pool, pid uint32) {
 func TestBumpAndWriteSerialiseOnTheEpochRow(t *testing.T) {
 	pool, q := shadowLedger(t)
 	ctx := context.Background()
-	old, err := q.BumpReferenceEnrollEpoch(ctx)
+	h := newHolder(t, pool)
+	old, err := h.bump(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,15 +226,10 @@ func TestBumpAndWriteSerialiseOnTheEpochRow(t *testing.T) {
 	if n, err := sqlcgen.New(writer).SetReferencePinState(ctx, toFailed(first.ID, old)); err != nil || n != 1 {
 		t.Fatalf("in-flight write: rows %d, %v", n, err)
 	}
-	bumper, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer bumper.Release()
-	bumpPID := bumper.Conn().PgConn().PID()
+	bumpPID := h.c.Conn().PgConn().PID()
 	bumped := make(chan int64, 1)
 	go func() {
-		e, err := sqlcgen.New(bumper.Conn()).BumpReferenceEnrollEpoch(ctx)
+		e, err := h.bump(ctx)
 		if err != nil {
 			t.Error(err)
 		}
@@ -197,12 +248,12 @@ func TestBumpAndWriteSerialiseOnTheEpochRow(t *testing.T) {
 
 	// 2: the bump holds the row (its transaction is open); a stale write waits,
 	// then re-reads the new epoch and matches nothing.
-	bump, err := pool.Begin(ctx)
+	bump, err := h.c.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = bump.Rollback(ctx) }()
-	cur, err := sqlcgen.New(bump).BumpReferenceEnrollEpoch(ctx)
+	cur, err := sqlcgen.New(bump).BumpReferenceEnrollEpoch(ctx, h.params())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,9 +308,9 @@ func (l ledgerOverShadow) ReferenceEnrolmentGate(ctx context.Context, a sqlcgen.
 }
 
 // The loop takes an epoch, the pass starts enrolling under it, and another
-// holder bumps during the add: the pass ends with ErrFenced, the withdrawal
-// pass does not run, and the real ledger holds no root, no failure and no
-// budget charge for that video.
+// holder bumps during the add: the pass ends with ErrFenced naming the root it
+// added, the withdrawal pass does not run, and the real ledger holds no root
+// and no failure for that video, while the bytes read are still charged.
 func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 	pool, q := shadowLedger(t)
 	ctx := context.Background()
@@ -267,8 +318,9 @@ func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 	v := uuid.New()
 	r.video(v)
 	e := New(ledgerOverShadow{Queries: q, f: r.l}, r.s, r.n)
+	mine, other := newHolder(t, pool), newHolder(t, pool)
 	r.n.onAdd = func() {
-		if _, err := q.BumpReferenceEnrollEpoch(ctx); err != nil { // another holder
+		if _, err := other.bump(ctx); err != nil { // another holder
 			t.Error(err)
 		}
 	}
@@ -277,7 +329,7 @@ func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 	l := &Loop{Interval: time.Hour, PassTimeout: time.Minute, Lock: newFakeLock(true),
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Settings: func() Settings { return r.set },
-		Fence:    q.BumpReferenceEnrollEpoch,
+		Fence:    mine.bump,
 		Pass: func(ctx context.Context, s Settings) (Report, error) {
 			rep, err := e.Pass(ctx, s)
 			passErr = err
@@ -285,17 +337,18 @@ func TestLoopEndsTheFencedPassWithoutRecordingAFailure(t *testing.T) {
 		},
 		Withdraw: func(context.Context) error { withdrew = true; return nil }}
 	l.once(ctx)
-	if !errors.Is(passErr, ErrFenced) || withdrew {
+	if !errors.Is(passErr, ErrFenced) || !strings.Contains(passErr.Error(), "bafyroot") || withdrew {
 		t.Fatalf("pass = %v, withdrew = %v; want ErrFenced and no withdrawal", passErr, withdrew)
 	}
 	var state, code string
 	var root *string
-	var budget int
-	if err := pool.QueryRow(ctx, `SELECT state, last_error_code, root_cid, (SELECT count(*) FROM ipfs_reference_budget_days)
+	var budget int64
+	if err := pool.QueryRow(ctx, `SELECT state, last_error_code, root_cid,
+		(SELECT coalesce(sum(bytes), 0)::bigint FROM ipfs_reference_budget_days WHERE consumer = 'enrolment')
 		FROM ipfs_reference_pins WHERE video_id = $1`, v).Scan(&state, &code, &root, &budget); err != nil {
 		t.Fatal(err)
 	}
-	if state != "enrolling" || code != "" || root != nil || budget != 0 {
-		t.Fatalf("row %s/%q root %v budget rows %d; the fenced pass must record nothing after the bump", state, code, root, budget)
+	if state != "enrolling" || code != "" || root != nil || budget == 0 {
+		t.Fatalf("row %s/%q root %v budget %d; the fenced pass must record no root or failure, but charge its reads", state, code, root, budget)
 	}
 }

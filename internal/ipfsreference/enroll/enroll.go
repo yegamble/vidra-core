@@ -336,13 +336,10 @@ func (e *Enroller) enrol(ctx context.Context, c sqlcgen.ListReferenceEnrolmentCa
 	var read atomic.Int64
 	out, err := e.add(ctx, row.ID, c.VideoID, t, set.HoldbackDays, &read)
 	if n := read.Load(); n > 0 {
-		bctx := context.WithoutCancel(ctx)
-		_, berr := e.l.AddReferenceBudgetBytes(bctx, sqlcgen.AddReferenceBudgetBytesParams{
-			Consumer: "enrolment", Bytes: n, Epoch: e.epoch})
-		if errors.Is(berr, pgx.ErrNoRows) {
-			berr = e.fenced(bctx) // only the fence makes the upsert return no row
-		}
-		if berr != nil && (err == nil || errors.Is(berr, ErrFenced)) {
+		// Not fenced: the bytes were read, so even a fenced-out pass charges them
+		// (refusing it would undercount the daily cap on every failover).
+		if _, berr := e.l.AddReferenceBudgetBytes(context.WithoutCancel(ctx), sqlcgen.AddReferenceBudgetBytesParams{
+			Consumer: "enrolment", Bytes: n}); berr != nil && err == nil {
 			err = fmt.Errorf("enroll: budget: %w", berr)
 		}
 	}
@@ -434,7 +431,12 @@ func (e *Enroller) add(ctx context.Context, id int64, video uuid.UUID, t tree.Tr
 	// recorded whatever the last look says: a row naming it is how the
 	// withdrawal sweep finds and removes them.
 	if n, err := e.l.RecordReferencePinRoot(ctx, sqlcgen.RecordReferencePinRootParams{ID: id, RootCid: root, Epoch: e.epoch}); err != nil || n != 1 {
-		return 0, e.zeroRows(ctx, err, "enroll: record root: rows %d: %v", n, err)
+		err = e.zeroRows(ctx, err, "enroll: record root: rows %d: %v", n, err)
+		if errors.Is(err, ErrFenced) {
+			// The add stored blocks no row names: say which, for an operator.
+			err = fmt.Errorf("%w (root %s was added to the node and is not recorded)", err, root)
+		}
+		return 0, err
 	}
 	// Last look before pinning: a tree that lost eligibility during the add
 	// (new generation, left the view, report opened, clock restarted) is
@@ -536,11 +538,17 @@ func (e *Enroller) zeroRows(ctx context.Context, err error, format string, args 
 	return fmt.Errorf(format, args...)
 }
 
-// fenced asks, after a write matched no row, whether the fence refused it. The
-// epoch only grows, so one that has moved on now had moved on at the write, and
-// one that has not was this pass's then too.
-func (e *Enroller) fenced(ctx context.Context) error {
-	held, err := e.l.ReferenceEnrollEpochHeld(ctx, e.epoch)
+// fenced asks, after a write matched no row, whether the fence refused it. Within
+// one schema lifetime the epoch only grows, so one that has moved on now had
+// moved on at the write, and one that has not was this pass's then too. (A 0206
+// down/up resets it to 0; every carried epoch is then refused until the loop
+// bumps again, which it does after any ErrFenced.)
+func (e *Enroller) fenced(ctx context.Context) error { return fenced(ctx, e.l, e.epoch) }
+
+func fenced(ctx context.Context, l interface {
+	ReferenceEnrollEpochHeld(context.Context, int64) (bool, error)
+}, epoch int64) error {
+	held, err := l.ReferenceEnrollEpochHeld(ctx, epoch)
 	if err != nil {
 		return fmt.Errorf("enroll: epoch: %w", err)
 	}

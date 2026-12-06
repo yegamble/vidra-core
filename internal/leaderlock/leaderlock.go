@@ -36,6 +36,7 @@ package leaderlock
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -149,6 +150,28 @@ func (e *Elector) ConfirmHeld(ctx context.Context) (bool, error) {
 		e.stepDown(conn)
 	}
 	return held, err
+}
+
+// ErrNotHeld is OnHeldSession's answer when this instance does not lead.
+var ErrNotHeld = errors.New("leader election: the lock is not held")
+
+// OnHeldSession runs fn on the session that holds the lock, so a statement can
+// guard itself on that session still holding it (pg_locks, pg_backend_pid(), as
+// ConfirmHeld does): a holder whose session died cannot run it at all. fn is
+// bounded by checkTimeout and holds the connection, so verify waits behind it.
+func (e *Elector) OnHeldSession(ctx context.Context, fn func(context.Context, *pgxpool.Conn) error) error {
+	if e == nil {
+		return ErrNotHeld
+	}
+	e.connMu.Lock()
+	defer e.connMu.Unlock()
+	conn := e.heldConn() // re-read under connMu: see ConfirmHeld
+	if conn == nil {
+		return ErrNotHeld
+	}
+	qctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
+	defer cancel()
+	return fn(qctx, conn)
 }
 
 // heldConn is the connection holding the lock, or nil.

@@ -1,7 +1,8 @@
 -- The reference enroller's fencing token. The single-enroller lock (a session
 -- advisory lock) only narrows overlap: a holder whose session died keeps
 -- writing through the pool until it notices. Each new holder bumps this epoch
--- once, before its first pass, and every enroller write to the ledger is
+-- on its lock session before its first pass (and again after a fenced pass),
+-- and every enroller write to the ledger (not the budget charge) is
 -- conditional on the epoch still equalling the one it carries, under a share
 -- lock on this row in the same statement: a bump waits for in-flight writes,
 -- and every write after it by an older holder matches nothing.
