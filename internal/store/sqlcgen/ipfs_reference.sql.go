@@ -34,6 +34,24 @@ func (q *Queries) AddReferenceBudgetBytes(ctx context.Context, arg AddReferenceB
 	return bytes, err
 }
 
+const addReferenceOriginBudgetBytes = `-- name: AddReferenceOriginBudgetBytes :one
+SELECT public.ipfs_reference_origin_add_budget_bytes($1::text, $2::bigint)::bigint AS bytes
+`
+
+type AddReferenceOriginBudgetBytesParams struct {
+	Consumer string `json:"consumer"`
+	Bytes    int64  `json:"bytes"`
+}
+
+// The origin's counter write (0204): its own consumers only, a delta >= 0. The
+// origin's role may run this function but not write the table.
+func (q *Queries) AddReferenceOriginBudgetBytes(ctx context.Context, arg AddReferenceOriginBudgetBytesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, addReferenceOriginBudgetBytes, arg.Consumer, arg.Bytes)
+	var bytes int64
+	err := row.Scan(&bytes)
+	return bytes, err
+}
+
 const insertReferenceObject = `-- name: InsertReferenceObject :execrows
 INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size, sha256)
 VALUES ($1, $2, $3, $4, $5, $6)

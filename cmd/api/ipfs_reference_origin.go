@@ -46,7 +46,36 @@ const (
 // referenceLedger is the slice of the generated queries the origin uses.
 type referenceLedger interface {
 	ReferenceObjectApproval(ctx context.Context, oid string) (sqlcgen.ReferenceObjectApprovalRow, error)
-	AddReferenceBudgetBytes(ctx context.Context, arg sqlcgen.AddReferenceBudgetBytesParams) (int64, error)
+	AddReferenceOriginBudgetBytes(ctx context.Context, arg sqlcgen.AddReferenceOriginBudgetBytesParams) (int64, error)
+}
+
+// originGroupRole is the NOLOGIN group (migrations 0203, 0204) whose member
+// the origin must connect as.
+const originGroupRole = "vidra_ipfs_reference_origin"
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// checkOriginDatabaseRole refuses a user that can read users or owns (or may
+// act as the owner of) a relation: the api's or migrating user's credentials,
+// or a superuser, which would make the group role's narrow grants moot.
+func checkOriginDatabaseRole(ctx context.Context, db rowQuerier) error {
+	var who string
+	var why *string
+	if err := db.QueryRow(ctx, `SELECT current_user::text, CASE
+		WHEN EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'public' AND pg_has_role(c.relowner, 'MEMBER')) THEN 'owns (or may act as the owner of) tables'
+		WHEN has_table_privilege(to_regclass('public.users'), 'SELECT')
+			OR has_any_column_privilege(to_regclass('public.users'), 'SELECT') THEN 'can read the users table' END`).Scan(&who, &why); err != nil {
+		return fmt.Errorf("database: checking the origin's role: %w", err)
+	}
+	if why == nil {
+		return nil
+	}
+	return fmt.Errorf("database: refusing to start: user %q %s, so it is not the origin's own login; "+
+		"set DATABASE_URL to a login that is a member of %s and nothing else, never the api's credentials "+
+		"(docs/operations.md, \"Reference origin\")", who, *why, originGroupRole)
 }
 
 func runIPFSReferenceOrigin(args []string) error {
@@ -75,6 +104,9 @@ func runIPFSReferenceOriginWith(ctx context.Context, lookup func(string) (string
 		return fmt.Errorf("database: %w", err)
 	}
 	defer db.Close()
+	if err := checkOriginDatabaseRole(ctx, db.Pool); err != nil {
+		return err
+	}
 	// Unchecked: this process reads, so it must never create a bucket. S3's
 	// client follows no redirects (minio-go), local storage has none.
 	backend, err := buildStorageBackendUnchecked(primaryStorageSpec(cfg))
@@ -215,7 +247,7 @@ func (a ledgerApprover) Approve(ctx context.Context, oid string) (origin.Object,
 type ledgerSink struct{ l referenceLedger }
 
 func (s ledgerSink) AddBudgetBytes(ctx context.Context, consumer string, n int64) (int64, error) {
-	return s.l.AddReferenceBudgetBytes(ctx, sqlcgen.AddReferenceBudgetBytesParams{Consumer: consumer, Bytes: n})
+	return s.l.AddReferenceOriginBudgetBytes(ctx, sqlcgen.AddReferenceOriginBudgetBytesParams{Consumer: consumer, Bytes: n})
 }
 
 type settingsLimits struct{ s *instancesettings.Service }

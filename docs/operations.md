@@ -1823,20 +1823,30 @@ Least privilege:
   one closed byte range of at most 1 MiB.
 - **Database.** Give it its own Postgres login, not the api's `DATABASE_URL`.
   Migration 0203 creates the group role `vidra_ipfs_reference_origin`
-  (`NOLOGIN`, no password) and grants it exactly what the origin uses:
+  (`NOLOGIN`, no password); with 0204 it holds exactly what the origin uses:
   - `SELECT` on `ipfs_reference_objects`, `ipfs_reference_pins` and the view
     `ipfs_public_reference_videos` (the approval query). The view runs with its
     owner's rights, so the role needs no grant on the tables behind it;
-  - `SELECT`, `INSERT`, `UPDATE` on `ipfs_reference_budget_days` (the byte
-    counters, an upsert with `RETURNING`);
+  - `SELECT` on `ipfs_reference_budget_days`, written only through `EXECUTE`
+    on `ipfs_reference_origin_add_budget_bytes`, which adds a delta >= 0 to
+    today's (UTC) `enrolment` or `gateway` count. It cannot lower, reset or
+    insert a count, nor touch `swarm`; overcounting can only tighten the cap;
   - `SELECT` on `instance_settings` and `settings_version` (the two limits, and
     the counter that says when to re-read them);
   - `USAGE` on schema `public` and `CONNECT` on the database.
 
   Nothing else: it cannot read `users` or any other table, and cannot write the
-  ledger. An integration test runs the origin as a member of this group and
-  pins that list. Create the login yourself, as a superuser or the migrating
-  user, and keep its password out of the repo:
+  ledger. Integration tests run the origin as a member of this group and pin
+  that list. Roles are cluster-wide, so 0203 grants to an existing role of
+  that name unchecked. 0204 checks it once: if it can log in, has any attribute
+  (`SUPERUSER`, `CREATEDB`, ...) or belongs to another role, every grant above
+  is revoked in this database with a `WARNING`, and the origin never listens.
+  Fix the role, then re-run 0203's and 0204's grants by hand. At start-up the
+  origin also refuses a login that can read `users` or owns (or may act as the
+  owner of) anything in `public`: the api's, the migrator's or a superuser's.
+
+  Create the login yourself, as a superuser or the migrating user, and keep its
+  password out of the repo:
 
   ```sql
   CREATE ROLE vidra_origin LOGIN PASSWORD '<a long random secret>';

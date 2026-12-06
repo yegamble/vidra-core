@@ -23,7 +23,6 @@ import (
 // as a member of the NOLOGIN group role that migration 0203 creates, never with
 // the api's credentials. These tests run its real ledger, budget and settings
 // paths as such a member and prove what the membership cannot do.
-const originGroupRole = "vidra_ipfs_reference_origin"
 
 // originMemberDSN makes a throwaway LOGIN role in the group with the two
 // statements docs/operations.md gives the operator, and returns a DSN for it.
@@ -156,14 +155,74 @@ func TestIPFSReferenceOriginGroupRoleGrants(t *testing.T) {
 	want := []string{
 		"instance_settings:SELECT",
 		"ipfs_public_reference_videos:SELECT",
-		"ipfs_reference_budget_days:INSERT",
 		"ipfs_reference_budget_days:SELECT",
-		"ipfs_reference_budget_days:UPDATE",
 		"ipfs_reference_objects:SELECT",
 		"ipfs_reference_pins:SELECT",
 		"settings_version:SELECT",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("privileges of %s:\n got  %v\n want %v", originGroupRole, got, want)
+	}
+}
+
+// TestIPFSReferenceOriginBudgetIsAddOnly: the origin's role can only add a
+// delta >= 0 to its own two counters, never lower, reset or touch swarm.
+func TestIPFSReferenceOriginBudgetIsAddOnly(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping ipfs-reference-origin integration test")
+	}
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close(ctx) }()
+	member, err := pgx.Connect(ctx, originMemberDSN(t, dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = member.Close(ctx) }()
+	owner := func(consumer string, n int64) int64 {
+		t.Helper()
+		total, err := sqlcgen.New(admin).AddReferenceBudgetBytes(ctx, sqlcgen.AddReferenceBudgetBytesParams{Consumer: consumer, Bytes: n})
+		if err != nil {
+			t.Fatalf("owner add %s: %v", consumer, err)
+		}
+		return total
+	}
+	swarm, before := owner("swarm", 7), owner("enrolment", 0)
+	q := sqlcgen.New(member)
+	if got, err := q.AddReferenceOriginBudgetBytes(ctx, sqlcgen.AddReferenceOriginBudgetBytesParams{Consumer: "enrolment", Bytes: 5}); err != nil || got != before+5 {
+		t.Fatalf("add 5 enrolment bytes: total=%d err=%v, want %d", got, err, before+5)
+	}
+	if _, err := q.AddReferenceOriginBudgetBytes(ctx, sqlcgen.AddReferenceOriginBudgetBytesParams{Consumer: "enrolment", Bytes: -1}); err == nil {
+		t.Error("a negative delta was accepted")
+	}
+	_, err = q.AddReferenceOriginBudgetBytes(ctx, sqlcgen.AddReferenceOriginBudgetBytesParams{Consumer: "swarm", Bytes: 1})
+	wantDenied(t, "add to the swarm counter", err)
+	exec := func(sql string) error { _, err := member.Exec(ctx, sql); return err }
+	wantDenied(t, "reset a counter", exec(`UPDATE ipfs_reference_budget_days SET bytes = 0`))
+	wantDenied(t, "insert a counter", exec(`INSERT INTO ipfs_reference_budget_days (day, consumer, bytes)
+		VALUES ((now() AT TIME ZONE 'UTC')::date + 1, 'enrolment', 0)`))
+	if got := owner("swarm", 0); got != swarm {
+		t.Errorf("swarm counter moved from %d to %d", swarm, got)
+	}
+}
+
+// The seeding (api-like) credential is refused with the role to use instead;
+// a member passes in TestIPFSReferenceOriginStartsWithOnlyItsVariables.
+func TestIPFSReferenceOriginRefusesBroadCredentials(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set; skipping ipfs-reference-origin integration test")
+	}
+	env := map[string]string{"DATABASE_URL": dsn, "IPFS_REFERENCE_ORIGIN_ADDR": "127.0.0.1:8785",
+		"STORAGE_BACKEND": "local", "STORAGE_LOCAL_ROOT": t.TempDir()}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := runIPFSReferenceOriginWith(ctx, func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	if err == nil || !strings.Contains(err.Error(), originGroupRole) {
+		t.Fatalf("origin with a broad credential: err=%v, want a refusal naming %s", err, originGroupRole)
 	}
 }

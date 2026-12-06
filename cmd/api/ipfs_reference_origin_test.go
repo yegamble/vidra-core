@@ -54,7 +54,7 @@ func TestRunIPFSReferenceOriginRefusesPublicBind(t *testing.T) {
 type fakeLedger struct {
 	err   error
 	row   sqlcgen.ReferenceObjectApprovalRow
-	fails atomic.Int32 // AddReferenceBudgetBytes fails while > 0
+	fails atomic.Int32 // AddReferenceOriginBudgetBytes fails while > 0
 	mu    sync.Mutex
 	added map[string]int64
 	calls int
@@ -64,7 +64,7 @@ func (f *fakeLedger) ReferenceObjectApproval(context.Context, string) (sqlcgen.R
 	return f.row, f.err
 }
 
-func (f *fakeLedger) AddReferenceBudgetBytes(_ context.Context, a sqlcgen.AddReferenceBudgetBytesParams) (int64, error) {
+func (f *fakeLedger) AddReferenceOriginBudgetBytes(_ context.Context, a sqlcgen.AddReferenceOriginBudgetBytesParams) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -271,3 +271,23 @@ func TestIPFSReferenceOriginServerTimeouts(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// roleRow answers checkOriginDatabaseRole's query: the user and why it is refused.
+type roleRow struct{ why *string }
+
+func (r roleRow) QueryRow(context.Context, string, ...any) pgx.Row { return r }
+func (r roleRow) Scan(d ...any) error {
+	*d[0].(*string), *d[1].(**string) = "vidra", r.why
+	return nil
+}
+
+func TestCheckOriginDatabaseRoleRefusesBroadCredentials(t *testing.T) {
+	if err := checkOriginDatabaseRole(context.Background(), roleRow{}); err != nil {
+		t.Fatalf("a member of the group role was refused: %v", err)
+	}
+	why := "can read the users table"
+	err := checkOriginDatabaseRole(context.Background(), roleRow{&why})
+	if err == nil || !strings.Contains(err.Error(), `"vidra" `+why) || !strings.Contains(err.Error(), "member of "+originGroupRole) {
+		t.Fatalf("broad credential: err=%v, want a refusal naming the user, the reason and %s", err, originGroupRole)
+	}
+}

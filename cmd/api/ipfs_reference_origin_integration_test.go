@@ -323,6 +323,7 @@ func TestIPFSReferenceOriginFlushesBudget(t *testing.T) {
 
 // The subcommand starts and serves with only the origin's own variables set,
 // and asks for no other: no signing key, encryption keys, mail, OAuth or Redis.
+// It connects as a member of its group role, the only login it accepts.
 func TestIPFSReferenceOriginStartsWithOnlyItsVariables(t *testing.T) {
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -334,7 +335,7 @@ func TestIPFSReferenceOriginStartsWithOnlyItsVariables(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	env := map[string]string{"DATABASE_URL": dsn, "IPFS_REFERENCE_ORIGIN_ADDR": addr,
+	env := map[string]string{"DATABASE_URL": originMemberDSN(t, dsn), "IPFS_REFERENCE_ORIGIN_ADDR": addr,
 		"STORAGE_BACKEND": "local", "STORAGE_LOCAL_ROOT": t.TempDir(), "LOG_LEVEL": "error"}
 	var mu sync.Mutex
 	asked := map[string]bool{}
