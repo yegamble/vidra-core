@@ -94,12 +94,16 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	// The single-enroller lock: a session-level advisory lock on a pinned
 	// connection, held while this process lives (enroll.LockKey says why a pass
 	// needs it; the lock narrows overlap, the ledger epoch fences the ledger
-	// writes, and nothing fences the node). A short check interval
+	// writes, and the sweep re-checks both before each removal). A short check interval
 	// makes a lost session end the pass within seconds: the elector notices a
 	// dead session within two intervals (a tick, then a check bounded by one
 	// interval), and a new holder settles for three before its first pass.
 	lock := leaderlock.New(db.Pool, leaderlock.SingletonCronClass, enroll.LockKey, "ipfs-reference-enroll", logger).
 		WithInterval(enrollLockCheck)
+	sweeper, err := enroller.Sweeper(q, lock)
+	if err != nil {
+		return err
+	}
 	loop := &enroll.Loop{
 		Interval: cfg.Interval, PassTimeout: cfg.PassTimeout, Settle: 3 * enrollLockCheck, Lock: lock,
 		Settings: func() enroll.Settings {
@@ -125,8 +129,13 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 			return epoch, err
 		},
 		Pass: enroller.Pass,
-		// Withdraw stays nil: the Sweeper's unpins and block removals act on the
-		// node, which no database token fences (enroll.LockKey).
+		// The withdrawal sweep runs in the same loop, tenure and epoch as the
+		// pass, so never beside an add (enroll.LockKey).
+		Withdraw: func(ctx context.Context, epoch int64) error {
+			rep, err := sweeper.Pass(ctx, epoch, enrollBatch)
+			logSweep(logger, rep.Withdrawn, rep.Pending, rep.Healed)
+			return err
+		},
 		Beat: heartbeat.Beat, Logger: logger,
 	}
 	// The poller's tick keeps the heartbeat inside the status page's staleness
@@ -162,6 +171,17 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	defer cancel()
 	_ = heartbeat.Stop(stopCtx)
 	return nil
+}
+
+// logSweep logs a withdrawal pass at Info only when it withdrew or healed a
+// row; one that only left rows waiting (it runs every interval) logs at Debug.
+func logSweep(lg *slog.Logger, withdrawn, pending, healed int) {
+	level := slog.LevelDebug
+	if withdrawn+healed > 0 {
+		level = slog.LevelInfo
+	}
+	lg.Log(context.Background(), level, "ipfs-reference-enroll: withdrawal pass", "withdrawn", withdrawn,
+		"pending", pending, "healed", healed)
 }
 
 // enrollHeartbeatTick gates the poller-tick heartbeat on the loop being live:

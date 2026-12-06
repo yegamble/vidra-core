@@ -81,13 +81,14 @@ type fakeKubo struct {
 	// refsErr fails Refs on a node; viaOverride, when set, replaces the root a
 	// "pinned via" refusal names.
 	refsErr     map[string]error
+	stall       map[string]bool // Refs on these waits for the context to end
 	viaOverride string
 	refsOn      []string
 }
 
 func newFakeKubo(t *testing.T) *fakeKubo {
 	return &fakeKubo{t: t, blocks: map[string]string{}, links: map[string][]string{}, pins: map[string]bool{}, broken: map[string]bool{},
-		refsErr: map[string]error{}}
+		refsErr: map[string]error{}, stall: map[string]bool{}}
 }
 
 func cidOf(codec byte, label string) string {
@@ -138,7 +139,11 @@ func (k *fakeKubo) PinRm(_ context.Context, root string) error {
 	return nil
 }
 
-func (k *fakeKubo) Refs(_ context.Context, node string) ([]string, error) {
+func (k *fakeKubo) Refs(ctx context.Context, node string) ([]string, error) {
+	if k.stall[node] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if !kubo.IsDagPB(node) {
 		k.t.Errorf("Refs on %s, which is not a dag-pb node: opening a raw leaf reads the bucket", node)
 	}
