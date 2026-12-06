@@ -448,3 +448,39 @@ func TestMigration0202RoundTrip(t *testing.T) {
 		t.Fatalf("after re-up: %v", err)
 	}
 }
+
+// TestReferenceMasterKeyLiveElsewhere: a master key held by another video's
+// enrolling, pinned or withdrawing row is in use; this video's own row, and
+// another video's failed or withdrawn row, are not.
+func TestReferenceMasterKeyLiveElsewhere(t *testing.T) {
+	l := newRefLedger(t)
+	inUse := func(video uuid.UUID) bool {
+		t.Helper()
+		got, err := l.q.ReferenceMasterKeyLiveElsewhere(l.ctx, sqlcgen.ReferenceMasterKeyLiveElsewhereParams{
+			MasterKey: l.masterKey, VideoID: video})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	other := uuid.New()
+	if inUse(other) {
+		t.Fatal("a master key with no ledger row is in use")
+	}
+	pin, err := l.insert(l.masterKey, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inUse(l.videoID) {
+		t.Fatal("the video's own row counts as another video's")
+	}
+	if !inUse(other) {
+		t.Fatal("an enrolling row of another video does not hold the master key")
+	}
+	if l.set(pin.ID, "enrolling", "failed") != 1 {
+		t.Fatal("fixture: enrolling -> failed did not move")
+	}
+	if inUse(other) {
+		t.Fatal("a failed row holds the master key")
+	}
+}
