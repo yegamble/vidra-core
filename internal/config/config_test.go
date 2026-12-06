@@ -737,6 +737,13 @@ func TestLoadIPFSDefaults(t *testing.T) {
 	if cfg.IPFSMirrorPrivate {
 		t.Errorf("IPFSMirrorPrivate default = true, want false")
 	}
+	if cfg.IPFSVerifiedPlayback {
+		t.Errorf("IPFSVerifiedPlayback default = true, want false")
+	}
+	t.Setenv("IPFS_VERIFIED_PLAYBACK", "true")
+	if on, err := Load(); err != nil || !on.IPFSVerifiedPlayback {
+		t.Errorf("IPFS_VERIFIED_PLAYBACK=true: on=%v err=%v", on != nil && on.IPFSVerifiedPlayback, err)
+	}
 	if cfg.IPFSAddTimeout != 60*time.Second {
 		t.Errorf("IPFSAddTimeout default = %v, want 60s", cfg.IPFSAddTimeout)
 	}

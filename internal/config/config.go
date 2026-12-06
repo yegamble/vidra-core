@@ -962,6 +962,11 @@ type Config struct {
 	// IPFSReferenceStatusFile is the read-only observation of the operator-managed reference node.
 	IPFSReferenceStatusFile     string
 	IPFSReferencePlaybackSocket string
+	// IPFSVerifiedPlayback lets playback sessions offer a video's pinned root
+	// on this site's own reference node (ipfs_verified). Off by default. It is
+	// meant to be set with the reference profile (not wired there yet), because
+	// the field is useless without the same-origin /ipfs/ gateway it runs.
+	IPFSVerifiedPlayback bool
 	// IPFSReferenceOriginAddr is the ip:port the ipfs-reference-origin
 	// subcommand listens on. Only LoadIPFSReferenceOrigin sets it; LoadFrom
 	// (the api and worker) never reads it, so their environment need not carry
@@ -1414,6 +1419,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 		IPFSManagerSocket:                      strings.TrimSpace(getEnv("IPFS_MANAGER_SOCKET", "")),
 		IPFSReferenceStatusFile:                strings.TrimSpace(getEnv("IPFS_REFERENCE_STATUS_FILE", "")),
 		IPFSReferencePlaybackSocket:            strings.TrimSpace(getEnv("IPFS_REFERENCE_PLAYBACK_SOCKET", "")),
+		IPFSVerifiedPlayback:                   p.Bool("IPFS_VERIFIED_PLAYBACK", false),
 		IPFSAPIURL:                             strings.TrimRight(getEnv("IPFS_API_URL", ""), "/"),
 		IPFSRPCToken:                           getEnv("IPFS_RPC_TOKEN", ""),
 		IPFSGatewayURL:                         strings.TrimRight(getEnv("IPFS_GATEWAY_URL", ""), "/"),

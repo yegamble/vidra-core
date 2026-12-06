@@ -1773,6 +1773,20 @@ continue through the authoritative URL. Turning off `delivery_ipfs_enabled`
 removes the reference from new watch sessions and makes existing reference URLs
 return 404. Clear `IPFS_REFERENCE_PLAYBACK_SOCKET` and redeploy to remove the bridge.
 
+`IPFS_VERIFIED_PLAYBACK=true` (default off) adds
+`ipfs_verified {root_cid, path, gateway_path}` to a public, published, clear-media playback session when the reference ledger holds
+a `pinned` root, under the frozen add parameters, for exactly the generation the
+session serves, and that generation is still in `ipfs_public_reference_videos`.
+That view matches only native generation keys
+(`streaming-playlists/<video>/r<N>/master.m3u8` with N > 0), so an imported
+(PeerTube) tree is never offered the field. No deployment overlay sets the
+variable yet; wiring it into the reference profile is a follow-up change in
+the deployment repo.
+It costs one indexed ledger lookup (bounded at 400 ms) per such session; a
+ledger error omits the field and the session plays as before. Without the
+same-origin `/ipfs/` gateway the field is useless, so leave it off unless the
+reference profile runs. `ipfs_hls_url` is unaffected.
+
 ### Reference origin (`api ipfs-reference-origin`)
 
 The verified-playback reference node reads every block back from the bucket
