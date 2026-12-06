@@ -402,3 +402,18 @@ func TestReapLocalRemovesRowsThisHostNoLongerHas(t *testing.T) {
 		t.Error("the reap removed this process's own row")
 	}
 }
+
+// The reference enroller serves no settings, documents or branding, so its
+// heartbeat never speaks for settings staleness: the admin page's
+// ipfs_reference_ledger component reports it instead.
+func TestJudgeIgnoresTheReferenceEnroller(t *testing.T) {
+	for _, p := range []Process{
+		{ProcessID: "box:9", Role: RoleIPFSReferenceEnroller, State: "stale"},
+		{ProcessID: "box:9", Role: RoleIPFSReferenceEnroller, State: "running", SettingsPoll: "failing", PollError: "x"},
+	} {
+		rows := []Process{{ProcessID: "box:1", Role: "api", State: "running", SettingsPoll: "ok"}, p}
+		if fault, degraded := Judge(rows); degraded {
+			t.Errorf("enroller %s degraded settings: %s", p.State, fault.Reason)
+		}
+	}
+}

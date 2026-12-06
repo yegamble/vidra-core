@@ -101,6 +101,17 @@ SELECT consumer, bytes FROM ipfs_reference_budget_days
 WHERE day = (now() AT TIME ZONE 'UTC')::date
 ORDER BY consumer;
 
+-- name: CountReferencePinsByState :many
+-- The admin status page's ledger summary: one row per state present, failed
+-- rows split by whether last_error_code is a permanent refusal. Counts only,
+-- so the page never carries a video id, root or error code.
+SELECT state,
+       (state = 'failed' AND last_error_code = ANY(sqlc.arg(permanent_codes)::text[]))::boolean AS permanent,
+       count(*)::bigint AS pins
+FROM ipfs_reference_pins
+GROUP BY 1, 2
+ORDER BY 1, 2;
+
 -- name: ReferenceObjectApproval :one
 -- The origin's per-read gate: an object is served only while its pin is live
 -- (enrolling or pinned) AND its video/generation is still in the 0194

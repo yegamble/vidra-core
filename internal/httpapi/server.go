@@ -287,6 +287,9 @@ type Server struct {
 	// referencePins reads the verified-IPFS ledger for playback sessions
 	// (ipfs_verified.go); nil, or IPFS_VERIFIED_PLAYBACK off, offers nothing.
 	referencePins referencePinReader
+	// referenceLedgerStatus reads the ledger summary for the admin status
+	// page's ipfs_reference_ledger component (system_ipfs_reference_ledger.go).
+	referenceLedgerStatus referenceLedgerStatusReader
 	// referenceLedgerWarn rate-limits the ledger-failure warning.
 	referenceLedgerWarn warnGate
 	metrics             *observability.Metrics

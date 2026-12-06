@@ -52,6 +52,44 @@ func (q *Queries) AddReferenceOriginBudgetBytes(ctx context.Context, arg AddRefe
 	return bytes, err
 }
 
+const countReferencePinsByState = `-- name: CountReferencePinsByState :many
+SELECT state,
+       (state = 'failed' AND last_error_code = ANY($1::text[]))::boolean AS permanent,
+       count(*)::bigint AS pins
+FROM ipfs_reference_pins
+GROUP BY 1, 2
+ORDER BY 1, 2
+`
+
+type CountReferencePinsByStateRow struct {
+	State     string `json:"state"`
+	Permanent bool   `json:"permanent"`
+	Pins      int64  `json:"pins"`
+}
+
+// The admin status page's ledger summary: one row per state present, failed
+// rows split by whether last_error_code is a permanent refusal. Counts only,
+// so the page never carries a video id, root or error code.
+func (q *Queries) CountReferencePinsByState(ctx context.Context, permanentCodes []string) ([]CountReferencePinsByStateRow, error) {
+	rows, err := q.db.Query(ctx, countReferencePinsByState, permanentCodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountReferencePinsByStateRow
+	for rows.Next() {
+		var i CountReferencePinsByStateRow
+		if err := rows.Scan(&i.State, &i.Permanent, &i.Pins); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertReferenceObject = `-- name: InsertReferenceObject :execrows
 INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size, sha256)
 VALUES ($1, $2, $3, $4, $5, $6)
