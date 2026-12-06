@@ -323,6 +323,8 @@ func TestPassRefusesARetryDelayBelowTheFloor(t *testing.T) {
 	for _, set := range []Settings{
 		{DailyBudgetBytes: 1, RetryFailedAfter: time.Hour - time.Second, RetryPermanentAfter: 7 * 24 * time.Hour},
 		{DailyBudgetBytes: 1, RetryFailedAfter: time.Hour, RetryPermanentAfter: time.Hour},
+		// Only the permanent >= failed guard catches this one.
+		{DailyBudgetBytes: 1, RetryFailedAfter: 48 * time.Hour, RetryPermanentAfter: 24 * time.Hour},
 	} {
 		if _, err := newRig(t).e.Pass(context.Background(), set); err == nil {
 			t.Fatalf("Pass accepted %+v", set)
@@ -380,4 +382,44 @@ func TestPassBudgetCountsSmallObjectsTwice(t *testing.T) {
 	if rep := r.pass(); rep.Pinned != 1 || r.l.budget["enrolment"] != need {
 		t.Fatalf("report = %+v, enrolment bytes %d, want %d", rep, r.l.budget["enrolment"], need)
 	}
+}
+
+// A row still enrolling at the start of a pass was interrupted (one enroller
+// runs at a time). One with a root may have blocks on the node, or even a pin
+// (a crash between PinAdd and MarkReferencePinPinned), so it is withdrawn for
+// the sweep rather than left enrolling, where the origin would keep approving
+// its objects and the candidates query would never offer it again.
+func TestPassWithdrawsAnInterruptedEnrolmentWithARoot(t *testing.T) {
+	r := newRig(t)
+	v := uuid.New()
+	root := "bafyinterrupted"
+	r.l.pins[1] = &sqlcgen.IpfsReferencePin{ID: 1, VideoID: v, MasterKey: dir(v, 1) + "master.m3u8",
+		State: "enrolling", RootCid: &root}
+	r.l.nextID = 1
+	r.pass()
+	r.wantState(v, "withdrawing", CodeInterrupted)
+}
+
+// Retried failures queue behind never-attempted candidates: a large tree that
+// keeps failing its add, retried every delay with the oldest clock, would
+// otherwise spend the day's budget first and halt every pass before a fresh
+// video is reached.
+func TestPassEnrolsAFreshCandidateBeforeRetryingAFailure(t *testing.T) {
+	r := newRig(t)
+	big, small := uuid.New(), uuid.New()
+	r.video(big)
+	r.s.objects[dir(big, 1)+"720p/seg_00000.ts"] = make([]byte, 1<<20)
+	r.n.failAdd = func(parts []kubo.Part) bool { return strings.Contains(parts[0].Abspath, big.String()) }
+	r.pass()
+	r.wantState(big, "failed", CodeAddFailed)
+	r.video(small) // newer clock than big
+	r.l.age(big, 2*time.Hour)
+	// Room for the small tree, not for the big one.
+	r.l.budget["enrolment"] = r.set.DailyBudgetBytes - (int64(len(master)+len(variant)) + 2*segSize)
+	rep := r.pass()
+	r.wantState(small, "pinned", "")
+	if !rep.Degraded {
+		t.Fatalf("the failing tree should then wait for budget: %+v", rep)
+	}
+	r.wantState(big, "failed", CodeAddFailed)
 }

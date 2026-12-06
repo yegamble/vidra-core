@@ -132,7 +132,7 @@ LIMIT sqlc.arg(lim)::integer;
 -- ReferenceEnrolmentGate; a store test keeps the two in agreement.
 -- holdback_days is the raw admin setting: a negative value means no wait, and
 -- it is capped at 100 years so a forced huge value holds back instead of
--- overflowing the timestamp. Oldest clock first, so a capped day enrols the
+-- overflowing the timestamp. Untried before retried, then oldest clock first, so a capped day enrols the
 -- longest-waiting videos.
 -- Caller's contract:
 --   (a) every offered candidate must end in a ledger row (enrolling, then
@@ -159,7 +159,12 @@ WHERE s.public_since <= now() - make_interval(
                                                     THEN sqlc.arg(retry_permanent_after_seconds)::bigint
                                                     ELSE sqlc.arg(retry_failed_after_seconds)::bigint END, 0),
                                       3153600000)::double precision)))
-ORDER BY s.public_since, e.video_id
+-- Never-attempted (and withdrawn) candidates come before retried failed rows:
+-- a failure that keeps re-reading a large tree must not spend the day's budget
+-- ahead of videos that have not been tried yet.
+ORDER BY EXISTS (SELECT 1 FROM ipfs_reference_pins p
+                 WHERE p.video_id = e.video_id AND p.master_key = e.master_key AND p.state = 'failed'),
+         s.public_since, e.video_id
 LIMIT sqlc.arg(lim)::integer;
 
 -- name: ReferenceEnrolmentGate :one

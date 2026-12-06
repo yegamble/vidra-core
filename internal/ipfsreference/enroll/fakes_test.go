@@ -61,7 +61,9 @@ func (f *fakeLedger) find(video uuid.UUID, master string) *sqlcgen.IpfsReference
 func (f *fakeLedger) ListReferenceEnrolmentCandidates(_ context.Context, a sqlcgen.ListReferenceEnrolmentCandidatesParams) ([]sqlcgen.ListReferenceEnrolmentCandidatesRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []sqlcgen.ListReferenceEnrolmentCandidatesRow
+	// Never-attempted (and withdrawn) candidates come before retried failed
+	// rows, as the query's ORDER BY puts them.
+	var out, retried []sqlcgen.ListReferenceEnrolmentCandidatesRow
 	for _, c := range f.offer {
 		p := f.find(c.VideoID, c.MasterKey)
 		delay := a.RetryFailedAfterSeconds
@@ -70,12 +72,16 @@ func (f *fakeLedger) ListReferenceEnrolmentCandidates(_ context.Context, a sqlcg
 		}
 		retry := p != nil && p.State == "failed" &&
 			!p.UpdatedAt.After(time.Now().Add(-time.Duration(delay)*time.Second))
-		if f.gate(c.VideoID, c.MasterKey, a.HoldbackDays) && (p == nil || p.State == "withdrawn" || retry) &&
-			int32(len(out)) < a.Lim {
+		switch {
+		case !f.gate(c.VideoID, c.MasterKey, a.HoldbackDays):
+		case p == nil || p.State == "withdrawn":
 			out = append(out, c)
+		case retry:
+			retried = append(retried, c)
 		}
 	}
-	return out, nil
+	out = append(out, retried...)
+	return out[:min(len(out), int(a.Lim))], nil
 }
 
 func (f *fakeLedger) ListReferencePinsByState(_ context.Context, a sqlcgen.ListReferencePinsByStateParams) ([]sqlcgen.IpfsReferencePin, error) {

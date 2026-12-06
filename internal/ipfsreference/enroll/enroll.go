@@ -186,11 +186,20 @@ func (e *Enroller) failInterrupted(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("enroll: list enrolling: %w", err)
 	}
+	// Only one enroller runs (the caller holds the lock), so a row still
+	// enrolling when a pass starts was left by an interrupted one: a crash, or a
+	// cancelled context in PinAdd or the last-look withdrawal. A rootless row
+	// stored nothing a row can name, so it fails and the retry re-arms it. A row
+	// with a root may have blocks on the node, or even a pin (a crash between
+	// PinAdd and MarkReferencePinPinned), and left enrolling the origin would
+	// keep approving its objects; it is withdrawn for the sweep instead.
 	for _, r := range rows {
-		if r.RootCid == nil { // a row with a root is the withdrawal sweep's
-			if err := e.fail(ctx, r.ID, CodeInterrupted); err != nil {
-				return err
-			}
+		to := "failed"
+		if r.RootCid != nil {
+			to = "withdrawing"
+		}
+		if err := e.move(ctx, r.ID, "enrolling", to, CodeInterrupted); err != nil {
+			return err
 		}
 	}
 	return nil

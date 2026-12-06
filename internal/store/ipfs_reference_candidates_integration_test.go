@@ -465,3 +465,37 @@ func TestMigration0201BackfillCountsAsWaited(t *testing.T) {
 		t.Fatalf("re-up after enrolment ran offered candidates at K=1: rows=%+v err=%v", rows, err)
 	}
 }
+
+// TestReferenceCandidatesUntriedBeforeRetried: a failed row past its retry
+// delay is offered after a never-attempted candidate even when its clock is
+// older, so a failure that keeps re-reading a large tree cannot spend the
+// day's budget ahead of videos not yet tried.
+func TestReferenceCandidatesUntriedBeforeRetried(t *testing.T) {
+	retried, fresh := newRefLedger(t), newRefLedger(t)
+	retried.publicFor(60 * day)
+	fresh.publicFor(30 * day)
+	pin, err := retried.insert(retried.masterKey, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.set(pin.ID, "enrolling", "failed") != 1 {
+		t.Fatal("fixture: enrolling -> failed did not move")
+	}
+	retried.exec(`UPDATE ipfs_reference_pins SET updated_at = now() - interval '2 hours' WHERE id = $1`, pin.ID)
+	rows, err := retried.q.ListReferenceEnrolmentCandidates(retried.ctx, sqlcgen.ListReferenceEnrolmentCandidatesParams{
+		HoldbackDays: 7, RetryFailedAfterSeconds: 3600, RetryPermanentAfterSeconds: 86400, Lim: 100000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := map[uuid.UUID]int{}
+	for i, r := range rows {
+		at[r.VideoID] = i + 1
+	}
+	if at[retried.videoID] == 0 || at[fresh.videoID] == 0 {
+		t.Fatalf("both must be candidates: positions %v", at)
+	}
+	if at[fresh.videoID] > at[retried.videoID] {
+		t.Fatalf("the retried failure (older clock) is offered before the untried video: %d < %d",
+			at[retried.videoID], at[fresh.videoID])
+	}
+}
