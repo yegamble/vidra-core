@@ -32,7 +32,7 @@ func (f *fakeLedger) ListReferencePinsLeavingGate(_ context.Context, lim int32) 
 	return out, nil
 }
 
-func (f *fakeLedger) ListPinnedReferencePinsByRoot(_ context.Context, root string) ([]sqlcgen.IpfsReferencePin, error) {
+func (f *fakeLedger) ListHeldReferencePinsByRoot(_ context.Context, root string) ([]sqlcgen.IpfsReferencePin, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.rootLookups == nil {
@@ -41,7 +41,7 @@ func (f *fakeLedger) ListPinnedReferencePinsByRoot(_ context.Context, root strin
 	f.rootLookups[root]++
 	var out []sqlcgen.IpfsReferencePin
 	for _, p := range f.sorted() {
-		if p.State == "pinned" && p.RootCid != nil && *p.RootCid == root {
+		if (p.State == "pinned" || p.State == "withdrawing") && p.RootCid != nil && *p.RootCid == root {
 			out = append(out, *p)
 		}
 	}

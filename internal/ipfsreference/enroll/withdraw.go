@@ -50,7 +50,7 @@ type SweepLedger interface {
 	ListReferencePinsByState(ctx context.Context, arg sqlcgen.ListReferencePinsByStateParams) ([]sqlcgen.IpfsReferencePin, error)
 	ListReferencePinsLeavingGate(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
 	ListEnrollingReferencePinsWithRoot(ctx context.Context, lim int32) ([]sqlcgen.IpfsReferencePin, error)
-	ListPinnedReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
+	ListHeldReferencePinsByRoot(ctx context.Context, rootCid string) ([]sqlcgen.IpfsReferencePin, error)
 	SetReferencePinState(ctx context.Context, arg sqlcgen.SetReferencePinStateParams) (int64, error)
 	ReferenceEnrollEpochHeld(ctx context.Context, epoch int64) (bool, error)
 }
@@ -131,8 +131,8 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 		if err != nil {
 			return rep, err
 		}
+		// Oldest rows first, so the cap's choice does not depend on map order.
 		slices.SortFunc(heal, func(x, y sqlcgen.IpfsReferencePin) int { return cmp.Compare(x.ID, y.ID) })
-		heal = slices.CompactFunc(heal, func(x, y sqlcgen.IpfsReferencePin) bool { return x.ID == y.ID })
 		if room := max(s.maxHeal-rep.Healed, 0); len(heal) > room {
 			// p keeps its shared_block code and stays withdrawing for a later pass.
 			heal = heal[:room]
@@ -179,12 +179,24 @@ func (s *Sweeper) Pass(ctx context.Context, epoch int64, batch int32) (SweepRepo
 }
 
 // withdraw removes p's pin and blocks. It returns the pinned rows to heal
-// (they read a block through p's origin URLs), the pinned rows sharing p's
-// root, and a code when p must stay withdrawing for a retry.
+// (they read a block through the group's origin URLs), the other pinned or
+// withdrawing rows sharing p's root, and a code when p must stay withdrawing.
+//
+// A same-root group is one DAG behind one pin, and a block in it may be stored
+// under any member's URL (whichever added it first). So the group's URLs are
+// all p's own, and the group finishes together: a twin that finished alone
+// would leave a borrower reading through a member's refused URL for good.
 func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (heal, same []sqlcgen.IpfsReferencePin, code string, err error) {
 	root := *p.RootCid
-	if same, err = s.l.ListPinnedReferencePinsByRoot(ctx, root); err != nil {
+	group, err := s.l.ListHeldReferencePinsByRoot(ctx, root)
+	if err != nil {
 		return nil, nil, "", fmt.Errorf("withdraw: same root: %w", err)
+	}
+	owners := []string{p.VideoID.String()}
+	for _, row := range group {
+		if row.ID != p.ID {
+			same, owners = append(same, row), append(owners, row.VideoID.String())
+		}
 	}
 	// Walk before unpinning, while every block is still held.
 	nodes, leaves, err := s.walk(ctx, root)
@@ -201,18 +213,19 @@ func (s *Sweeper) withdraw(ctx context.Context, p sqlcgen.IpfsReferencePin) (hea
 	// and the root last: a retry must still be able to walk to every leaf a
 	// failed removal left behind, and a node missing on that walk then means
 	// its whole subtree is already gone.
-	if heal, code, err = s.remove(ctx, p, leaves); err != nil || code != "" {
+	if heal, code, err = s.remove(ctx, owners, leaves); err != nil || code != "" {
 		return heal, same, code, err
 	}
 	slices.Reverse(nodes)
-	heal, code, err = s.remove(ctx, p, nodes)
+	heal, code, err = s.remove(ctx, owners, nodes)
 	return heal, same, code, err
 }
 
 // remove deletes ids from the node in batches. A refusal is done when the
 // block is gone or another root holds it under its own reference; a block
-// another pinned video reads through p's origin URL names that video to heal.
-func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
+// another pinned video reads through an owner's origin URL names that video to
+// heal. owners are the video ids of p's same-root group.
+func (s *Sweeper) remove(ctx context.Context, owners []string, ids []string) (heal []sqlcgen.IpfsReferencePin, code string, err error) {
 	refused, vias := map[string]string{}, map[string]bool{}
 	for batch := range slices.Chunk(ids, s.rmBatch) {
 		if err := s.guard(ctx); err != nil {
@@ -226,7 +239,6 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 			refused[id] = why
 		}
 	}
-	prefix := ipfsreference.OriginBase + "/v1/references/" + p.VideoID.String() + "/"
 	for id, why := range refused {
 		via, shared := strings.CutPrefix(why, "pinned via ")
 		switch {
@@ -239,8 +251,8 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				code = CodeBlockRmFailed
 				continue
 			}
-			if !slices.ContainsFunc(entries, func(e kubo.FilestoreEntry) bool { return strings.HasPrefix(e.FilePath, prefix) }) {
-				continue // the other video's own copy or reference: not p's to remove
+			if !slices.ContainsFunc(entries, func(e kubo.FilestoreEntry) bool { return owned(e.FilePath, owners) }) {
+				continue // the other video's own copy or reference: not the group's to remove
 			}
 			// The other video reads this block through p's URL, which the origin
 			// now refuses: withdraw it too, so the enroller re-adds it with its
@@ -253,7 +265,7 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				continue // one lookup per root: its rows are already to heal, or none
 			}
 			vias[via] = true
-			rows, err := s.l.ListPinnedReferencePinsByRoot(ctx, via)
+			rows, err := s.l.ListHeldReferencePinsByRoot(ctx, via)
 			if err != nil {
 				return nil, "", fmt.Errorf("withdraw: pinned via: %w", err)
 			}
@@ -263,12 +275,24 @@ func (s *Sweeper) remove(ctx context.Context, p sqlcgen.IpfsReferencePin, ids []
 				}
 				continue
 			}
-			heal, code = append(heal, rows...), CodeSharedBlock
+			code = CodeSharedBlock // a withdrawing row there removes its own pin; wait for it
+			for _, row := range rows {
+				if row.State == "pinned" {
+					heal = append(heal, row)
+				}
+			}
 		default:
 			code = CodeBlockRmFailed
 		}
 	}
 	return heal, code, nil
+}
+
+// owned reports whether a filestore path is one of the owners' origin URLs.
+func owned(path string, owners []string) bool {
+	return slices.ContainsFunc(owners, func(v string) bool {
+		return strings.HasPrefix(path, ipfsreference.OriginBase+"/v1/references/"+v+"/")
+	})
 }
 
 // walk lists root's DAG one dag-pb node at a time and never opens a raw leaf.

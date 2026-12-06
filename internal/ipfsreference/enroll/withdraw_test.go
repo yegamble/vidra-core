@@ -253,44 +253,33 @@ func (l *loseAfter) ConfirmHeld(context.Context) (bool, error) {
 	return true, nil
 }
 
-// A deposed enroller stops touching the node: the guard before each unpin and
-// each block/rm batch confirms the lock on its session and the epoch. The row
-// stays withdrawing and the next holder finishes it.
+// A deposed enroller stops touching the node: the guard before the unpin and
+// before every block/rm batch (here one block each) confirms the lock and the
+// epoch. The row stays withdrawing and the next holder finishes it.
 func TestSweepMakesNoNodeCallOnceTheLockIsLost(t *testing.T) {
 	for _, tc := range []struct {
-		heldFor int
+		heldFor int // checks passed: the unpin, then one batch each
 		bump    bool
 		want    error
-	}{{0, false, errLockLost}, {1, false, errLockLost}, {0, true, ErrFenced}, {1, true, ErrFenced}} {
+	}{{0, false, errLockLost}, {2, false, errLockLost}, {0, true, ErrFenced}, {2, true, ErrFenced}} {
 		r := newSweepRig(t)
 		a := uuid.New()
-		root := r.k.add(r.l, a, []string{"a1", "a2"})
+		root := r.k.add(r.l, a, []string{"x1", "x2", "x3"})
 		delete(r.l.view, a)
 		lock := &loseAfter{fakeLock: r.lock, n: tc.heldFor}
 		if tc.bump {
 			lock.bump = r.l
 		}
-		blocks := len(r.k.blocks)
-		if _, err := NewSweeper(r.l, r.k, lock).Pass(context.Background(), r.l.epoch, 100); !errors.Is(err, tc.want) ||
-			r.k.pins[root] != (tc.heldFor == 0) || len(r.k.blocks) != blocks || r.state(a) != "withdrawing" {
-			t.Fatalf("%+v: sweep = %v, pinned %v, blocks %d of %d, %s", tc, err, r.k.pins[root], len(r.k.blocks), blocks, r.state(a))
+		s := NewSweeper(r.l, r.k, lock)
+		s.rmBatch = 1
+		_, err := s.Pass(context.Background(), r.l.epoch, 100)
+		if left := len(r.k.referencing(a)); !errors.Is(err, tc.want) || r.k.pins[root] != (tc.heldFor == 0) ||
+			left != 3-max(tc.heldFor-1, 0) || r.state(a) != "withdrawing" {
+			t.Fatalf("%+v: sweep = %v, pinned %v, %d of 3 leaves left, %s", tc, err, r.k.pins[root], left, r.state(a))
 		}
 		if rep := r.pass(); rep.Withdrawn != 1 || len(r.k.blocks) != 0 {
 			t.Fatalf("%+v: next holder: report %+v, blocks left %d", tc, rep, len(r.k.blocks))
 		}
-	}
-}
-
-// The guard runs before every block/rm batch, not once per removal.
-func TestSweepGuardsEveryBlockRemovalBatch(t *testing.T) {
-	r := newSweepRig(t)
-	a := uuid.New()
-	r.k.add(r.l, a, []string{"x1", "x2", "x3"})
-	delete(r.l.view, a)
-	r.s = NewSweeper(r.l, r.k, &loseAfter{fakeLock: r.lock, n: 2}) // the unpin and one batch
-	r.s.rmBatch = 1
-	if _, err := r.s.Pass(context.Background(), r.l.epoch, 100); !errors.Is(err, errLockLost) || len(r.k.referencing(a)) != 2 {
-		t.Fatalf("sweep = %v, %d of 3 leaves left; one batch may run after the last check", err, len(r.k.referencing(a)))
 	}
 }
 
@@ -360,5 +349,34 @@ func TestSweepConvergesWhenTwoVideosBorrowOneBlock(t *testing.T) {
 	}
 	if r.state(a) != "withdrawn" || len(r.k.referencing(a)) != 0 || readds[b] > 1 || readds[c] > 1 {
 		t.Fatalf("a %s, blocks still read from a %v, re-reads %v", r.state(a), r.k.referencing(a), readds)
+	}
+}
+
+// A same-root twin owns the withdrawn video's URLs as much as the video does:
+// with more borrowers than the cap, the withdrawal waits, the twin comes first
+// in the next pass (oldest updated_at), and it must heal the borrowers still
+// reading through those URLs rather than finish the group with one stranded.
+func TestSweepTwinDoesNotStrandABorrower(t *testing.T) {
+	r := newSweepRig(t)
+	r.s.maxHeal = 2
+	a, twin := uuid.New(), uuid.New()
+	leaves := []string{"x1", "x2", "x3", "a1"}
+	r.k.add(r.l, a, leaves)
+	r.k.add(r.l, twin, leaves)
+	borrowers := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	for i, b := range borrowers {
+		r.k.add(r.l, b, []string{leaves[i], "own" + leaves[i]})
+	}
+	delete(r.l.view, a)
+	for i := 0; i < 4; i++ {
+		r.pass()
+	}
+	for _, v := range append(borrowers, a, twin) {
+		if r.state(v) != "withdrawn" {
+			t.Errorf("%v is %s", v, r.state(v))
+		}
+	}
+	if len(r.k.referencing(a)) != 0 {
+		t.Fatalf("blocks still read through a's URL: %v", r.k.referencing(a))
 	}
 }

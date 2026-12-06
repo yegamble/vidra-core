@@ -279,10 +279,11 @@ WHERE p.state = 'pinned'
 ORDER BY p.updated_at, p.id
 LIMIT sqlc.arg(lim)::integer;
 
--- name: ListPinnedReferencePinsByRoot :many
--- Pinned rows whose root is root_cid. Two videos with byte-identical trees
--- have the same root, and the node holds one pin for it; a block the node
--- refuses to remove reports the root it is "pinned via".
+-- name: ListHeldReferencePinsByRoot :many
+-- Pinned or withdrawing rows (their blocks may be on the node) whose root is
+-- root_cid. Two videos with byte-identical trees have the same root, and the
+-- node holds one pin for it; a block the node refuses to remove reports the
+-- root it is "pinned via".
 SELECT * FROM ipfs_reference_pins
-WHERE root_cid = sqlc.arg(root_cid)::text AND state = 'pinned'
+WHERE root_cid = sqlc.arg(root_cid)::text AND state IN ('pinned', 'withdrawing')
 ORDER BY id;
