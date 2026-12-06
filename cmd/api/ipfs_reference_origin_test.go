@@ -86,6 +86,11 @@ func TestIPFSReferenceOriginNoLedgerRowIsNotApproved(t *testing.T) {
 	if _, ok, err = (ledgerApprover{&fakeLedger{err: errors.New("boom")}}).Approve(context.Background(), "x"); ok || err == nil {
 		t.Fatalf("failed lookup: ok=%v err=%v, want an error", ok, err)
 	}
+	// No hash on record (0202) reaches the handler as "": size-only checking.
+	o, ok, err := ledgerApprover{&fakeLedger{row: sqlcgen.ReferenceObjectApprovalRow{State: "pinned", Size: 3}}}.Approve(context.Background(), "x")
+	if !ok || err != nil || o.SHA256 != "" {
+		t.Fatalf("hashless row: %+v ok=%v err=%v", o, ok, err)
+	}
 }
 
 type fixedLimits struct{}
@@ -105,7 +110,7 @@ func seedLocal(t *testing.T, body []byte) (*storage.Local, sqlcgen.ReferenceObje
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(body)
-	row := sqlcgen.ReferenceObjectApprovalRow{ObjectKey: key, Size: int64(len(body)), Sha256: hex.EncodeToString(sum[:]), State: "pinned"}
+	row := sqlcgen.ReferenceObjectApprovalRow{ObjectKey: key, Size: int64(len(body)), Sha256: ptr(hex.EncodeToString(sum[:])), State: "pinned"}
 	return blobs, row
 }
 
@@ -264,3 +269,5 @@ func TestIPFSReferenceOriginServerTimeouts(t *testing.T) {
 		t.Fatalf("unset server limits: %+v", s)
 	}
 }
+
+func ptr[T any](v T) *T { return &v }

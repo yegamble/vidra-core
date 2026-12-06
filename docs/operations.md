@@ -1779,11 +1779,47 @@ The verified-playback reference node reads every block back from the bucket
 through this subcommand. It serves an object only while the ledger approves it,
 caches an approval for at most 10 s, and holds no Kubo credential. It is not
 started by this repo's compose file: the vidra meta repo's reference profile
-runs it from the api image with the api's `DATABASE_URL` and `STORAGE_*`
-settings, plus `IPFS_REFERENCE_ORIGIN_ADDR`, the `ip:port` to listen on. That
-address must be a literal loopback or private IP: an unset, wildcard, hostname
-or public value is refused, and any config load rejects a malformed one. The
-port the node expects is 8785. The daily budget and the viewer ceiling come
+runs it from the api image. Its configuration loader reads only these
+variables, and the container should be given nothing else (no signing key,
+encryption keys, mail, OAuth or Redis settings):
+
+- `DATABASE_URL` (required);
+- `IPFS_REFERENCE_ORIGIN_ADDR` (required): the `ip:port` to listen on, a
+  literal loopback or private IP. An unset, wildcard, hostname or public value
+  is refused when the origin starts. Only the origin reads it; the api and
+  worker ignore it. The port the node expects is 8785;
+- `STORAGE_BACKEND`, and for `local` `STORAGE_LOCAL_ROOT`, for `s3`
+  `STORAGE_S3_ENDPOINT`, `STORAGE_S3_READ_ENDPOINT`, `STORAGE_S3_BUCKET`,
+  `STORAGE_S3_ACCESS_KEY`, `STORAGE_S3_SECRET_KEY`, `STORAGE_S3_REGION`,
+  `STORAGE_S3_USE_SSL`, `STORAGE_S3_FORCE_PATH_STYLE`, with the same meanings
+  as for the api;
+- `LOG_LEVEL`, `LOG_FORMAT` (optional).
+
+That list is what the origin's own code reads, not everything the process can
+pick up. Libraries it links still honour their own environment: the Postgres
+driver reads `PG*` variables (`PGPASSWORD`, `PGSSLMODE`, `PGHOST`, ...) and a
+`.pgpass` / `PGPASSFILE` file, and Go's HTTP transport honours `HTTP_PROXY`,
+`HTTPS_PROXY` and `NO_PROXY` for S3 requests. Do not set those in the origin
+container unless you mean them to apply.
+
+Least privilege:
+
+- **Bucket.** The origin only reads, so give it a read-only bucket key (and
+  mount local storage read-only), not the api's read-write one. Every read is
+  one closed byte range of at most 1 MiB.
+- **Database.** Give it its own Postgres role, not the api's `DATABASE_URL`.
+  From the code, the origin needs:
+  - `SELECT` on `ipfs_reference_objects`, `ipfs_reference_pins` and the view
+    `ipfs_public_reference_videos` (the approval query). The view runs with its
+    owner's rights, so the role needs no grant on the tables behind it;
+  - `SELECT`, `INSERT`, `UPDATE` on `ipfs_reference_budget_days` (the byte
+    counters, an upsert with `RETURNING`);
+  - `SELECT` on `instance_settings` and `settings_version` (the two limits, and
+    the counter that says when to re-read them).
+
+  It writes nothing else. **No migration creates this role yet**: until one
+  does, an operator must create it and grant these by hand, and a dump/restore
+  does not carry the role or its grants across. The daily budget and the viewer ceiling come
 from the `ipfs_reference` admin settings and apply without a restart. The
 origin opens its listener only after its first write of today's byte counts to
 Postgres succeeds, then writes them every 10 s and at shutdown.
