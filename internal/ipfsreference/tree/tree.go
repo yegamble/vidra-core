@@ -2,19 +2,18 @@
 // IPFS node for one video's promoted HLS generation (build plan C7b).
 //
 // Whatever this list names becomes anonymously fetchable by content id, so it
-// is exactly the files the HLS routes serve, decided by the one shared
-// definition (mediaroute.HLSServedRel, which the copy-mirror also pins by), and
-// never a progressive or audio-only download that happens to sit in the same
-// directory.
+// is exactly the files the HLS routes serve for the generation's recorded
+// packaging format, decided by the shared definition
+// (mediaroute.HLSServedRelInFormat, which blobverify applies too), and never a
+// progressive or audio-only download, nor a stale tree of the other format,
+// that happens to sit in the same directory.
 //
-// Build is pure: it reads no storage and computes no hash. The object id
-// commits to each object's sha256, and a multipart part's Abspath header is
-// sent before its body, so the digest cannot be taken while the object streams
-// to the node. It must already be on record; a listed file without one refuses
-// the tree (ErrNoRecordedHash) rather than being read twice.
+// Build is pure: it reads no storage and hashes nothing. The object id holds no
+// content hash (see ipfsreference.OID); integrity rests on the node
+// hash-checking every block against the CID.
 //
 // It does not parse playlists: membership is the shared path definition, and
-// completeness is a shape check (a master, a media playlist, a payload).
+// completeness here is a shape check (a master, a media playlist, a payload).
 //
 // The package must not import the Kubo client: only internal/ipfsreference/enroll
 // may (see kubo/boundary_test.go). Its output maps field for field onto
@@ -24,7 +23,6 @@ package tree
 import (
 	"errors"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -34,16 +32,25 @@ import (
 	"github.com/vidra/vidra-core/internal/mediaroute"
 )
 
-// TinyMaxBytes is the size at or under which an object is added by copy rather
-// than by reference (spec §6.2 placeholder). Playlists and init segments are
-// that small and are the files most likely to be byte-identical across videos;
-// copying them keeps one video's withdrawal from removing a block another
-// video's tree still references by URL.
-const TinyMaxBytes = 32 << 10
+const (
+	// TinyMaxBytes is the size at or under which an object is added by copy
+	// rather than by reference (spec §6.2 placeholder). Playlists and init
+	// segments are that small and are the files most likely to be
+	// byte-identical across videos; copying them keeps one video's withdrawal
+	// from removing a block another video's tree still references by URL.
+	TinyMaxBytes = 32 << 10
+	// MaxObjects and MaxBytes bound one tree. They equal the bounds the
+	// PeerTube importer puts on one HLS tree (peertubeimport.MaxHLSTreeObjects,
+	// MaxHLSTreeBytes; a test pins them equal). A tree above either is not
+	// enrolled; it still plays from the origin.
+	MaxObjects = 10000
+	MaxBytes   = 64 << 30
+)
 
 var (
-	// ErrInvalidGeneration means the video id or master key is malformed, or a
-	// native master is not under this video's own HLS directory.
+	// ErrInvalidGeneration means the video id, master key or format is
+	// malformed, a native master is not under this video's own HLS directory,
+	// or an imported master is not streaming-playlists/hls/<dir>/<file>.
 	ErrInvalidGeneration = errors.New("tree: generation is not this video's")
 	// ErrUnsafePath means a listed key is outside the generation or has a path
 	// element that could escape or alias inside the wrapped directory.
@@ -53,18 +60,31 @@ var (
 	// ErrIncomplete means the generation cannot play: no master, no media
 	// playlist, no media payload, or an empty object.
 	ErrIncomplete = errors.New("tree: generation is empty or incomplete")
-	// ErrNoRecordedHash means a playback file has no recorded sha256.
-	ErrNoRecordedHash = errors.New("tree: playback file has no recorded sha256")
-
-	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// ErrTooManyObjects means the tree lists more than MaxObjects files.
+	ErrTooManyObjects = errors.New("tree: too many objects")
+	// ErrTooLarge means the tree's files total more than MaxBytes.
+	ErrTooLarge = errors.New("tree: too many bytes")
 )
 
-// Stored is one object listed under the generation's directory, with the
-// sha256 the caller has on record for it ("" when it has none).
+// Generation identifies the served generation exactly as the playback
+// session reads it from the video's streaming-playlist row: the promoted
+// master key and its recorded packaging format. The ledger keys a pin on
+// (video_id, master_key) and the session offers a pin only for the master it
+// is serving, so the enroller re-reads the row and compares it with
+// Tree.Generation before pinning.
+type Generation struct {
+	VideoID   string
+	MasterKey string
+	Format    string // media.HLSFormatTS or media.HLSFormatCMAF
+}
+
+// Stored is one object listed under the generation's directory. Size is the
+// value the storage listing (or a stat) reported for the object, never a
+// database column: the origin serves exactly that many bytes and the oid
+// commits to it.
 type Stored struct {
-	Key    string
-	Size   int64
-	SHA256 string
+	Key  string
+	Size int64
 }
 
 // Object is one file of the playback tree, in add order.
@@ -72,72 +92,90 @@ type Object struct {
 	RelPath   string // path inside the wrapped directory, the part's name
 	ObjectKey string // storage key the origin serves
 	Size      int64
-	SHA256    string
 	OID       string // ipfsreference.OID of this object
 	OriginURL string // the part's Abspath
 	Tiny      bool   // add by copy, not by reference
 }
 
-// Build returns the playback objects of the generation whose master is
-// masterKey, sorted by RelPath in byte order: the root CID depends on add
-// order, so the same generation must always yield the same list.
-func Build(videoID, masterKey string, listing []Stored) ([]Object, error) {
-	prefix, err := generationPrefix(videoID, masterKey)
+// Tree is a built playback tree and the generation it was built for.
+type Tree struct {
+	Generation Generation
+	Objects    []Object // sorted by RelPath in byte order
+	Bytes      int64
+}
+
+// Build returns the playback objects of gen. They are sorted by RelPath in
+// byte order: the root CID depends on add order, so the same generation must
+// always yield the same list, whatever order storage listed it in.
+func Build(gen Generation, listing []Stored) (Tree, error) {
+	prefix, err := generationPrefix(gen)
 	if err != nil {
-		return nil, err
+		return Tree{}, err
 	}
-	imported := mediaroute.IsPeerTubeHLSMasterKey(masterKey)
+	imported := mediaroute.IsPeerTubeHLSMasterKey(gen.MasterKey)
+	cmaf := gen.Format == media.HLSFormatCMAF
 	seen := make(map[string]bool, len(listing))
-	var objs []Object
+	t := Tree{Generation: gen}
 	for _, s := range listing {
 		rel, ok := strings.CutPrefix(s.Key, prefix)
 		if !ok || !safePath(rel) {
-			return nil, ErrUnsafePath
+			return Tree{}, ErrUnsafePath
 		}
 		if seen[rel] {
-			return nil, ErrCollision
+			return Tree{}, ErrCollision
 		}
 		seen[rel] = true
-		if !mediaroute.HLSServedRel(rel, masterKey, imported) {
+		if !mediaroute.HLSServedRelInFormat(rel, gen.MasterKey, imported, cmaf) {
 			continue
 		}
 		if s.Size <= 0 {
-			return nil, ErrIncomplete
+			return Tree{}, ErrIncomplete
 		}
-		if !sha256Hex.MatchString(s.SHA256) {
-			return nil, ErrNoRecordedHash
+		if len(t.Objects) == MaxObjects {
+			return Tree{}, ErrTooManyObjects
 		}
-		oid, err := ipfsreference.OID(videoID, masterKey, rel, s.Size, s.SHA256)
+		if s.Size > MaxBytes-t.Bytes {
+			return Tree{}, ErrTooLarge
+		}
+		oid, err := ipfsreference.OID(gen.VideoID, gen.MasterKey, rel, s.Size)
 		if err != nil {
-			return nil, ErrUnsafePath
+			return Tree{}, ErrUnsafePath
 		}
-		origin, err := ipfsreference.OriginURL(videoID, oid)
+		origin, err := ipfsreference.OriginURL(gen.VideoID, oid)
 		if err != nil {
-			return nil, ErrInvalidGeneration
+			return Tree{}, ErrInvalidGeneration
 		}
-		objs = append(objs, Object{
-			RelPath: rel, ObjectKey: s.Key, Size: s.Size, SHA256: s.SHA256,
+		t.Bytes += s.Size
+		t.Objects = append(t.Objects, Object{
+			RelPath: rel, ObjectKey: s.Key, Size: s.Size,
 			OID: oid, OriginURL: origin, Tiny: s.Size <= TinyMaxBytes,
 		})
 	}
-	if !playable(objs, path.Base(masterKey)) {
-		return nil, ErrIncomplete
+	if !playable(t.Objects, path.Base(gen.MasterKey)) {
+		return Tree{}, ErrIncomplete
 	}
-	slices.SortFunc(objs, func(a, b Object) int { return strings.Compare(a.RelPath, b.RelPath) })
-	return objs, nil
+	slices.SortFunc(t.Objects, func(a, b Object) int { return strings.Compare(a.RelPath, b.RelPath) })
+	return t, nil
 }
 
-// generationPrefix is the directory holding masterKey. A native master must
+// generationPrefix is the directory holding the master. A native master must
 // sit under this video's HLS directory. An imported tree keeps the source
-// instance's own directory id, which cannot be tied to videoID here; the
-// caller's master key comes from this video's playlist record.
-func generationPrefix(videoID, masterKey string) (string, error) {
-	id, err := uuid.Parse(videoID)
-	if err != nil || id.String() != videoID || !safePath(masterKey) || !strings.Contains(masterKey, "/") {
+// instance's own directory id, which cannot be tied to the video here (the
+// caller's master key comes from this video's playlist record), but it must be
+// exactly streaming-playlists/hls/<dir>/<file>: a master directly under the
+// shared hls/ directory would make every imported tree its "generation".
+func generationPrefix(gen Generation) (string, error) {
+	id, err := uuid.Parse(gen.VideoID)
+	if err != nil || id.String() != gen.VideoID || !safePath(gen.MasterKey) ||
+		(gen.Format != media.HLSFormatTS && gen.Format != media.HLSFormatCMAF) {
 		return "", ErrInvalidGeneration
 	}
-	prefix := path.Dir(masterKey) + "/"
-	if !mediaroute.IsPeerTubeHLSMasterKey(masterKey) && !strings.HasPrefix(prefix, media.HLSKeyPrefix(id)+"/") {
+	prefix := path.Dir(gen.MasterKey) + "/"
+	if mediaroute.IsPeerTubeHLSMasterKey(gen.MasterKey) {
+		if strings.Count(gen.MasterKey, "/") != 3 {
+			return "", ErrInvalidGeneration
+		}
+	} else if !strings.HasPrefix(prefix, media.HLSKeyPrefix(id)+"/") {
 		return "", ErrInvalidGeneration
 	}
 	return prefix, nil

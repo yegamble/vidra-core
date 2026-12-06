@@ -111,3 +111,22 @@ func HLSServedRel(rel, masterKey string, peertube bool) bool {
 	canonical, cmaf, _ := HLSChildShape(rendition, file)
 	return canonical || cmaf
 }
+
+// HLSServedRelInFormat is HLSServedRel for a tree whose recorded packaging
+// format is known (streaming_playlists.format). The MPEG-TS and CMAF naming
+// schemes are mutually exclusive, and a native child of the OTHER scheme is not
+// served: handleGetHLSFile answers 404 for it and blobverify refuses a
+// reference to it, so an in-place tree holding both never exposes the stale
+// half. cmafTree is format == media.HLSFormatCMAF. An imported PeerTube tree has
+// no format of its own and is unaffected; the master is always served.
+func HLSServedRelInFormat(rel, masterKey string, peertube, cmafTree bool) bool {
+	if !HLSServedRel(rel, masterKey, peertube) {
+		return false
+	}
+	if peertube || !strings.Contains(rel, "/") {
+		return true
+	}
+	rendition, file, _ := strings.Cut(rel, "/")
+	_, cmaf, _ := HLSChildShape(rendition, file)
+	return cmaf == cmafTree
+}
