@@ -13,7 +13,8 @@
 // The oid derivation (OID) is NOT frozen in that sense. The enroller computes
 // an oid once and records it in the ledger; the origin looks the oid up there
 // and never recomputes it, so a changed derivation affects only enrolments
-// made after the change.
+// made after the change. It changed once already: the content hash was dropped
+// from it (see OID).
 package ipfsreference
 
 import (
@@ -118,20 +119,28 @@ func ParseOriginPath(target string) (videoID, oid string, err error) {
 // OID derives the opaque origin id of one object of a playback tree: the
 // SHA-256, in lower-case hex, of
 //
-//	video_id NUL master_key NUL relative path NUL decimal size NUL sha256
+//	video_id NUL master_key NUL relative path NUL decimal size
 //
 // relPath is the object's path inside the wrapped tree. No S3 version id is
 // included (owner ruling, 2026-12-05): the id then survives local or
 // unversioned storage and a bucket restore, and a changed object is still
-// refused because Kubo re-hashes every block it reads. Each field is checked
-// so that no NUL or alternative spelling can make two objects share a preimage.
-func OID(videoID, masterKey, relPath string, size int64, sha256Hex string) (string, error) {
-	if !uuidForm.MatchString(videoID) || !cleanKey(masterKey) || !cleanKey(relPath) ||
-		size < 0 || !hexForm.MatchString(sha256Hex) {
+// refused because Kubo re-hashes every block it reads.
+//
+// No content hash is included either (architect ruling, 2026-12-05). Core
+// records no sha256 for HLS playlists or segments (migration 0106), a part's
+// Abspath header is sent before its body so the hash cannot be taken while the
+// object streams to the node, and a separate hashing pass would double
+// enrolment egress. Integrity rests where it already did: the node hash-checks
+// every block against the CID.
+//
+// Each field is checked so that no NUL or alternative spelling can make two
+// objects share a preimage.
+func OID(videoID, masterKey, relPath string, size int64) (string, error) {
+	if !uuidForm.MatchString(videoID) || !cleanKey(masterKey) || !cleanKey(relPath) || size < 0 {
 		return "", ErrInvalidReference
 	}
 	sum := sha256.Sum256([]byte(strings.Join([]string{
-		videoID, masterKey, relPath, strconv.FormatInt(size, 10), sha256Hex,
+		videoID, masterKey, relPath, strconv.FormatInt(size, 10),
 	}, "\x00")))
 	return hex.EncodeToString(sum[:]), nil
 }
