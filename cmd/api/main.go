@@ -148,9 +148,17 @@ func main() {
 			// One-time backfill of images stored before upload-time
 			// normalisation; a dry run unless --apply. See normalize_images.go.
 			os.Exit(runNormalizeImages(os.Args[2:], os.Stdout, os.Stderr))
+		case "ipfs-reference-origin":
+			// The reference node's approval-gated way to the bucket; see
+			// ipfs_reference_origin.go. Runs until SIGTERM.
+			if err := runIPFSReferenceOrigin(os.Args[2:]); err != nil {
+				slog.Error("ipfs-reference-origin failed", "error", err)
+				os.Exit(1)
+			}
+			return
 		default:
 			slog.Error("unknown subcommand", "argv", os.Args[1],
-				"usage", "api ["+migrateUsage+"|"+verifyBlobsUsage+"|"+ownerRecoveryUsage+"|"+retainedUsage+"|"+normalizeImagesUsage+"] (no arguments runs the server)")
+				"usage", "api ["+migrateUsage+"|"+verifyBlobsUsage+"|"+ownerRecoveryUsage+"|"+retainedUsage+"|"+normalizeImagesUsage+"|"+ipfsReferenceOriginUsage+"] (no arguments runs the server)")
 			os.Exit(1)
 		}
 	}
