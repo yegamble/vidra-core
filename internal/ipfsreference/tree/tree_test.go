@@ -83,7 +83,8 @@ func TestBuildListsOnlyPlaybackFilesOfATSTree(t *testing.T) {
 }
 
 // The CMAF packager's generation: one "cmaf" directory shared by HLS and DASH.
-// The muxer's scratch master and the progressive MP4 are not playback files.
+// The muxer's scratch master and the progressive MP4 are not playback files,
+// and the DASH manifest is left out: no HLS playlist references it.
 func TestBuildListsOnlyPlaybackFilesOfACMAFTree(t *testing.T) {
 	listing := stored(nativePrefix,
 		"master.m3u8", "cmaf/stream.mpd", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8",
@@ -93,7 +94,7 @@ func TestBuildListsOnlyPlaybackFilesOfACMAFTree(t *testing.T) {
 	objs := build(t, cmafGen, listing)
 	want := []string{
 		"cmaf/chunk-0-00001.m4s", "cmaf/chunk-1-00001.m4s", "cmaf/iframe-0.m3u8", "cmaf/iframe-0.mp4",
-		"cmaf/init-0.mp4", "cmaf/init-1.mp4", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8", "cmaf/stream.mpd",
+		"cmaf/init-0.mp4", "cmaf/init-1.mp4", "cmaf/media_0.m3u8", "cmaf/media_1.m3u8",
 		"master.m3u8",
 	}
 	if got := rels(objs); !slices.Equal(got, want) {
@@ -129,7 +130,7 @@ func TestBuildListsOnlyTheRecordedFormatOfAMixedTree(t *testing.T) {
 		t.Fatalf("hls-ts listed %v, want %v", got, want)
 	}
 	if got, want := rels(build(t, cmafGen, listing)), []string{
-		"cmaf/chunk-0-00001.m4s", "cmaf/init-0.mp4", "cmaf/media_0.m3u8", "cmaf/stream.mpd", "master.m3u8",
+		"cmaf/chunk-0-00001.m4s", "cmaf/init-0.mp4", "cmaf/media_0.m3u8", "master.m3u8",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("cmaf listed %v, want %v", got, want)
 	}

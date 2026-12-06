@@ -12,8 +12,10 @@
 // content hash (see ipfsreference.OID); integrity rests on the node
 // hash-checking every block against the CID.
 //
-// It does not parse playlists: membership is the shared path definition, and
-// completeness here is a shape check (a master, a media playlist, a payload).
+// Build does not parse playlists: membership is the shared path definition,
+// and completeness is a shape check (a master, a media playlist, a payload).
+// CheckReferences then proves, from the playlist bodies, that the tree is
+// exactly what its playlists reference.
 //
 // The package must not import the Kubo client: only internal/ipfsreference/enroll
 // may (see kubo/boundary_test.go). Its output maps field for field onto
@@ -125,7 +127,10 @@ func Build(gen Generation, listing []Stored) (Tree, error) {
 			return Tree{}, ErrCollision
 		}
 		seen[rel] = true
-		if !mediaroute.HLSServedRelInFormat(rel, gen.MasterKey, imported, cmaf) {
+		// The DASH manifest is served by the HLS routes but referenced by no HLS
+		// playlist, and the verified player (hls.js) never requests it. Listing
+		// it would publish a file nothing plays from the node.
+		if !mediaroute.HLSServedRelInFormat(rel, gen.MasterKey, imported, cmaf) || path.Ext(rel) == ".mpd" {
 			continue
 		}
 		if s.Size <= 0 {
@@ -205,7 +210,7 @@ func playable(objs []Object, master string) bool {
 			hasMaster = true
 		case path.Ext(o.RelPath) == ".m3u8":
 			hasPlaylist = true
-		case path.Ext(o.RelPath) != ".mpd":
+		default:
 			hasPayload = true
 		}
 	}
