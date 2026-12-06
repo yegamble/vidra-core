@@ -327,8 +327,9 @@ func TestSweepDeduplicatesThenCapsHeals(t *testing.T) {
 // Two pinned videos read one block through the withdrawn video's URL. Kubo
 // names one "pinned via" root per refusal, and a healed video re-added before
 // the block is gone borrows it through that URL again (first adder wins). The
-// sweep retries the refused blocks after each heal within the pass, so with an
-// enrolment pass between sweeps (it re-offers a withdrawn row at once) the
+// sweep retries the refused blocks after each heal within the pass, so even if
+// an enrolment pass re-added a healed row between sweeps (the candidates query
+// holds a healed row back for the retry delay; this is the worst case) the
 // withdrawal finishes and each borrower is re-read once.
 func TestSweepConvergesWhenTwoVideosBorrowOneBlock(t *testing.T) {
 	r := newSweepRig(t)
@@ -469,5 +470,59 @@ func TestSweepSendsATimedOutRemovalToTheBack(t *testing.T) {
 	}
 	if r.state(b) != "withdrawn" || r.state(a) != "withdrawing" {
 		t.Fatalf("a %s, b %s; the row behind the stalled one never ran", r.state(a), r.state(b))
+	}
+}
+
+// The timed-out re-record is a ledger write after the deadline: it confirms the
+// lock first, and the epoch fences it. Lost lock or moved epoch: no change.
+func TestSweepTimedOutReRecordNeedsTheLock(t *testing.T) {
+	for _, bump := range []bool{false, true} {
+		r := newSweepRig(t)
+		a := uuid.New()
+		r.k.stall[r.k.add(r.l, a, []string{"a1"})] = true
+		delete(r.l.view, a)
+		lock := &loseAfter{fakeLock: r.lock}
+		if bump {
+			lock.bump = r.l
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		s := NewSweeper(r.l, r.k, lock)
+		_, err := s.Pass(ctx, r.l.epoch, 100)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || r.state(a) != "withdrawing" {
+			t.Fatalf("bump %v: sweep = %v, %s", bump, err, r.state(a))
+		}
+		if r.l.pin(a).LastErrorCode != CodeLeftGate {
+			t.Fatalf("bump %v: re-recorded without the lock: %s", bump, r.l.pin(a).LastErrorCode)
+		}
+	}
+}
+
+// The twin variant: a timed-out row is sent behind its same-root twin, which
+// then runs first; the group still finishes with no borrower stranded.
+func TestSweepTimedOutRowBehindItsTwinStrandsNobody(t *testing.T) {
+	r := newSweepRig(t)
+	r.s.maxHeal = 1
+	a, twin, b1, b2 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	root := r.k.add(r.l, a, []string{"x1", "x2", "a1"})
+	r.k.add(r.l, twin, []string{"x1", "x2", "a1"})
+	r.k.add(r.l, b1, []string{"x1", "b1"})
+	r.k.add(r.l, b2, []string{"x2", "b2"})
+	delete(r.l.view, a)
+	r.k.stall[root] = true
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	_, _ = r.s.Pass(ctx, r.l.epoch, 100)
+	cancel()
+	delete(r.k.stall, root)
+	for i := 0; i < 4; i++ {
+		r.pass()
+	}
+	for _, v := range []uuid.UUID{a, twin, b1, b2} {
+		if r.state(v) != "withdrawn" {
+			t.Errorf("%v is %s", v, r.state(v))
+		}
+	}
+	if len(r.k.referencing(a)) != 0 {
+		t.Fatalf("blocks still read through a's URL: %v", r.k.referencing(a))
 	}
 }

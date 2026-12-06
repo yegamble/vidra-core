@@ -212,6 +212,7 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) 
 		// A stalled sweep still leaves the pass the rest of the timeout.
 		wctx, wcancel := context.WithTimeoutCause(ctx, l.PassTimeout/withdrawShare, context.DeadlineExceeded)
 		err := l.Withdraw(wctx, l.epoch)
+		timedOut := errors.Is(wctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		wcancel()
 		if l.fencedOut(err, "withdrawal pass") {
 			return
@@ -222,6 +223,14 @@ func (l *Loop) pass(ctx context.Context, lost <-chan struct{}, since time.Time) 
 		}
 		if err != nil {
 			l.log().Warn("ipfs-reference-enroll: withdrawal pass failed; the next one retries", "error", err, "cause", context.Cause(ctx))
+		}
+		if timedOut {
+			// A block removal cut off by the deadline may still be running on
+			// the node, and the pass adds with pin=false: let it finish first.
+			select {
+			case <-ctx.Done():
+			case <-time.After(l.Settle):
+			}
 		}
 		if ctx.Err() != nil {
 			return

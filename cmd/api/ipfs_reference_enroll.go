@@ -173,12 +173,15 @@ func runIPFSReferenceEnrollWith(ctx context.Context, lookup func(string) (string
 	return nil
 }
 
-// logSweep logs a withdrawal pass that did something; an idle one, every
-// interval, logs nothing.
+// logSweep logs a withdrawal pass at Info only when it withdrew or healed a
+// row; one that only left rows waiting (it runs every interval) logs at Debug.
 func logSweep(lg *slog.Logger, withdrawn, pending, healed int) {
-	if withdrawn+pending+healed > 0 {
-		lg.Info("ipfs-reference-enroll: withdrawal pass", "withdrawn", withdrawn, "pending", pending, "healed", healed)
+	level := slog.LevelDebug
+	if withdrawn+healed > 0 {
+		level = slog.LevelInfo
 	}
+	lg.Log(context.Background(), level, "ipfs-reference-enroll: withdrawal pass", "withdrawn", withdrawn,
+		"pending", pending, "healed", healed)
 }
 
 // enrollHeartbeatTick gates the poller-tick heartbeat on the loop being live:

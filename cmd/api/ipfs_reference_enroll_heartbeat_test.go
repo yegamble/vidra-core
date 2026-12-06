@@ -31,11 +31,12 @@ func TestSweepLogIsQuietWhenIdle(t *testing.T) {
 	var buf bytes.Buffer
 	lg := slog.New(slog.NewTextHandler(&buf, nil))
 	logSweep(lg, 0, 0, 0)
+	logSweep(lg, 0, 3, 0) // only rows still waiting: Debug
 	if buf.Len() != 0 {
-		t.Fatalf("idle sweep logged %q", buf.String())
+		t.Fatalf("an idle or pending-only sweep logged at Info: %q", buf.String())
 	}
-	logSweep(lg, 0, 1, 0)
-	if !strings.Contains(buf.String(), "pending=1") {
-		t.Fatalf("a sweep that did something logged %q", buf.String())
+	logSweep(lg, 0, 0, 1)
+	if !strings.Contains(buf.String(), "healed=1") {
+		t.Fatalf("a sweep that healed logged %q", buf.String())
 	}
 }

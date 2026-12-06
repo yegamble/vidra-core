@@ -347,6 +347,12 @@ func (s *Sweeper) toBack(ctx context.Context, p sqlcgen.IpfsReferencePin, code s
 	}
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if s.lock == nil {
+		return
+	}
+	if held, err := s.lock.ConfirmHeld(wctx); err != nil || !held {
+		return
+	}
 	_, _ = s.set(wctx, p.ID, "withdrawing", "withdrawing", code)
 }
 

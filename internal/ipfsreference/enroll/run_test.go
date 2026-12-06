@@ -337,3 +337,23 @@ func TestLoopStarvesNeitherTheSweepNorThePass(t *testing.T) {
 		t.Fatalf("the pass had %v of 300ms after a stalled sweep; calls %v", left[0], rig.snapshot())
 	}
 }
+
+// A sweep cut by its deadline may leave a block removal running on the node,
+// and the pass adds with pin=false: it waits Settle first, then still runs.
+func TestLoopSettlesAfterATimedOutSweep(t *testing.T) {
+	rig, holdback := &loopRig{}, int64(7)
+	l := rig.loop(newFakeLock(true), &holdback)
+	l.PassTimeout, l.Settle = 300*time.Millisecond, 60*time.Millisecond
+	var ended time.Time
+	var gap []time.Duration
+	l.Withdraw = func(ctx context.Context, _ int64) error { <-ctx.Done(); ended = time.Now(); return ctx.Err() }
+	l.Pass = func(context.Context, Settings) (Report, error) {
+		gap = append(gap, time.Since(ended))
+		rig.note("pass")
+		return Report{}, nil
+	}
+	runUntil(t, l, func() bool { return rig.count("pass") >= 1 })
+	if gap[0] < 60*time.Millisecond {
+		t.Fatalf("the pass started %v after a timed-out sweep; want at least Settle", gap[0])
+	}
+}
