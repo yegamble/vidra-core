@@ -13,6 +13,12 @@ import (
 // The withdrawal calls (spec §0.4: withdrawal removes the blocks, not only
 // the pin). None of them walks a DAG: the sweep calls Refs one dag-pb node
 // at a time and never opens a raw leaf.
+//
+// Each is sent with Kubo's global offline option, so a block missing from the
+// node fails at once ("ipld: could not find <cid>") instead of waiting on a
+// network fetch that, with routing off, can only time out. In v0.43.0 refs and
+// block/rm honour it (cmdenv.GetApi); filestore/ls reads only the local
+// filestore and ignores it.
 
 // FilestoreEntry is one row of filestore/ls: where the node reads a block.
 type FilestoreEntry struct {
@@ -31,7 +37,7 @@ func (c *Client) Refs(ctx context.Context, node string) ([]string, error) {
 		return nil, fmt.Errorf("kubo: refs is only for dag-pb nodes, not %q", node)
 	}
 	var refs []string
-	err := c.rows(ctx, "refs", "arg="+node, func(raw json.RawMessage) error {
+	err := c.rows(ctx, "refs", "arg="+node+"&offline=true", func(raw json.RawMessage) error {
 		var row struct{ Ref, Err string }
 		if err := json.Unmarshal(raw, &row); err != nil || row.Err != "" {
 			return fmt.Errorf("kubo: refs row: %v %s", err, row.Err)
@@ -56,6 +62,7 @@ func (c *Client) BlockRm(ctx context.Context, cids []string) (map[string]string,
 	if len(cids) == 0 {
 		return nil, errors.New("kubo: block/rm needs at least one CID")
 	}
+	q.Set("offline", "true")
 	refused, seen := map[string]string{}, map[string]bool{}
 	trailer, err := c.call(ctx, "block/rm", q.Encode(), nil, "", func(raw json.RawMessage) error {
 		var row struct{ Hash, Error string }
@@ -89,7 +96,7 @@ func (c *Client) FilestoreLs(ctx context.Context, id string) ([]FilestoreEntry, 
 		return nil, err
 	}
 	var entries []FilestoreEntry
-	err := c.rows(ctx, "filestore/ls", "arg="+id, func(raw json.RawMessage) error {
+	err := c.rows(ctx, "filestore/ls", "arg="+id+"&offline=true", func(raw json.RawMessage) error {
 		var row struct {
 			FilestoreEntry
 			Key struct {
