@@ -3,19 +3,27 @@
 
 -- name: InsertReferencePin :one
 -- Record a new (video, generation) enrolment with the add parameters it uses.
--- A finished row (withdrawn / failed) is re-armed to enrolling under the
--- parameters given now; a live row is left alone and yields pgx.ErrNoRows.
-INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
-                                 cid_version, raw_leaves, wrap_with_directory)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (video_id, master_key) DO UPDATE
-SET state = 'enrolling', root_cid = NULL, chunker = EXCLUDED.chunker,
-    chunk_size = EXCLUDED.chunk_size, cid_version = EXCLUDED.cid_version,
-    raw_leaves = EXCLUDED.raw_leaves, wrap_with_directory = EXCLUDED.wrap_with_directory,
-    bytes = 0, objects = 0, last_error_code = '', enrolled_at = NULL,
-    withdrawal_started_at = NULL, withdrawn_at = NULL, updated_at = now()
-WHERE ipfs_reference_pins.state IN ('withdrawn', 'failed')
-RETURNING *;
+-- A finished row is re-armed to enrolling under the parameters given now: a
+-- withdrawn row (its blocks are gone) or a failed row, which by CHECK never
+-- holds a root. Re-arming deletes the pin's old object rows, which the origin
+-- would otherwise approve again at once. A live row yields pgx.ErrNoRows.
+WITH armed AS (
+    INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
+                                     cid_version, raw_leaves, wrap_with_directory)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (video_id, master_key) DO UPDATE
+    SET state = 'enrolling', root_cid = NULL, chunker = EXCLUDED.chunker,
+        chunk_size = EXCLUDED.chunk_size, cid_version = EXCLUDED.cid_version,
+        raw_leaves = EXCLUDED.raw_leaves, wrap_with_directory = EXCLUDED.wrap_with_directory,
+        bytes = 0, objects = 0, last_error_code = '', enrolled_at = NULL,
+        withdrawal_started_at = NULL, withdrawn_at = NULL, updated_at = now()
+    WHERE ipfs_reference_pins.state = 'withdrawn'
+       OR (ipfs_reference_pins.state = 'failed' AND ipfs_reference_pins.root_cid IS NULL)
+    RETURNING *
+), purged AS (
+    DELETE FROM ipfs_reference_objects WHERE pin_id IN (SELECT id FROM armed)
+)
+SELECT * FROM armed;
 
 -- name: InsertReferenceObject :execrows
 -- Record one object of a pin. Re-recording the same oid for the same pin
@@ -27,26 +35,51 @@ SET rel_path = EXCLUDED.rel_path, object_key = EXCLUDED.object_key,
     size = EXCLUDED.size, sha256 = EXCLUDED.sha256
 WHERE ipfs_reference_objects.pin_id = EXCLUDED.pin_id;
 
+-- name: RecordReferencePinRoot :execrows
+-- Called after the add and BEFORE the pin call, so a crash between pinning and
+-- MarkReferencePinPinned leaves a row that names its root: the sweep finds it
+-- with ListEnrollingReferencePinsWithRoot. Written once.
+UPDATE ipfs_reference_pins SET root_cid = sqlc.arg(root_cid)::text, updated_at = now()
+WHERE id = sqlc.arg(id) AND state = 'enrolling' AND root_cid IS NULL;
+
 -- name: MarkReferencePinPinned :execrows
+-- Only the root recorded before the pin call can be marked pinned.
 UPDATE ipfs_reference_pins
-SET state = 'pinned', root_cid = sqlc.arg(root_cid)::text, bytes = sqlc.arg(bytes)::bigint,
-    objects = sqlc.arg(objects)::integer, last_error_code = '', enrolled_at = now(), updated_at = now()
-WHERE id = sqlc.arg(id) AND state = 'enrolling';
+SET state = 'pinned', bytes = sqlc.arg(bytes)::bigint, objects = sqlc.arg(objects)::integer,
+    last_error_code = '', enrolled_at = now(), updated_at = now()
+WHERE id = sqlc.arg(id) AND state = 'enrolling' AND root_cid = sqlc.arg(root_cid)::text;
 
 -- name: SetReferencePinState :execrows
--- Compare-and-set transition to withdrawing, withdrawn or failed (enrolment
--- uses InsertReferencePin, pinning MarkReferencePinPinned). A writer whose view
--- of the row is stale moves nothing.
+-- Compare-and-set over the legal transitions only (enrolment is
+-- InsertReferencePin, pinning MarkReferencePinPinned):
+--   enrolling (no root)  -> failed       nothing can be on the node under a root
+--   enrolling (has root) -> withdrawing  the root may be pinned (crash after the
+--                                        pin call), so it is removed, never failed
+--   pinned               -> withdrawing
+--   withdrawing          -> withdrawing  a failed removal: record the error, retry
+--   withdrawing          -> withdrawn    blocks removed
+-- A writer whose view of the row is stale moves nothing.
 UPDATE ipfs_reference_pins
 SET state = sqlc.arg(to_state)::text,
     last_error_code = sqlc.arg(error_code)::text,
-    withdrawal_started_at = CASE WHEN sqlc.arg(to_state)::text IN ('withdrawing', 'withdrawn')
+    withdrawal_started_at = CASE WHEN sqlc.arg(to_state)::text = 'withdrawing'
                                  THEN COALESCE(withdrawal_started_at, now())
                                  ELSE withdrawal_started_at END,
     withdrawn_at = CASE WHEN sqlc.arg(to_state)::text = 'withdrawn' THEN now() ELSE withdrawn_at END,
     updated_at = now()
 WHERE id = sqlc.arg(id) AND state = sqlc.arg(from_state)::text
-  AND sqlc.arg(to_state)::text IN ('withdrawing', 'withdrawn', 'failed');
+  AND ((state = 'enrolling' AND root_cid IS NULL AND sqlc.arg(to_state)::text = 'failed')
+    OR (state = 'enrolling' AND root_cid IS NOT NULL AND sqlc.arg(to_state)::text = 'withdrawing')
+    OR (state IN ('pinned', 'withdrawing') AND sqlc.arg(to_state)::text = 'withdrawing')
+    OR (state = 'withdrawing' AND sqlc.arg(to_state)::text = 'withdrawn'));
+
+-- name: ListEnrollingReferencePinsWithRoot :many
+-- Enrolments that named a root but never reached pinned: the sweep withdraws
+-- any whose video has left the eligibility view.
+SELECT * FROM ipfs_reference_pins
+WHERE state = 'enrolling' AND root_cid IS NOT NULL
+ORDER BY updated_at, id
+LIMIT sqlc.arg(lim)::integer;
 
 -- name: AddReferenceBudgetBytes :one
 -- Add to today's (UTC) counter for one consumer and return the new total.

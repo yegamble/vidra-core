@@ -7,8 +7,10 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const addReferenceBudgetBytes = `-- name: AddReferenceBudgetBytes :one
@@ -69,17 +71,23 @@ func (q *Queries) InsertReferenceObject(ctx context.Context, arg InsertReference
 
 const insertReferencePin = `-- name: InsertReferencePin :one
 
-INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
-                                 cid_version, raw_leaves, wrap_with_directory)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (video_id, master_key) DO UPDATE
-SET state = 'enrolling', root_cid = NULL, chunker = EXCLUDED.chunker,
-    chunk_size = EXCLUDED.chunk_size, cid_version = EXCLUDED.cid_version,
-    raw_leaves = EXCLUDED.raw_leaves, wrap_with_directory = EXCLUDED.wrap_with_directory,
-    bytes = 0, objects = 0, last_error_code = '', enrolled_at = NULL,
-    withdrawal_started_at = NULL, withdrawn_at = NULL, updated_at = now()
-WHERE ipfs_reference_pins.state IN ('withdrawn', 'failed')
-RETURNING id, video_id, master_key, state, root_cid, chunker, chunk_size, cid_version, raw_leaves, wrap_with_directory, bytes, objects, last_error_code, enrolled_at, withdrawal_started_at, withdrawn_at, created_at, updated_at
+WITH armed AS (
+    INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
+                                     cid_version, raw_leaves, wrap_with_directory)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    ON CONFLICT (video_id, master_key) DO UPDATE
+    SET state = 'enrolling', root_cid = NULL, chunker = EXCLUDED.chunker,
+        chunk_size = EXCLUDED.chunk_size, cid_version = EXCLUDED.cid_version,
+        raw_leaves = EXCLUDED.raw_leaves, wrap_with_directory = EXCLUDED.wrap_with_directory,
+        bytes = 0, objects = 0, last_error_code = '', enrolled_at = NULL,
+        withdrawal_started_at = NULL, withdrawn_at = NULL, updated_at = now()
+    WHERE ipfs_reference_pins.state = 'withdrawn'
+       OR (ipfs_reference_pins.state = 'failed' AND ipfs_reference_pins.root_cid IS NULL)
+    RETURNING id, video_id, master_key, state, root_cid, chunker, chunk_size, cid_version, raw_leaves, wrap_with_directory, bytes, objects, last_error_code, enrolled_at, withdrawal_started_at, withdrawn_at, created_at, updated_at
+), purged AS (
+    DELETE FROM ipfs_reference_objects WHERE pin_id IN (SELECT id FROM armed)
+)
+SELECT id, video_id, master_key, state, root_cid, chunker, chunk_size, cid_version, raw_leaves, wrap_with_directory, bytes, objects, last_error_code, enrolled_at, withdrawal_started_at, withdrawn_at, created_at, updated_at FROM armed
 `
 
 type InsertReferencePinParams struct {
@@ -92,12 +100,35 @@ type InsertReferencePinParams struct {
 	WrapWithDirectory bool      `json:"wrap_with_directory"`
 }
 
+type InsertReferencePinRow struct {
+	ID                  int64              `json:"id"`
+	VideoID             uuid.UUID          `json:"video_id"`
+	MasterKey           string             `json:"master_key"`
+	State               string             `json:"state"`
+	RootCid             *string            `json:"root_cid"`
+	Chunker             string             `json:"chunker"`
+	ChunkSize           int32              `json:"chunk_size"`
+	CidVersion          int16              `json:"cid_version"`
+	RawLeaves           bool               `json:"raw_leaves"`
+	WrapWithDirectory   bool               `json:"wrap_with_directory"`
+	Bytes               int64              `json:"bytes"`
+	Objects             int32              `json:"objects"`
+	LastErrorCode       string             `json:"last_error_code"`
+	EnrolledAt          pgtype.Timestamptz `json:"enrolled_at"`
+	WithdrawalStartedAt pgtype.Timestamptz `json:"withdrawal_started_at"`
+	WithdrawnAt         pgtype.Timestamptz `json:"withdrawn_at"`
+	CreatedAt           time.Time          `json:"created_at"`
+	UpdatedAt           time.Time          `json:"updated_at"`
+}
+
 // Verified-IPFS reference ledger (migration 0200). The write queries are for
 // the enroller only; the origin and the API use the reads.
 // Record a new (video, generation) enrolment with the add parameters it uses.
-// A finished row (withdrawn / failed) is re-armed to enrolling under the
-// parameters given now; a live row is left alone and yields pgx.ErrNoRows.
-func (q *Queries) InsertReferencePin(ctx context.Context, arg InsertReferencePinParams) (IpfsReferencePin, error) {
+// A finished row is re-armed to enrolling under the parameters given now: a
+// withdrawn row (its blocks are gone) or a failed row, which by CHECK never
+// holds a root. Re-arming deletes the pin's old object rows, which the origin
+// would otherwise approve again at once. A live row yields pgx.ErrNoRows.
+func (q *Queries) InsertReferencePin(ctx context.Context, arg InsertReferencePinParams) (InsertReferencePinRow, error) {
 	row := q.db.QueryRow(ctx, insertReferencePin,
 		arg.VideoID,
 		arg.MasterKey,
@@ -107,7 +138,7 @@ func (q *Queries) InsertReferencePin(ctx context.Context, arg InsertReferencePin
 		arg.RawLeaves,
 		arg.WrapWithDirectory,
 	)
-	var i IpfsReferencePin
+	var i InsertReferencePinRow
 	err := row.Scan(
 		&i.ID,
 		&i.VideoID,
@@ -129,6 +160,54 @@ func (q *Queries) InsertReferencePin(ctx context.Context, arg InsertReferencePin
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const listEnrollingReferencePinsWithRoot = `-- name: ListEnrollingReferencePinsWithRoot :many
+SELECT id, video_id, master_key, state, root_cid, chunker, chunk_size, cid_version, raw_leaves, wrap_with_directory, bytes, objects, last_error_code, enrolled_at, withdrawal_started_at, withdrawn_at, created_at, updated_at FROM ipfs_reference_pins
+WHERE state = 'enrolling' AND root_cid IS NOT NULL
+ORDER BY updated_at, id
+LIMIT $1::integer
+`
+
+// Enrolments that named a root but never reached pinned: the sweep withdraws
+// any whose video has left the eligibility view.
+func (q *Queries) ListEnrollingReferencePinsWithRoot(ctx context.Context, lim int32) ([]IpfsReferencePin, error) {
+	rows, err := q.db.Query(ctx, listEnrollingReferencePinsWithRoot, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IpfsReferencePin
+	for rows.Next() {
+		var i IpfsReferencePin
+		if err := rows.Scan(
+			&i.ID,
+			&i.VideoID,
+			&i.MasterKey,
+			&i.State,
+			&i.RootCid,
+			&i.Chunker,
+			&i.ChunkSize,
+			&i.CidVersion,
+			&i.RawLeaves,
+			&i.WrapWithDirectory,
+			&i.Bytes,
+			&i.Objects,
+			&i.LastErrorCode,
+			&i.EnrolledAt,
+			&i.WithdrawalStartedAt,
+			&i.WithdrawnAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listReferencePinsByState = `-- name: ListReferencePinsByState :many
@@ -184,24 +263,25 @@ func (q *Queries) ListReferencePinsByState(ctx context.Context, arg ListReferenc
 
 const markReferencePinPinned = `-- name: MarkReferencePinPinned :execrows
 UPDATE ipfs_reference_pins
-SET state = 'pinned', root_cid = $1::text, bytes = $2::bigint,
-    objects = $3::integer, last_error_code = '', enrolled_at = now(), updated_at = now()
-WHERE id = $4 AND state = 'enrolling'
+SET state = 'pinned', bytes = $1::bigint, objects = $2::integer,
+    last_error_code = '', enrolled_at = now(), updated_at = now()
+WHERE id = $3 AND state = 'enrolling' AND root_cid = $4::text
 `
 
 type MarkReferencePinPinnedParams struct {
-	RootCid string `json:"root_cid"`
 	Bytes   int64  `json:"bytes"`
 	Objects int32  `json:"objects"`
 	ID      int64  `json:"id"`
+	RootCid string `json:"root_cid"`
 }
 
+// Only the root recorded before the pin call can be marked pinned.
 func (q *Queries) MarkReferencePinPinned(ctx context.Context, arg MarkReferencePinPinnedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markReferencePinPinned,
-		arg.RootCid,
 		arg.Bytes,
 		arg.Objects,
 		arg.ID,
+		arg.RootCid,
 	)
 	if err != nil {
 		return 0, err
@@ -246,6 +326,27 @@ func (q *Queries) PinnedReferenceForVideo(ctx context.Context, arg PinnedReferen
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const recordReferencePinRoot = `-- name: RecordReferencePinRoot :execrows
+UPDATE ipfs_reference_pins SET root_cid = $1::text, updated_at = now()
+WHERE id = $2 AND state = 'enrolling' AND root_cid IS NULL
+`
+
+type RecordReferencePinRootParams struct {
+	RootCid string `json:"root_cid"`
+	ID      int64  `json:"id"`
+}
+
+// Called after the add and BEFORE the pin call, so a crash between pinning and
+// MarkReferencePinPinned leaves a row that names its root: the sweep finds it
+// with ListEnrollingReferencePinsWithRoot. Written once.
+func (q *Queries) RecordReferencePinRoot(ctx context.Context, arg RecordReferencePinRootParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordReferencePinRoot, arg.RootCid, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const referenceBudgetToday = `-- name: ReferenceBudgetToday :many
@@ -319,13 +420,16 @@ const setReferencePinState = `-- name: SetReferencePinState :execrows
 UPDATE ipfs_reference_pins
 SET state = $1::text,
     last_error_code = $2::text,
-    withdrawal_started_at = CASE WHEN $1::text IN ('withdrawing', 'withdrawn')
+    withdrawal_started_at = CASE WHEN $1::text = 'withdrawing'
                                  THEN COALESCE(withdrawal_started_at, now())
                                  ELSE withdrawal_started_at END,
     withdrawn_at = CASE WHEN $1::text = 'withdrawn' THEN now() ELSE withdrawn_at END,
     updated_at = now()
 WHERE id = $3 AND state = $4::text
-  AND $1::text IN ('withdrawing', 'withdrawn', 'failed')
+  AND ((state = 'enrolling' AND root_cid IS NULL AND $1::text = 'failed')
+    OR (state = 'enrolling' AND root_cid IS NOT NULL AND $1::text = 'withdrawing')
+    OR (state IN ('pinned', 'withdrawing') AND $1::text = 'withdrawing')
+    OR (state = 'withdrawing' AND $1::text = 'withdrawn'))
 `
 
 type SetReferencePinStateParams struct {
@@ -335,9 +439,17 @@ type SetReferencePinStateParams struct {
 	FromState string `json:"from_state"`
 }
 
-// Compare-and-set transition to withdrawing, withdrawn or failed (enrolment
-// uses InsertReferencePin, pinning MarkReferencePinPinned). A writer whose view
-// of the row is stale moves nothing.
+// Compare-and-set over the legal transitions only (enrolment is
+// InsertReferencePin, pinning MarkReferencePinPinned):
+//
+//	enrolling (no root)  -> failed       nothing can be on the node under a root
+//	enrolling (has root) -> withdrawing  the root may be pinned (crash after the
+//	                                     pin call), so it is removed, never failed
+//	pinned               -> withdrawing
+//	withdrawing          -> withdrawing  a failed removal: record the error, retry
+//	withdrawing          -> withdrawn    blocks removed
+//
+// A writer whose view of the row is stale moves nothing.
 func (q *Queries) SetReferencePinState(ctx context.Context, arg SetReferencePinStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setReferencePinState,
 		arg.ToState,

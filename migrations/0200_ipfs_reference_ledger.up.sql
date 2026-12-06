@@ -15,9 +15,11 @@
 -- `(chunker, cid_version, raw_leaves, wrap_with_directory) IS DISTINCT FROM`
 -- the current ones. The only CHECKs are internal consistency.
 --
--- States: enrolling -> pinned -> withdrawing -> withdrawn, or failed.
+-- States: enrolling -> pinned -> withdrawing -> withdrawn; enrolling -> failed
+-- only before a root is recorded; enrolling (with root) -> withdrawing.
 -- 'withdrawing' means the withdrawal has started and its blocks are not yet all
--- removed; the origin refuses its objects from that moment.
+-- removed (a failed removal stays here and is retried); the origin refuses its
+-- objects from that moment. The legal transitions live in SetReferencePinState.
 CREATE TABLE ipfs_reference_pins (
     id                    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     video_id              uuid NOT NULL,
@@ -44,9 +46,15 @@ CREATE TABLE ipfs_reference_pins (
     CONSTRAINT ipfs_reference_pins_pinned_has_root
         CHECK (state <> 'pinned' OR (root_cid IS NOT NULL AND enrolled_at IS NOT NULL)),
     CONSTRAINT ipfs_reference_pins_withdrawing_started
-        CHECK (state <> 'withdrawing' OR (withdrawal_started_at IS NOT NULL AND withdrawn_at IS NULL)),
+        CHECK (state <> 'withdrawing' OR (root_cid IS NOT NULL AND withdrawal_started_at IS NOT NULL
+                                          AND withdrawn_at IS NULL)),
     CONSTRAINT ipfs_reference_pins_withdrawn_finished
-        CHECK (state <> 'withdrawn' OR (withdrawal_started_at IS NOT NULL AND withdrawn_at IS NOT NULL))
+        CHECK (state <> 'withdrawn' OR (root_cid IS NOT NULL AND withdrawal_started_at IS NOT NULL
+                                        AND withdrawn_at IS NOT NULL)),
+    -- A failed row never names a root, so re-arming it cannot orphan pinned
+    -- blocks: an enrolment that got as far as a root is withdrawn instead.
+    CONSTRAINT ipfs_reference_pins_failed_rootless
+        CHECK (state <> 'failed' OR (root_cid IS NULL AND withdrawal_started_at IS NULL))
 );
 CREATE INDEX ipfs_reference_pins_state_idx ON ipfs_reference_pins (state, updated_at);
 
