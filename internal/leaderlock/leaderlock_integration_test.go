@@ -417,3 +417,83 @@ func TestOnHeldSessionRunsOnTheLockSession(t *testing.T) {
 		t.Fatalf("ran on backend %d, the lock is held by %d", pid, want)
 	}
 }
+
+// A verify tick queued behind slow held-session work must still get a whole
+// check on the healthy session. Two callers each holding the connection for
+// 0.9 of the check timeout put verify past a deadline started before it took
+// the connection: it would ping with an expired context and step down from a
+// lock it still holds.
+func TestVerifyQueuedBehindSlowHeldSessionWorkKeepsTheLock(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	e := newFastElector(t, pool, key).WithInterval(400 * time.Millisecond)
+	e.tryAcquire(context.Background())
+	t.Cleanup(func() { e.release(context.Background()) })
+	if !e.IsLeader() {
+		t.Fatal("did not take the lock on a clean key")
+	}
+	pid := lockHolderPID(t, pool, key)
+	lost, _, _ := e.Tenure()
+	slow := func(context.Context, *pgxpool.Conn) error { time.Sleep(e.checkTimeout() * 9 / 10); return nil }
+
+	first := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		first <- e.OnHeldSession(context.Background(), func(ctx context.Context, c *pgxpool.Conn) error {
+			close(started)
+			return slow(ctx, c)
+		})
+	}()
+	<-started
+	second := make(chan error, 1)
+	go func() { second <- e.OnHeldSession(context.Background(), slow) }()
+	time.Sleep(20 * time.Millisecond) // the second caller queues for the connection first
+	e.verify(context.Background())
+	for _, ch := range []chan error{first, second} {
+		if err := <-ch; err != nil {
+			t.Fatalf("held-session work failed: %v", err)
+		}
+	}
+	if !e.IsLeader() || closedWithin(lost, 0) {
+		t.Fatal("verify stepped down from a healthy lock it waited behind slow held-session work for")
+	}
+	if got := lockHolderPID(t, pool, key); got != pid {
+		t.Fatalf("lock holder backend = %d, want the unchanged %d", got, pid)
+	}
+}
+
+// When held-session work fails because the lock's session is dead, the tenure
+// ends at once rather than at the next verify; an ordinary error keeps it.
+func TestOnHeldSessionStepsDownWhenTheSessionIsDead(t *testing.T) {
+	pool := testPool(t)
+	key := testKey(t)
+	e := New(pool, SingletonCronClass, key, t.Name(), quietLogger()).WithInterval(time.Hour)
+	e.tryAcquire(context.Background())
+	t.Cleanup(func() { e.release(context.Background()) })
+	if !e.IsLeader() {
+		t.Fatal("did not take the lock on a clean key")
+	}
+	lost, _, _ := e.Tenure()
+	boom := errors.New("boom")
+	if err := e.OnHeldSession(context.Background(), func(context.Context, *pgxpool.Conn) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	if !e.IsLeader() || closedWithin(lost, 0) {
+		t.Fatal("an ordinary callback error ended the tenure")
+	}
+	pid := lockHolderPID(t, pool, key)
+	if _, err := pool.Exec(context.Background(), `SELECT pg_terminate_backend($1)`, pid); err != nil {
+		t.Fatal(err)
+	}
+	err := e.OnHeldSession(context.Background(), func(ctx context.Context, c *pgxpool.Conn) error {
+		_, err := c.Exec(ctx, `SELECT 1`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("a query on a terminated session succeeded")
+	}
+	// The hour-long interval rules out verify: only OnHeldSession can end it.
+	if e.IsLeader() || !closedWithin(lost, time.Second) {
+		t.Fatal("the tenure did not end when held-session work found the session dead")
+	}
+}

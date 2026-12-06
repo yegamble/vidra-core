@@ -97,6 +97,10 @@ func (e *Elector) WithInterval(d time.Duration) *Elector {
 // Interval is the retry and check interval.
 func (e *Elector) Interval() time.Duration { return e.interval }
 
+// LockID is the advisory lock's (class, key), for statements that guard
+// themselves on it, so they cannot drift from what the Elector holds.
+func (e *Elector) LockID() (class, key int32) { return e.class, e.key }
+
 // Tenure reports the current leadership: a channel closed when it ends (a
 // failed check, a ConfirmHeld that finds the lock gone, or shutdown) and when
 // it began. ok is false when this instance does not lead. Work done under the
@@ -159,19 +163,38 @@ var ErrNotHeld = errors.New("leader election: the lock is not held")
 // guard itself on that session still holding it (pg_locks, pg_backend_pid(), as
 // ConfirmHeld does): a holder whose session died cannot run it at all. fn is
 // bounded by checkTimeout and holds the connection, so verify waits behind it.
+// If fn fails and the connection is closed (pgx closes it on a network error,
+// a FATAL from the server or a query cut off by the deadline), the tenure ends
+// at once rather than at the next verify.
+//
+// fn must not call back into the Elector: it runs under the connection mutex,
+// which is not re-entrant, so ConfirmHeld or OnHeldSession from inside fn
+// deadlocks.
 func (e *Elector) OnHeldSession(ctx context.Context, fn func(context.Context, *pgxpool.Conn) error) error {
 	if e == nil {
 		return ErrNotHeld
 	}
+	conn, err := e.runOnHeldConn(ctx, fn)
+	if err != nil && conn != nil && conn.Conn().IsClosed() {
+		e.logger.WarnContext(ctx, "leader election: the lock's session died under held-session work; standing down",
+			"lock", e.name, "error", err.Error())
+		e.stepDown(conn)
+	}
+	return err
+}
+
+// runOnHeldConn is OnHeldSession's body under connMu; it returns the connection
+// fn ran on (nil when none is held) so the caller can step down off the mutex.
+func (e *Elector) runOnHeldConn(ctx context.Context, fn func(context.Context, *pgxpool.Conn) error) (*pgxpool.Conn, error) {
 	e.connMu.Lock()
 	defer e.connMu.Unlock()
 	conn := e.heldConn() // re-read under connMu: see ConfirmHeld
 	if conn == nil {
-		return ErrNotHeld
+		return nil, ErrNotHeld
 	}
 	qctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
 	defer cancel()
-	return fn(qctx, conn)
+	return conn, fn(qctx, conn)
 }
 
 // heldConn is the connection holding the lock, or nil.
@@ -282,16 +305,20 @@ func (e *Elector) tryAcquire(ctx context.Context) {
 // verify checks the held connection is still usable. If it is not, leadership is
 // dropped locally so the next tick re-acquires — and PostgreSQL will have
 // released the lock itself when the session died.
+//
+// The check's deadline starts once it holds the connection, not before: a tick
+// queued behind slow OnHeldSession work would otherwise ping with an expired
+// context and step down from a healthy lock.
 func (e *Elector) verify(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
-	defer cancel()
 	e.connMu.Lock()
 	conn := e.heldConn() // under connMu: see ConfirmHeld
 	if conn == nil {
 		e.connMu.Unlock()
 		return
 	}
-	err := conn.Ping(ctx)
+	pctx, cancel := context.WithTimeout(ctx, e.checkTimeout())
+	err := conn.Ping(pctx)
+	cancel()
 	e.connMu.Unlock()
 	if err != nil {
 		e.logger.WarnContext(ctx, "leader election: lost the connection holding the lock; standing down",
