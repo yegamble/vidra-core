@@ -389,6 +389,9 @@ func run() error {
 	if cfg.IPFSReferencePlaybackSocket != "" {
 		opts = append(opts, httpapi.WithReferencePlayback(cfg.IPFSReferencePlaybackSocket, db.Queries().PublicReferenceMasterKey))
 	}
+	if cfg.IPFSVerifiedPlayback {
+		opts = append(opts, httpapi.WithReferencePins(db.Queries()))
+	}
 	opts = append(opts, httpapi.WithSitePages(db.Queries()))
 	opts = append(opts, httpapi.WithInstanceDocumentsService(instancedocssvc))
 	opts = append(opts, httpapi.WithFeedTokenService(feedtoken.NewService(db.Queries())))

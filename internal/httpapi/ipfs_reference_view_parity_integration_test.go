@@ -8,7 +8,10 @@
 // anonymous GET of its HLS master playlist answer 200?" through the real router
 // and handler — under every value of the setting that moves the anonymous gate.
 // The view may be STRICTER than the gate; those rows are logged, not failed.
-// The enroller's candidates query (0201 hold-back) is held to the same fence.
+// The enroller's candidates query (0201 hold-back) is held to the same fence,
+// and so is the playback session's ipfs_verified: every case is given a
+// still-pinned ledger row (as if the withdrawal sweep had not run yet), and an
+// anonymous session may name its root only where the gate serves the video.
 //
 // Run with:
 //
@@ -30,6 +33,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/channel"
 	"github.com/vidra/vidra-core/internal/instancesettings"
+	"github.com/vidra/vidra-core/internal/ipfsreference"
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/moderation"
 	"github.com/vidra/vidra-core/internal/storage"
@@ -231,8 +235,30 @@ func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
 			t.Errorf("a CANDIDATE outside the view: %s", cases[i].name())
 		}
 	}
+	// A pinned ledger row for every case, seeded after the candidates check
+	// (a live row takes a video out of the candidates). No FK: clean up by id.
+	t.Cleanup(func() {
+		if _, err := st.Pool.Exec(context.Background(), `DELETE FROM ipfs_reference_pins WHERE video_id = ANY($1)`, ids); err != nil {
+			t.Errorf("cleanup ledger: %v", err)
+		}
+	})
+	for i, c := range cases {
+		exec(`INSERT INTO ipfs_reference_pins (video_id, master_key, state, root_cid, chunker, chunk_size,
+			cid_version, raw_leaves, wrap_with_directory, enrolled_at)
+			VALUES ($1, $2, 'pinned', $3, $4, $5, $6, $7, $8, now())`,
+			ids[i], refParityMasterKey(c, ids[i]), testVerifiedRoot, ipfsreference.Chunker, ipfsreference.ChunkSize,
+			ipfsreference.CIDVersion, ipfsreference.RawLeaves, ipfsreference.WrapWithDirectory)
+	}
+	verified := func(srv *Server, id uuid.UUID) bool {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/videos/"+id.String()+"/playback-session", nil))
+		return rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), `"ipfs_verified"`)
+	}
+
 	for _, access := range []string{instancesettings.SensitiveAnonymousAccessOpen, instancesettings.SensitiveAnonymousAccessSignIn} {
 		cfg := testConfig()
+		cfg.IPFSVerifiedPlayback = true
 		settings := instancesettings.NewService(newInstanceSettingsFakeRepo(), settingsDefaultsFromConfig(cfg))
 		if err := settings.Apply(ctx, map[string]instancesettings.Update{
 			instancesettings.KeySensitiveAnonymousAccess: {Value: access},
@@ -246,6 +272,7 @@ func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
 			WithTranscodeService(transcode.NewService(q, nil)),
 			WithMediaStorage(blobs),
 			WithSettingsService(settings),
+			WithReferencePins(q),
 		)
 		var stricter []string
 		for i, c := range cases {
@@ -260,6 +287,13 @@ func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
 			if i == 0 && !allowed {
 				t.Fatalf("[%s] the admitted shape is refused (%d); the harness is not reaching the gate: %s", access, rec.Code, rec.Body.String())
 			}
+			offered := verified(srv, ids[i])
+			if i == 0 && !offered {
+				t.Fatalf("[%s] the admitted shape gets no ipfs_verified; the session assertions below would be vacuous", access)
+			}
+			if offered && (!allowed || !admitted[ids[i]]) {
+				t.Errorf("[sensitive_anonymous_access=%s] session OFFERS ipfs_verified but gate=%d view=%v: %s", access, rec.Code, admitted[ids[i]], c.name())
+			}
 			switch {
 			case candidate[ids[i]] && !allowed:
 				t.Errorf("[sensitive_anonymous_access=%s] enrolment CANDIDATE but the anonymous gate REFUSES (%d): %s", access, rec.Code, c.name())
@@ -272,6 +306,47 @@ func TestIPFSReferenceViewNeverWiderThanAnonymousGate(t *testing.T) {
 		t.Logf("[sensitive_anonymous_access=%s] %d cases the anonymous gate allows and the view excludes (permitted):", access, len(stricter))
 		for _, s := range stricter {
 			t.Logf("  gate-allows/view-excludes: %s", s)
+		}
+		if access == instancesettings.SensitiveAnonymousAccessOpen {
+			assertLedgerRowGatesSession(t, st, func() bool { return verified(srv, ids[0]) }, ids[0])
+		}
+	}
+}
+
+// assertLedgerRowGatesSession walks the admitted video's ledger row through
+// every state but pinned, a stale generation and non-frozen add parameters, and
+// requires the session to drop ipfs_verified for each — proving the SQL's own
+// filters, not only the handler's re-check — then restores it and requires the
+// field back.
+func assertLedgerRowGatesSession(t *testing.T, st *store.Store, offered func() bool, id uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	restore := `UPDATE ipfs_reference_pins SET state = 'pinned', root_cid = $2, master_key = $3,
+		chunker = $4, chunk_size = $5, withdrawal_started_at = NULL, withdrawn_at = NULL, enrolled_at = now()
+		WHERE video_id = $1`
+	var key string
+	if err := st.Pool.QueryRow(ctx, `SELECT master_key FROM ipfs_reference_pins WHERE video_id = $1`, id).Scan(&key); err != nil {
+		t.Fatalf("read ledger row: %v", err)
+	}
+	for _, mutation := range []string{
+		`UPDATE ipfs_reference_pins SET state = 'enrolling' WHERE video_id = $1`,
+		`UPDATE ipfs_reference_pins SET state = 'withdrawing', withdrawal_started_at = now() WHERE video_id = $1`,
+		`UPDATE ipfs_reference_pins SET state = 'withdrawn', withdrawal_started_at = now(), withdrawn_at = now() WHERE video_id = $1`,
+		`UPDATE ipfs_reference_pins SET state = 'failed', root_cid = NULL WHERE video_id = $1`,
+		`UPDATE ipfs_reference_pins SET master_key = replace(master_key, '/r1/', '/r0/') WHERE video_id = $1`,
+		`UPDATE ipfs_reference_pins SET chunker = 'size-262144', chunk_size = 262144 WHERE video_id = $1`,
+	} {
+		if _, err := st.Pool.Exec(ctx, mutation, id); err != nil {
+			t.Fatalf("%s: %v", mutation, err)
+		}
+		if offered() {
+			t.Errorf("session offers ipfs_verified after %s", mutation)
+		}
+		if _, err := st.Pool.Exec(ctx, restore, id, testVerifiedRoot, key, ipfsreference.Chunker, ipfsreference.ChunkSize); err != nil {
+			t.Fatalf("restore ledger row: %v", err)
+		}
+		if !offered() {
+			t.Fatalf("restored ledger row is not offered; the mutation checks are vacuous")
 		}
 	}
 }
