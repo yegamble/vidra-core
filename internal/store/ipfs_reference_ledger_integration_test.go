@@ -72,8 +72,9 @@ func (l *refLedger) insert(key string, chunk int32) (sqlcgen.InsertReferencePinR
 
 func (l *refLedger) object(pin int64, oid, rel string) int64 {
 	l.t.Helper()
+	sum := strings.Repeat("0", 64)
 	n, err := l.q.InsertReferenceObject(l.ctx, sqlcgen.InsertReferenceObjectParams{Oid: oid, PinID: pin,
-		RelPath: rel, ObjectKey: l.masterKey, Size: 42, Sha256: strings.Repeat("0", 64)})
+		RelPath: rel, ObjectKey: l.masterKey, Size: 42, Sha256: &sum})
 	if err != nil {
 		l.t.Fatalf("insert object: %v", err)
 	}
@@ -267,30 +268,9 @@ func TestIPFSReferenceBudgetAdds(t *testing.T) {
 // TestMigration0200RoundTrip: down drops the three tables cleanly and up
 // re-creates them, on a scratch database.
 func TestMigration0200RoundTrip(t *testing.T) {
-	base := dsn(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	rnd := make([]byte, 6)
-	_, _ = rand.Read(rnd)
-	tempDB := "vidra_migtest_ipfsref_" + hex.EncodeToString(rnd)
-	admin, err := pgx.Connect(ctx, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close(ctx)
-	if _, err := admin.Exec(ctx, `CREATE DATABASE `+pgx.Identifier{tempDB}.Sanitize()); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS `+pgx.Identifier{tempDB}.Sanitize()+` WITH (FORCE)`)
-	}()
-	u, _ := url.Parse(base)
-	u.Path = "/" + tempDB
-	conn, err := pgx.Connect(ctx, u.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
+	conn := scratchDB(ctx, t, "ipfsref")
 	var up0200 upMigration
 	for _, m := range loadUpMigrations(t) {
 		if m.version <= 200 {
@@ -330,4 +310,105 @@ func containsPin(rows []sqlcgen.IpfsReferencePin, id int64) bool {
 		}
 	}
 	return false
+}
+
+// 0202: an object row may carry no hash (core records none for HLS objects);
+// one that does is still held to the lower-case hex form, and approval hands
+// the origin a nil hash for a row without one.
+func TestIPFSReferenceObjectHashIsOptional(t *testing.T) {
+	l := newRefLedger(t)
+	pin, err := l.insert(l.masterKey, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := "oid-" + uuid.NewString()
+	n, err := l.q.InsertReferenceObject(l.ctx, sqlcgen.InsertReferenceObjectParams{Oid: oid, PinID: pin.ID,
+		RelPath: "720p/seg_00000.ts", ObjectKey: l.masterKey, Size: 42})
+	if err != nil || n != 1 {
+		t.Fatalf("hashless insert = %d, %v", n, err)
+	}
+	row, err := l.q.ReferenceObjectApproval(l.ctx, oid)
+	if err != nil || row.Sha256 != nil || row.Size != 42 {
+		t.Fatalf("approval = %+v, %v; want a nil hash and the size", row, err)
+	}
+	bad := strings.Repeat("A", 64)
+	if _, err := l.q.InsertReferenceObject(l.ctx, sqlcgen.InsertReferenceObjectParams{Oid: "oid-" + uuid.NewString(),
+		PinID: pin.ID, RelPath: "720p/seg_00001.ts", ObjectKey: l.masterKey, Size: 42, Sha256: &bad}); err == nil {
+		t.Fatal("an upper-case hash was accepted; the format CHECK must still hold when a hash is present")
+	}
+}
+
+// scratchDB connects to a fresh, uniquely named database that is dropped when
+// the test ends.
+func scratchDB(ctx context.Context, t *testing.T, tag string) *pgx.Conn {
+	t.Helper()
+	base := dsn(t)
+	rnd := make([]byte, 6)
+	_, _ = rand.Read(rnd)
+	tempDB := "vidra_migtest_" + tag + "_" + hex.EncodeToString(rnd)
+	admin, err := pgx.Connect(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	if _, err := admin.Exec(ctx, `CREATE DATABASE `+pgx.Identifier{tempDB}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS `+pgx.Identifier{tempDB}.Sanitize()+` WITH (FORCE)`)
+	})
+	u, _ := url.Parse(base)
+	u.Path = "/" + tempDB
+	conn, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// TestMigration0202RoundTrip: down deletes the rows that carry no hash (there
+// is none to restore) and keeps the rest; up relaxes NOT NULL again.
+func TestMigration0202RoundTrip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	conn := scratchDB(ctx, t, "refhash")
+	var up0202 upMigration
+	for _, m := range loadUpMigrations(t) {
+		if m.version <= 202 {
+			applyMigration(ctx, t, conn, m)
+		}
+		if m.version == 202 {
+			up0202 = m
+		}
+	}
+	exec := func(sql string, args ...any) error { _, err := conn.Exec(ctx, sql, args...); return err }
+	var pin int64
+	if err := conn.QueryRow(ctx, `INSERT INTO ipfs_reference_pins (video_id, master_key, chunker, chunk_size,
+		cid_version, raw_leaves, wrap_with_directory) VALUES ($1, 'k/master.m3u8', 'size-1048576', 1048576, 1, true, true)
+		RETURNING id`, uuid.New()).Scan(&pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec(`INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size, sha256) VALUES
+		('a', $1, 'master.m3u8', 'k/master.m3u8', 1, NULL), ('b', $1, 'x.ts', 'k/x.ts', 1, $2)`, pin, strings.Repeat("0", 64)); err != nil {
+		t.Fatalf("insert under 0202: %v", err)
+	}
+	down, err := os.ReadFile(filepath.Join("..", "..", "migrations", "0202_ipfs_reference_object_hash_optional.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exec(string(down)); err != nil {
+		t.Fatalf("0202 down: %v", err)
+	}
+	var oids string
+	if err := conn.QueryRow(ctx, `SELECT string_agg(oid, ',' ORDER BY oid) FROM ipfs_reference_objects`).Scan(&oids); err != nil || oids != "b" {
+		t.Fatalf("after down: oids %q err=%v, want only the hashed row b", oids, err)
+	}
+	if err := exec(`INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size) VALUES ('c', $1, 'c.ts', 'k/c.ts', 1)`, pin); err == nil {
+		t.Fatal("after down a row without a hash was accepted; NOT NULL was not restored")
+	}
+	applyMigration(ctx, t, conn, up0202)
+	if err := exec(`INSERT INTO ipfs_reference_objects (oid, pin_id, rel_path, object_key, size) VALUES ('c', $1, 'c.ts', 'k/c.ts', 1)`, pin); err != nil {
+		t.Fatalf("after re-up: %v", err)
+	}
 }

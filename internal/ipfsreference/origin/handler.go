@@ -52,7 +52,7 @@ const (
 )
 
 // Object is one approved ledger row (ReferenceObjectApproval). VideoID is the
-// lower-case canonical UUID.
+// lower-case canonical UUID. SHA256 is "" when the ledger records no hash.
 type Object struct {
 	VideoID, ObjectKey string
 	Size               int64
@@ -299,7 +299,9 @@ func (h *Handler) charge(state string, n int64) time.Duration {
 // read fetches the range within ReadTimeout and checks it: the bucket's total
 // size equals the ledger's (so an overwritten key is caught on a ranged read,
 // not only by the node's block hash), exactly length bytes, and the recorded
-// sha256 when the range is the whole object. Any fault is a 502: the object is
+// sha256 when the range is the whole object and the ledger has one. HLS
+// objects carry none (core records no hash for them; migration 0202), so for
+// them the size check and the node's per-block hash are the integrity checks. Any fault is a 502: the object is
 // still approved, so this is a storage failure, not a refusal.
 func (h *Handler) read(ctx context.Context, obj Object, start, length int64) ([]byte, int) {
 	ctx, cancel := context.WithTimeout(ctx, h.readTimeout)
@@ -317,7 +319,7 @@ func (h *Handler) read(ctx context.Context, obj Object, start, length int64) ([]
 	if n, err := io.Copy(&buf, io.LimitReader(rc, length+1)); err != nil || n != length {
 		return nil, http.StatusBadGateway
 	}
-	if length == obj.Size {
+	if length == obj.Size && obj.SHA256 != "" {
 		if sum := sha256.Sum256(buf.Bytes()); hex.EncodeToString(sum[:]) != obj.SHA256 {
 			return nil, http.StatusBadGateway
 		}
