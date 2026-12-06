@@ -72,11 +72,12 @@ func (f *fakeLedger) ListReferenceEnrolmentCandidates(_ context.Context, a sqlcg
 		if p != nil && slices.Contains(a.PermanentCodes, p.LastErrorCode) {
 			delay = a.RetryPermanentAfterSeconds
 		}
-		retry := p != nil && p.State == "failed" &&
+		self := p != nil && p.State == "withdrawn" && slices.Contains(a.SelfWithdrawnCodes, p.LastErrorCode)
+		retry := p != nil && (p.State == "failed" || self) &&
 			!p.UpdatedAt.After(time.Now().Add(-time.Duration(delay)*time.Second))
 		switch {
 		case !f.gate(c.VideoID, c.MasterKey, a.HoldbackDays):
-		case p == nil || p.State == "withdrawn":
+		case p == nil || p.State == "withdrawn" && !self:
 			out = append(out, c)
 		case retry:
 			retried = append(retried, c)
