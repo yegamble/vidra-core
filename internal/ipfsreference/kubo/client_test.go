@@ -2,6 +2,8 @@ package kubo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,10 +117,23 @@ func rows(w http.ResponseWriter, v ...any) {
 
 type addRow struct{ Name, Hash string }
 
+// partVideo owns every test part; each part's oid is the hash of its name, so a
+// part's Abspath identifies which part it was sent with.
+const partVideo = "0b9b4c6e-2f1a-4d3e-9c8b-7a6f5e4d3c2b"
+
+func originURL(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	u, err := ipfsreference.OriginURL(partVideo, hex.EncodeToString(sum[:]))
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
 func part(name string) Part {
 	return Part{
 		Name:    name,
-		Abspath: "http://origin.invalid/v1/references/" + name,
+		Abspath: originURL(name),
 		Open: func(context.Context) (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("bytes of " + name)), nil
 		},
@@ -168,7 +183,7 @@ func TestAddSendsFrozenQuery(t *testing.T) {
 		t.Fatalf("parts = %d, want 2", len(f.parts))
 	}
 	for _, p := range f.parts {
-		if p.abspath != "http://origin.invalid/v1/references/"+p.name || p.body != "bytes of "+p.name {
+		if p.abspath != originURL(p.name) || p.body != "bytes of "+p.name {
 			t.Errorf("part %q: abspath %q body %q", p.name, p.abspath, p.body)
 		}
 	}
@@ -229,6 +244,9 @@ func TestAddRefusesBadPartsBeforeCallingKubo(t *testing.T) {
 	tab.Abspath += "\t"
 	nul.Abspath += "\x00"
 	del.Abspath += "\x7f"
+	elsewhere, filesystem := part("master.m3u8"), part("master.m3u8")
+	elsewhere.Abspath = strings.Replace(elsewhere.Abspath, "ipfs-reference-origin:8785", "example.com", 1)
+	filesystem.Abspath = "/var/lib/vidra/master.m3u8"
 	cases := map[string][]Part{
 		"none":        nil,
 		"no abspath":  {noAbspath},
@@ -236,6 +254,8 @@ func TestAddRefusesBadPartsBeforeCallingKubo(t *testing.T) {
 		"abspath tab": {tab},
 		"abspath nul": {nul},
 		"abspath del": {del},
+		"other host":  {elsewhere},
+		"filesystem":  {filesystem},
 		"duplicate":   {part("a.ts"), part("a.ts")},
 		"traversal":   {part("../a.ts")},
 		"absolute":    {part("/a.ts")},
