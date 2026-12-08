@@ -976,7 +976,7 @@ services:
   # live_hls is deliberately NOT touched: the api only READS it, and the
   # `media`-profile rtmp server writes it as its own user.
   prep-volumes:
-    image: alpine:3.24
+    image: alpine:3.25
     profiles: ["core"]
     restart: "no"
     user: "0:0"
