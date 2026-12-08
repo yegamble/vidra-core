@@ -35,7 +35,7 @@ RUN set -eu; \
     CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/normalize-upload ./cmd/normalize-upload
 
 # ---- runtime stage ----
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 # `apk upgrade` FIRST: the base image lags the package repository. Official
 # alpine:3.24 is rebuilt for Alpine point releases, not for each package fix,
 # and `apk add` never upgrades a package the base already carries — so a plain
