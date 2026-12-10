@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v5"
-	"github.com/labstack/gommon/bytes"
 
 	"github.com/vidra/vidra-core/internal/drm"
 	"github.com/vidra/vidra-core/internal/mailconfig"
@@ -91,9 +90,10 @@ type infraServer struct {
 	// BodyLimit is HTTP_BODY_LIMIT verbatim (an Echo size string, e.g. "8M"):
 	// the point where a request is refused with 413.
 	BodyLimit string `json:"body_limit"`
-	// UploadMaxBytes is the effective single-upload cap in bytes (0 = no cap),
-	// parsed from the boot-validated UPLOAD_MAX_SIZE. The most-asked operator
-	// question about a rejected upload.
+	// UploadMaxBytes is the single-upload cap the resumable upload route
+	// enforces, in bytes (0 = no cap): the upload_max_size_bytes setting after
+	// the scan-limit clamp, not the boot-time UPLOAD_MAX_SIZE. The most-asked
+	// operator question about a rejected upload.
 	UploadMaxBytes int64 `json:"upload_max_bytes"`
 	// MetricsEnabled reports whether GET /metrics is mounted. It is worth
 	// showing precisely because that endpoint has NO authentication of its own:
@@ -310,7 +310,7 @@ const (
 // local disk reading, whose failure drops that one field rather than the page.
 func (s *Server) handleInfrastructure(c *echo.Context) error {
 	cfg := s.cfg
-	uploadMax, _ := bytes.Parse(cfg.UploadMaxSize) // boot-validated, so err is unreachable
+	uploadMax := cfg.UploadLimit(s.configuredUploadMaxSizeBytes(), true)
 
 	backups := infraBackups{
 		ExternalPostgres: cfg.ExternalPostgres,
