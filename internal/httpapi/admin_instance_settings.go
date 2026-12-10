@@ -17,6 +17,7 @@ import (
 	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/instancesettings"
 	"github.com/vidra/vidra-core/internal/observability"
+	"github.com/vidra/vidra-core/internal/processedupload"
 )
 
 // --- effective-setting accessors ---
@@ -56,6 +57,29 @@ func (s *Server) configuredUploadMaxSizeBytes() int64 {
 
 func (s *Server) uploadMaxSizeBytes() int64 {
 	return s.cfg.UploadLimit(s.configuredUploadMaxSizeBytes(), false)
+}
+
+// Reasons an enforced value differs from the configured one (instanceSettingEnforced).
+const (
+	enforcedReasonScanLimit            = "malware_scan_file_limit"
+	enforcedReasonProcessedUploadLimit = "processed_upload_input_limit"
+)
+
+// enforcedUploadMaxSize reports the cap the resumable upload route actually
+// applies when it is not the configured one, or nil when the setting is
+// enforced as written. Without it a "no cap" setting on a fail-closed scanning
+// instance reads as unlimited while every larger upload is refused 413.
+func (s *Server) enforcedUploadMaxSize() *instanceSettingEnforced {
+	configured := s.configuredUploadMaxSizeBytes()
+	enforced := s.cfg.UploadLimit(configured, true)
+	if enforced == configured {
+		return nil
+	}
+	reason := enforcedReasonScanLimit
+	if enforced == processedupload.MaxInputBytes {
+		reason = enforcedReasonProcessedUploadLimit
+	}
+	return &instanceSettingEnforced{Value: enforced, Reason: reason}
 }
 
 // uploadMaxActiveSessions is the effective per-user active-session cap
@@ -358,12 +382,22 @@ type instanceSettingView struct {
 	Overridden bool   `json:"overridden"`
 	// Options is present for type=enum only: the allowed values, in display order.
 	Options []string `json:"options,omitempty"`
+	// Enforced is present only when the server applies a different value than
+	// Value because of a deployment constraint no setting can lift.
+	Enforced *instanceSettingEnforced `json:"enforced,omitempty"`
 	// Page/Section are the admin-IA placement metadata (config-parity W1): the
 	// admin-config page (general|vod|live|federation|customization|homepage|
 	// advanced) and in-page section this key renders into, so the metadata-driven
 	// admin UI auto-places new keys.
 	Page    string `json:"page"`
 	Section string `json:"section"`
+}
+
+// instanceSettingEnforced is the value in force for a setting whose configured
+// value the deployment overrides, with a stable machine-readable reason.
+type instanceSettingEnforced struct {
+	Value  int64  `json:"value"`
+	Reason string `json:"reason"`
 }
 
 // instanceSettingsResponse is the admin instance-settings document: every
@@ -379,7 +413,7 @@ func (s *Server) instanceSettingsResponse() instanceSettingsResponse {
 	snap := s.settingssvc.Snapshot()
 	views := make([]instanceSettingView, 0, len(snap))
 	for _, e := range snap {
-		views = append(views, instanceSettingView{
+		v := instanceSettingView{
 			Key:        e.Key,
 			Type:       string(e.Kind),
 			Value:      e.Value,
@@ -388,7 +422,11 @@ func (s *Server) instanceSettingsResponse() instanceSettingsResponse {
 			Options:    e.Options,
 			Page:       e.Page,
 			Section:    e.Section,
-		})
+		}
+		if e.Key == instancesettings.KeyUploadMaxSizeBytes {
+			v.Enforced = s.enforcedUploadMaxSize()
+		}
+		views = append(views, v)
 	}
 	return instanceSettingsResponse{Settings: views}
 }
