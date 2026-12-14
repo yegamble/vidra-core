@@ -226,10 +226,10 @@ const (
 	// the deployment as their own product rather than as somebody else's
 	// software they happen to run. That includes the public documents that
 	// describe the build — GET /version, the GET /instance software block and
-	// NodeInfo stop naming it too (httpapi.publicBuildIdentity). What stays is
-	// protocol: the vidra_* cookies, the X-Vidra-* headers, the JWT iss/aud
-	// defaults (renaming them breaks live sessions and clients), and /schemaz,
-	// which is read on loopback and not published by the edge. Default FALSE
+	// NodeInfo stop naming it too (httpapi.publicBuildIdentity). It does not
+	// make an instance unidentifiable: the protocol identifiers listed in
+	// package branding keep their literals, and /schemaz, which is read on
+	// loopback and not published by the edge, stays truthful. Default FALSE
 	// because that is what every existing instance already does: an upgrade
 	// past this key changes nothing until an admin asks for it.
 	KeyBrandingHideSoftwareName = "branding_hide_software_name"

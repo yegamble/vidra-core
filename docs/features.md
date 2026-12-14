@@ -906,10 +906,13 @@ heading. It also empties the build's self-description on the public documents:
 `GET /version` and the `software` block of `GET /instance` (which the frontend inlines
 into every page) answer with empty strings, and NodeInfo `software` reports the
 placeholder `unknown` / `0.0.0`. `/schemaz` still reports the real build — it is read
-on loopback and the edge proxy does not route it; do not forward it from your own. The
-`vidra_*` cookie and `X-Vidra-*` header names and the JWT `iss`/`aud` defaults are
-protocol and unchanged, so the software stays recognisable to someone who reads the
-page source. A flip takes up to ~70 seconds to reach a visitor (the
+on loopback and the edge proxy does not route it; do not forward it from your own. It
+does NOT make an instance unidentifiable. The `vidra_*` cookie and `X-Vidra-*` header
+names, the JWT `iss`/`aud` defaults, the `__vidra_edge` CDN URL parameter, outbound
+User-Agent strings, the `.vidra-processed.mp4` object-key suffix and the frontend's
+browser-storage keys still spell the name; the NodeInfo placeholder is itself
+recognisable; and nothing is retroactive — a crawler that read the name and version
+before the flip keeps them. A flip takes up to ~70 seconds to reach a visitor (the
 settings-version poller refreshes each replica within 10s, and `GET /instance` is served
 with `Cache-Control: s-maxage=60`; the ATProto client-metadata document caches for 60s
 too), so "I turned it off and the name is still there" is expected briefly and is not a

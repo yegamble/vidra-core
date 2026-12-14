@@ -2,8 +2,8 @@ package httpapi
 
 import "github.com/vidra/vidra-core/internal/version"
 
-// softwareMachineName is the software's machine-readable name, spelled once so
-// that every public surface reporting it is gated (see branding.SoftwareName).
+// softwareMachineName is the software's machine-readable name, spelled once for
+// the public surfaces so that every one of them is gated (branding.SoftwareName).
 const softwareMachineName = "vidra"
 
 // What NodeInfo reports on a white-labelled instance. Its schema constrains
@@ -32,11 +32,13 @@ func buildIdentity() versionResponse {
 // (branding_hide_software_name), in which case nothing.
 //
 // The toggle used to gate rendering only, on the theory that these fields are
-// protocol. Nothing consumes them as protocol — no peer, deploy script or
-// client branches on them — and leaving them set made the toggle cosmetic: the
-// pages stopped naming the software while GET /version published its name,
-// version, commit and build date, and the frontend inlines GET /instance into
-// every server-rendered page. Emptied, not dropped, so documents keep their shape.
+// protocol. No peer or client branches on them, and leaving them set made the
+// toggle cosmetic: the pages stopped naming the software while GET /version
+// published its name, version, commit and build date, and the frontend inlines
+// GET /instance into every server-rendered page. One reader does exist: the
+// release-acceptance harnesses compare the edge's /version to the release under
+// test, so against a white-labelled host they must read /schemaz on loopback.
+// Emptied, not dropped, so documents keep their shape.
 func (s *Server) publicBuildIdentity() versionResponse {
 	if s.hideSoftwareName() {
 		return versionResponse{}

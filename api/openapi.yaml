@@ -21672,7 +21672,8 @@ components:
                 "Powered by" attribution from public and signed-in surfaces
                 (branding_hide_software_name). When true, the software block
                 of this document, /version and NodeInfo stop describing the
-                build too. Cookie and header names are unchanged.
+                build too. Cookie, header and other protocol names are
+                unchanged, so the software remains recognisable.
         defaults:
           type: object
           description: >-
