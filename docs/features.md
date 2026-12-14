@@ -909,9 +909,12 @@ placeholder `unknown` / `0.0.0`. `/schemaz` still reports the real build — it 
 on loopback and the edge proxy does not route it; do not forward it from your own. It
 does NOT make an instance unidentifiable. The `vidra_*` cookie and `X-Vidra-*` header
 names, the JWT `iss`/`aud` defaults, the `__vidra_edge` CDN URL parameter, outbound
-User-Agent strings, the `.vidra-processed.mp4` object-key suffix and the frontend's
-browser-storage keys still spell the name; the NodeInfo placeholder is itself
-recognisable; and nothing is retroactive — a crawler that read the name and version
+User-Agent strings and the `.vidra-processed.mp4` object-key suffix still spell the
+name. So do the scripts the frontend serves: its `localStorage`/`sessionStorage` keys
+no longer carry it, but its in-page event names, its runtime-config global, the
+messaging IndexedDB database name and (for as long as it migrates keys older releases
+wrote) the old key prefix are all readable in the bundle. The NodeInfo placeholder is
+itself recognisable; and nothing is retroactive — a crawler that read the name and version
 before the flip keeps them. A flip takes up to ~70 seconds to reach a visitor (the
 settings-version poller refreshes each replica within 10s, and `GET /instance` is served
 with `Cache-Control: s-maxage=60`; the ATProto client-metadata document caches for 60s
