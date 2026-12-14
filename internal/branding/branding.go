@@ -11,13 +11,13 @@
 // cycle (instancesettings -> video -> ... -> auth).
 //
 // It deliberately does NOT hold the machine-readable identifiers that also
-// contain "vidra". NodeInfo software.name, GET /version, /schemaz, the six
-// vidra_* cookie names, the X-Vidra-* header names, the __vidra_edge URL param,
-// the JWT iss/aud defaults, the User-Agent strings, the Prometheus metric names
-// and the HMAC domain-separation constants are PROTOCOL identifiers, not a
-// display name: renaming any of them breaks federation interop, deploy probes,
-// live sessions or clients, so they keep their own literals and are never
-// white-labelled.
+// contain "vidra". The six vidra_* cookie names, the X-Vidra-* header names,
+// the __vidra_edge URL param, the JWT iss/aud defaults, the User-Agent strings,
+// the Prometheus metric names and the HMAC domain-separation constants are
+// PROTOCOL identifiers, not a display name: renaming any of them breaks live
+// sessions or clients, so they keep their own literals and are never
+// white-labelled. The build's self-description (GET /version, NodeInfo, the
+// GET /instance software block) IS white-labelled: httpapi.publicBuildIdentity.
 package branding
 
 // SoftwareName is the product's human-facing name, as a reader sees it.

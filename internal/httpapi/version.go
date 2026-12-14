@@ -4,8 +4,6 @@ import (
 	"net/http"
 
 	"github.com/labstack/echo/v5"
-
-	"github.com/vidra/vidra-core/internal/version"
 )
 
 // versionResponse is returned by GET /version.
@@ -19,13 +17,9 @@ type versionResponse struct {
 
 // handleVersion reports the running build's version metadata. It performs no
 // dependency checks and is safe to call unauthenticated; it exposes only build
-// information, never secrets or configuration.
+// information, never secrets or configuration. The edge routes it publicly, so
+// on a white-labelled instance every field is empty (see publicBuildIdentity);
+// an operator reads their own build from /schemaz on loopback instead.
 func (s *Server) handleVersion(c *echo.Context) error {
-	return c.JSON(http.StatusOK, versionResponse{
-		Name:      "vidra",
-		Version:   version.Version,
-		Commit:    version.Commit,
-		BuildDate: version.Date,
-		Go:        version.GoVersion(),
-	})
+	return c.JSON(http.StatusOK, s.publicBuildIdentity())
 }
