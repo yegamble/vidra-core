@@ -69,6 +69,8 @@ paths:
       description: >-
         Reports the running build's version, git commit, build date, and Go
         toolchain. Exposes build information only — never secrets or config.
+        On a white-labelled instance (branding_hide_software_name) every field
+        is an empty string; /schemaz, on loopback, still reports the build.
       tags: [system]
       responses:
         "200":
@@ -101,7 +103,9 @@ paths:
     get:
       operationId: getNodeInfo
       summary: Instance discovery metadata
-      description: Minimal NodeInfo-style document describing this instance.
+      description: >-
+        Minimal NodeInfo-style document describing this instance. When
+        white-labelled, software is the placeholder "unknown" / "0.0.0".
       tags: [system]
       responses:
         "200":
@@ -21666,8 +21670,9 @@ components:
               description: >-
                 White-label: hide the software name ("Vidra") and every
                 "Powered by" attribution from public and signed-in surfaces
-                (branding_hide_software_name). Machine-readable identifiers
-                (NodeInfo, /version, cookie and header names) are unchanged.
+                (branding_hide_software_name). When true, the software block
+                of this document, /version and NodeInfo stop describing the
+                build too. Cookie and header names are unchanged.
         defaults:
           type: object
           description: >-

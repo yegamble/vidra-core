@@ -224,12 +224,12 @@ const (
 	// software's name (branding.SoftwareName) and every "Powered by"
 	// attribution on PUBLIC and SIGNED-IN surfaces, so an operator can present
 	// the deployment as their own product rather than as somebody else's
-	// software they happen to run. It hides a NAME, nothing more: the
-	// machine-readable identifiers that also spell it — NodeInfo
-	// software.name, GET /version, /schemaz, the vidra_* cookies, the
-	// X-Vidra-* headers, the JWT iss/aud defaults — are protocol, not
-	// presentation, and stay exactly as they are (renaming them breaks
-	// federation interop, deploy probes and live sessions). Default FALSE
+	// software they happen to run. That includes the public documents that
+	// describe the build — GET /version, the GET /instance software block and
+	// NodeInfo stop naming it too (httpapi.publicBuildIdentity). What stays is
+	// protocol: the vidra_* cookies, the X-Vidra-* headers, the JWT iss/aud
+	// defaults (renaming them breaks live sessions and clients), and /schemaz,
+	// which is read on loopback and not published by the edge. Default FALSE
 	// because that is what every existing instance already does: an upgrade
 	// past this key changes nothing until an admin asks for it.
 	KeyBrandingHideSoftwareName = "branding_hide_software_name"

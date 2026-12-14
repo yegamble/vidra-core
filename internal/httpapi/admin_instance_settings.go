@@ -101,8 +101,8 @@ func (s *Server) registrationRequiresApproval() bool {
 // hideSoftwareName is the EFFECTIVE white-label gate for everything the HTTP
 // layer renders: the GET /instance branding block, the account-archive filename
 // and its parse error. When true, none of them may name the software or
-// attribute itself to it. Nothing machine-readable consults it — see the key's
-// own comment in internal/instancesettings.
+// attribute itself to it. Neither may the public documents that describe the
+// build (publicBuildIdentity); what stays is listed on the key's own comment.
 //
 // It delegates to instancesettings.Service.SoftwareNameHidden rather than
 // naming the key again. There are exactly TWO seams over that one predicate,

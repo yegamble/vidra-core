@@ -14,7 +14,6 @@ import (
 	"github.com/vidra/vidra-core/internal/federation"
 	"github.com/vidra/vidra-core/internal/httpsig"
 	"github.com/vidra/vidra-core/internal/observability"
-	"github.com/vidra/vidra-core/internal/version"
 )
 
 // maxInboxBytes bounds an inbound activity body.
@@ -96,7 +95,7 @@ func (s *Server) handleNodeInfo21(c *echo.Context) error {
 	}
 	doc := nodeInfo21Document{
 		Version:   "2.1",
-		Software:  nodeInfoSoftware{Name: "vidra", Version: version.Version},
+		Software:  s.publicNodeInfoSoftware(),
 		Protocols: []string{"activitypub"},
 		Services:  nodeInfoServices{Inbound: []string{}, Outbound: []string{}},
 		// Effective values (admin overlay, else config): remote instances and

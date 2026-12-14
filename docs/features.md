@@ -902,10 +902,14 @@ instance: public and signed-in surfaces stop naming the software and stop showin
 `branding.hide_software_name` from `GET /instance`, and in core it renames the
 account-archive download and its parse error, the ATProto consent screen's
 `client_name` (which becomes the effective instance name) and the donation challenge
-heading. It hides a NAME only: NodeInfo `software.name`, `GET /version`, `/schemaz`,
-the `vidra_*` cookie and `X-Vidra-*` header names, the JWT `iss`/`aud` defaults and the
-`software` block of `GET /instance` are protocol identifiers, not presentation, and are
-left exactly as they are. A flip takes up to ~70 seconds to reach a visitor (the
+heading. It also empties the build's self-description on the public documents:
+`GET /version` and the `software` block of `GET /instance` (which the frontend inlines
+into every page) answer with empty strings, and NodeInfo `software` reports the
+placeholder `unknown` / `0.0.0`. `/schemaz` still reports the real build — it is read
+on loopback and the edge proxy does not route it; do not forward it from your own. The
+`vidra_*` cookie and `X-Vidra-*` header names and the JWT `iss`/`aud` defaults are
+protocol and unchanged, so the software stays recognisable to someone who reads the
+page source. A flip takes up to ~70 seconds to reach a visitor (the
 settings-version poller refreshes each replica within 10s, and `GET /instance` is served
 with `Cache-Control: s-maxage=60`; the ATProto client-metadata document caches for 60s
 too), so "I turned it off and the name is still there" is expected briefly and is not a

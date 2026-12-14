@@ -200,8 +200,9 @@ func TestInstanceSettingsAdminFlow(t *testing.T) {
 	// default ON, so an upgraded instance behaves exactly as before).
 	// + branding_hide_software_name (white-label: hides the software name and
 	// every "Powered by" attribution on public and signed-in surfaces; default
-	// OFF, and it never touches the machine-readable identifiers — NodeInfo
-	// software.name, /version, the vidra_* cookies and X-Vidra-* headers).
+	// OFF. It also empties the build's self-description on GET /version, the
+	// GET /instance software block and NodeInfo; the vidra_* cookies and
+	// X-Vidra-* headers are protocol and never move).
 	// + auto_transcribe_new_uploads (queue the Whisper caption job for each
 	// newly published video; default OFF, effective only with transcription).
 	// + player_vast_midroll_interval_seconds (repeat midrolls; default 0 = one
