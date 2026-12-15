@@ -29,6 +29,8 @@ var gatedMessagingOperations = []string{
 	"POST /api/v1/conversations/{id}/attachments",
 	"GET /api/v1/attachments/{id}",
 	"POST /api/v1/e2ee/devices",
+	"POST /api/v1/e2ee/history-transfers",
+	"POST /api/v1/e2ee/history-transfers/claim",
 	"GET /api/v1/e2ee/devices",
 	"DELETE /api/v1/e2ee/devices/{id}",
 	"POST /api/v1/e2ee/devices/{id}/one-time-keys",
@@ -202,6 +204,8 @@ func TestMessagingE2EEDisabledKeepsPlaintextDMs(t *testing.T) {
 
 	// The encrypted surface is off.
 	for _, r := range []struct{ method, path, body string }{
+		{http.MethodPost, "/api/v1/e2ee/history-transfers", "{}"},
+		{http.MethodPost, "/api/v1/e2ee/history-transfers/claim", "{}"},
 		{http.MethodPost, "/api/v1/e2ee/devices", `{"device_name":"x","identity_key":"i","signing_key":"s"}`},
 		{http.MethodGet, "/api/v1/e2ee/devices", ""},
 		{http.MethodGet, "/api/v1/users/" + bobID + "/e2ee/devices", ""},

@@ -433,3 +433,44 @@ func (s *Server) listEncryptedMessagesBefore(c *echo.Context, userID, convID, be
 	}
 	return c.JSON(http.StatusOK, encryptedMessageListResponse{Envelopes: views, Limit: limit, Offset: 0})
 }
+
+func (s *Server) historyTransfer(claim bool) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		c.Response().Header().Set("Cache-Control", "no-store")
+		user, _, err := mustPrincipal(c)
+		if err != nil {
+			return err
+		}
+		var in struct {
+			DeviceID   uuid.UUID `json:"device_id"`
+			Verifier   string    `json:"verifier"`
+			Ciphertext string    `json:"ciphertext"`
+		}
+		if err := bindAndValidate(c, &in); err != nil {
+			return err
+		}
+		ctx := c.Request().Context()
+		if claim {
+			if in.Ciphertext != "" {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, "unexpected ciphertext")
+			}
+			var out e2ee.HistoryTransfer
+			out, err = s.e2eesvc.ClaimHistoryTransfer(ctx, user, in.DeviceID, in.Verifier)
+			if err == nil {
+				return c.JSON(http.StatusOK, out)
+			}
+		} else {
+			err = s.e2eesvc.PutHistoryTransfer(ctx, user, in.DeviceID, in.Verifier, in.Ciphertext)
+			if err == nil {
+				return c.NoContent(http.StatusNoContent)
+			}
+		}
+		if herr := e2eeError(err); herr != nil {
+			return herr
+		}
+		if errors.Is(err, e2ee.ErrHistoryMissing) {
+			return echo.NewHTTPError(http.StatusNotFound, "history transfer not found")
+		}
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "history transfer unavailable")
+	}
+}

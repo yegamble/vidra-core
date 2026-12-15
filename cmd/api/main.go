@@ -1949,7 +1949,7 @@ func run() error {
 	// E2EE (P11.2): ciphertext-only encrypted messaging. The server is a dumb
 	// key directory + envelope store — no cryptography here. Blocks apply
 	// unchanged via the same Blocker as plaintext messaging.
-	e2eesvc := e2ee.NewService(db.Queries(), e2ee.WithBlocker(blocksvc))
+	e2eesvc := e2ee.NewService(db.Queries(), e2ee.WithBlocker(blocksvc), e2ee.WithHistoryRelay(rdb.Client))
 	opts = append(opts, httpapi.WithE2EEService(e2eesvc))
 
 	// Live streaming. When a media server volume is configured (LIVE_HLS_ROOT),
