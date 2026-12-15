@@ -9,13 +9,18 @@ package e2ee
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/vidra/vidra-core/internal/messaging"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -40,6 +45,8 @@ const (
 
 // Sentinel errors the HTTP layer maps to status codes.
 var (
+	ErrHistoryUnavailable = errors.New("history transfer service unavailable")
+	ErrHistoryMissing     = errors.New("history transfer not found")
 	// ErrCannotMessageSelf means a user tried to start an encrypted
 	// conversation with themselves.
 	ErrCannotMessageSelf = errors.New("e2ee: cannot message yourself")
@@ -101,6 +108,7 @@ type Repository interface {
 
 // Service holds the E2EE application logic.
 type Service struct {
+	relay   *redis.Client
 	repo    Repository
 	blocker messaging.Blocker // optional; nil disables block enforcement
 	now     func() time.Time  // injectable clock for expiry tests
@@ -114,6 +122,10 @@ type Option func(*Service)
 // encrypted conversation, sending, claiming keys, and listing peer devices.
 func WithBlocker(b messaging.Blocker) Option {
 	return func(s *Service) { s.blocker = b }
+}
+
+func WithHistoryRelay(client *redis.Client) Option {
+	return func(s *Service) { s.relay = client }
 }
 
 // withClock overrides the clock (tests only).
@@ -392,6 +404,80 @@ func (s *Service) ownDevice(ctx context.Context, userID, deviceID uuid.UUID) (sq
 		return sqlcgen.E2eeDevice{}, ErrDeviceNotFound
 	}
 	return row, nil
+}
+
+type HistoryTransfer struct {
+	SourceDeviceID uuid.UUID `json:"source_device_id"`
+	Ciphertext     string    `json:"ciphertext"`
+}
+
+var verifierPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func (s *Service) checkTransfer(ctx context.Context, user, device uuid.UUID, verifier string) error {
+	if device == uuid.Nil || !verifierPattern.MatchString(verifier) {
+		return &InvalidError{Reason: "invalid transfer device or verifier"}
+	}
+	if s.relay == nil {
+		return ErrHistoryUnavailable
+	}
+	_, err := s.ownDevice(ctx, user, device)
+	return err
+}
+
+// PutHistoryTransfer replaces this account's single pending transfer. The
+// fixed-width header allows rejecting a claim without reading the whole blob.
+func (s *Service) PutHistoryTransfer(ctx context.Context, user, source uuid.UUID, verifier, ciphertext string) error {
+	if err := s.checkTransfer(ctx, user, source, verifier); err != nil {
+		return err
+	}
+	if len(ciphertext) > 4<<20 || strings.ContainsAny(ciphertext, "\r\n") {
+		return &InvalidError{Reason: "invalid history ciphertext"}
+	}
+	if data, err := base64.StdEncoding.Strict().DecodeString(ciphertext); err != nil || len(data) < 12+16 {
+		return &InvalidError{Reason: "invalid history ciphertext"}
+	}
+	return s.relay.Set(ctx, "e2ee:history:"+user.String(), source.String()+verifier+ciphertext, 10*time.Minute).Err()
+}
+
+// ClaimHistoryTransfer uses WATCH so a concurrent replacement or claim
+// invalidates the read before GETDEL can consume another transfer.
+func (s *Service) ClaimHistoryTransfer(ctx context.Context, user, target uuid.UUID, verifier string) (HistoryTransfer, error) {
+	if err := s.checkTransfer(ctx, user, target, verifier); err != nil {
+		return HistoryTransfer{}, err
+	}
+	const header = 36 + 64
+	key := "e2ee:history:" + user.String()
+	var out HistoryTransfer
+	err := s.relay.Watch(ctx, func(tx *redis.Tx) error {
+		meta, err := tx.GetRange(ctx, key, 0, header-1).Result()
+		if err != nil {
+			return err
+		}
+		if len(meta) != header || subtle.ConstantTimeCompare([]byte(meta[36:]), []byte(verifier)) != 1 {
+			return ErrHistoryMissing
+		}
+		source, err := uuid.Parse(meta[:36])
+		if err != nil || source == target {
+			return ErrHistoryMissing
+		}
+		if _, err := s.ownDevice(ctx, user, source); err != nil {
+			return err
+		}
+		var result *redis.StringCmd
+		_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
+			result = p.GetDel(ctx, key)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		out = HistoryTransfer{SourceDeviceID: source, Ciphertext: result.Val()[header:]}
+		return nil
+	}, key)
+	if errors.Is(err, redis.TxFailedErr) || errors.Is(err, redis.Nil) {
+		return HistoryTransfer{}, ErrHistoryMissing
+	}
+	return out, err
 }
 
 // UploadOneTimeKeys stores a batch of public one-time prekeys for one of the

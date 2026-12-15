@@ -16138,6 +16138,58 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/e2ee/history-transfers:
+    post:
+      operationId: putHistoryTransfer
+      summary: Replace the account's pending encrypted history transfer for ten minutes
+      description: Send only standard base64 of the 12-byte IV followed by AES-GCM ciphertext and tag, and the lowercase SHA-256 hex digest of the random key. Never send the key.
+      tags: [e2ee]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/HistoryTransferRequest"}}}
+      responses:
+        "204":
+          description: Transfer stored.
+        "400":
+          {description: Malformed request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "401":
+          {description: Authentication required., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "403":
+          {description: Encrypted messaging disabled., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "404":
+          {description: Device not found., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "422":
+          {description: Invalid transfer fields., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "503":
+          {description: Relay unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+  /api/v1/e2ee/history-transfers/claim:
+    post:
+      operationId: claimHistoryTransfer
+      summary: Consume a matching transfer once from a different registered device on this account
+      tags: [e2ee]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/HistoryTransferClaimRequest"}}}
+      responses:
+        "200":
+          description: Both devices are still registered and the transfer was consumed.
+          content: {application/json: {schema: {$ref: "#/components/schemas/HistoryTransfer"}}}
+        "400":
+          {description: Malformed request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "401":
+          {description: Authentication required., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "403":
+          {description: Encrypted messaging disabled., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "404":
+          {description: Transfer unavailable or device not found., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "422":
+          {description: Invalid transfer fields., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "503":
+          {description: Relay unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
   /api/v1/e2ee/devices:
     post:
       operationId: registerE2EEDevice
@@ -27823,6 +27875,25 @@ components:
         offset:
           type: integer
           example: 0
+    HistoryTransferClaimRequest:
+      type: object
+      required: [device_id, verifier]
+      properties:
+        device_id: {type: string, format: uuid}
+        verifier: {type: string, pattern: "^[0-9a-f]{64}$"}
+    HistoryTransferRequest:
+      allOf:
+        - $ref: "#/components/schemas/HistoryTransferClaimRequest"
+        - type: object
+          required: [ciphertext]
+          properties:
+            ciphertext: {type: string, format: byte, maxLength: 4194304}
+    HistoryTransfer:
+      type: object
+      required: [source_device_id, ciphertext]
+      properties:
+        source_device_id: {type: string, format: uuid}
+        ciphertext: {type: string, format: byte, maxLength: 4194304}
     RegisterE2EEDeviceRequest:
       type: object
       required: [device_name, identity_key, signing_key]
