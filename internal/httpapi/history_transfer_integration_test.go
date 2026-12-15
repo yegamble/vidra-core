@@ -80,7 +80,8 @@ func TestEncryptedHistoryTransfer(t *testing.T) {
 			results <- err
 		}()
 	}
-	if (<-results == nil) == (<-results == nil) {
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) {
 		t.Fatal("expected exactly one successful concurrent claim")
 	}
 	post(token, source, verifier, cipher, 204)
