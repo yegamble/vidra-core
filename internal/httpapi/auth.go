@@ -721,10 +721,11 @@ type refreshRequest struct {
 }
 
 // errRefreshTokenRequired is the 422 returned when neither the body nor the
-// vidra_refresh cookie supplies a refresh token.
+// vidra_refresh cookie supplies a refresh token. The message does not name the
+// cookie: a logged-out page load receives it, and the name spells the software.
 func errRefreshTokenRequired() error {
 	return &ValidationError{Fields: []FieldError{
-		{Field: "refresh_token", Message: "is required (in the body or the vidra_refresh cookie)"},
+		{Field: "refresh_token", Message: "is required (in the body or the refresh cookie)"},
 	}}
 }
 

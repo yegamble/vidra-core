@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v5"
-
-	"github.com/vidra/vidra-core/internal/version"
 )
 
 // livenessResponse is returned by GET /healthz.
@@ -352,8 +350,9 @@ type nodeInfoResponse struct {
 func (s *Server) handleNodeInfo(c *echo.Context) error {
 	var resp nodeInfoResponse
 	resp.Version = "2.0"
-	resp.Software.Name = "vidra"
-	resp.Software.Version = version.Version
+	software := s.publicNodeInfoSoftware()
+	resp.Software.Name = software.Name
+	resp.Software.Version = software.Version
 	resp.Instance.Name = s.instanceName() // overlay-aware, like GET /instance
 	return c.JSON(http.StatusOK, resp)
 }

@@ -290,14 +290,11 @@ func TestInstanceConfigBlocksReflectOverrides(t *testing.T) {
 	if !body.Branding.HideSoftwareName {
 		t.Error("branding.hide_software_name = false after enabling branding_hide_software_name")
 	}
-	// Machine-identifier regression guard. The white-label flag is ON at this
-	// point, which is exactly the state in which a future "finish the
-	// white-label" change would be tempted to rename the protocol identifiers
-	// too. software.name on GET /instance and on nodeinfo is what federation
-	// peers, deploy probes and API clients match on: it must read "vidra"
-	// whatever the branding settings say.
-	if body.Software.Name != "vidra" {
-		t.Errorf("software.name = %q with the software name hidden, want \"vidra\" — that identifier is protocol, not presentation", body.Software.Name)
+	// The white-label flag is ON at this point, so the software block must be
+	// empty: the frontend inlines GET /instance into every server-rendered
+	// page, and a block that kept its values published what the flag hides.
+	if body.Software.Name != "" || body.Software.Version != "" {
+		t.Errorf("software = %+v with the software name hidden, want it empty", body.Software)
 	}
 	niRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(niRec, httptest.NewRequest(http.MethodGet, "/api/v1/nodeinfo", nil))
@@ -312,8 +309,8 @@ func TestInstanceConfigBlocksReflectOverrides(t *testing.T) {
 	if err := json.Unmarshal(niRec.Body.Bytes(), &ni); err != nil {
 		t.Fatalf("unmarshal nodeinfo: %v", err)
 	}
-	if ni.Software.Name != "vidra" {
-		t.Errorf("nodeinfo software.name = %q with the software name hidden, want \"vidra\"", ni.Software.Name)
+	if ni.Software.Name != whiteLabelNodeInfoSoftwareName {
+		t.Errorf("nodeinfo software.name = %q with the software name hidden, want the placeholder", ni.Software.Name)
 	}
 	if etagAfter := after.Header().Get("ETag"); etagAfter == etagBefore {
 		t.Error("ETag unchanged after settings change")

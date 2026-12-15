@@ -10,7 +10,6 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/vidra/vidra-core/internal/dbmigrate"
-	"github.com/vidra/vidra-core/internal/version"
 )
 
 // undefinedTableCode is postgres' 42P01. On this path it is not an error but an
@@ -62,14 +61,8 @@ type schemaResponse struct {
 // /version sets the precedent.
 func (s *Server) handleSchema(c *echo.Context) error {
 	return c.JSON(http.StatusOK, schemaResponse{
-		Software: versionResponse{
-			Name:      "vidra",
-			Version:   version.Version,
-			Commit:    version.Commit,
-			BuildDate: version.Date,
-			Go:        version.GoVersion(),
-		},
-		Schema: s.schemaLedgerPosition(c.Request().Context()),
+		Software: buildIdentity(), // never white-labelled: loopback only
+		Schema:   s.schemaLedgerPosition(c.Request().Context()),
 	})
 }
 

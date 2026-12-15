@@ -16,7 +16,6 @@ import (
 	"github.com/vidra/vidra-core/internal/instancedocs"
 	"github.com/vidra/vidra-core/internal/instancesettings"
 	"github.com/vidra/vidra-core/internal/profileimage"
-	"github.com/vidra/vidra-core/internal/version"
 	"github.com/vidra/vidra-core/internal/video"
 )
 
@@ -130,9 +129,8 @@ type instanceBranding struct {
 	// HideSoftwareName white-labels the client: when true the frontend renders
 	// neither the software's name nor any "Powered by" attribution
 	// (branding_hide_software_name). The `software` block of this same document
-	// still carries the machine-readable name/version — the client gates its
-	// RENDERING, and federation peers, deploy probes and API clients keep
-	// reading it exactly as before.
+	// is emptied in the same state (publicBuildIdentity): the frontend inlines
+	// this document into every page, so it would publish what rendering hides.
 	HideSoftwareName bool `json:"hide_software_name"`
 }
 
@@ -455,11 +453,12 @@ func (s *Server) instanceDocument(ctx context.Context) instanceResponse {
 			labels = append(labels, auth.OAuthProviderLabel{Name: n, DisplayName: n})
 		}
 	}
+	identity := s.publicBuildIdentity()
 	return instanceResponse{
 		Name:                                  s.settingString(instancesettings.KeyInstanceName, s.cfg.InstanceName),
 		Description:                           s.settingString(instancesettings.KeyInstanceDescription, s.cfg.InstanceDescription),
 		ShortDescription:                      s.settingString(instancesettings.KeyInstanceShortDescription, ""),
-		Software:                              instanceSoftware{Name: "vidra", Version: version.Version},
+		Software:                              instanceSoftware{Name: identity.Name, Version: identity.Version},
 		RegistrationEnabled:                   regEnabled,
 		RegistrationRequiresApproval:          s.registrationRequiresApproval(),
 		RegistrationDisabledReason:            regReason,

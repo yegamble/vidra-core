@@ -210,6 +210,24 @@ func TestRefreshWithoutBodyOrCookieIs422(t *testing.T) {
 	}
 }
 
+// TestMissingRefreshTokenErrorDoesNotNameTheCookie: the frontend restores a
+// session on every page load by POSTing /auth/refresh, so a logged-out visitor
+// receives this 422 on every visit. It used to spell the refresh cookie's name,
+// which spells the software's name — in a response body, to someone who holds
+// no session and never asked what the instance runs.
+func TestMissingRefreshTokenErrorDoesNotNameTheCookie(t *testing.T) {
+	srv := authServer(t)
+	for _, path := range []string{"/api/v1/auth/refresh", "/api/v1/auth/logout"} {
+		rec := postTo(srv, path, `{}`)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST %s = %d, want 422", path, rec.Code)
+		}
+		if body := rec.Body.String(); strings.Contains(strings.ToLower(body), "vidra") {
+			t.Errorf("POST %s names the software to an anonymous caller: %s", path, body)
+		}
+	}
+}
+
 // cookieSecureServer builds an auth server whose config claims the given public
 // base URL / environment, to exercise Secure-flag derivation.
 func cookieSecureServer(t *testing.T, mutate func(*config.Config)) *Server {
