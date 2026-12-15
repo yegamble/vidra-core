@@ -926,7 +926,7 @@ services:
   #    single string is run as one shell line with its flags intact. The explicit
   #    entrypoint keeps this correct even if the image is ever repointed.
   whisper:
-    image: ghcr.io/yegamble/vidra-whisper:v0.1.0@sha256:a612b633e16fe1aea273d181976907b2816c428516380ca88aa709b22778add9
+    image: ghcr.io/yegamble/vidra-whisper:v0.1.0@sha256:68b6996cc84021a49abb0ce4b99e3e52b58b37cd10508417049831415d0aba01
     profiles: ["captions"]
     ports:
       - "${WHISPER_PORT:-8090}:8080"
