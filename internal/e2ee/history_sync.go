@@ -80,6 +80,17 @@ func (s *Service) SyncHistory(ctx context.Context, user uuid.UUID, in HistorySyn
 		(in.Ciphertext != nil && (*in.Ciphertext == "" || len(*in.Ciphertext) > 4202496)) {
 		return out, &InvalidError{Reason: "invalid history sync fields"}
 	}
+	// A new browser must unlock a protected backup. Do not let the
+	// automatic relay bypass that choice on an older tab.
+	if r, ok := s.repo.(recoveryStore); ok {
+		key, err := recoveryKey(ctx, r, user)
+		if err != nil {
+			return out, err
+		}
+		if key != "" {
+			return out, ErrRecoveryExists
+		}
+	}
 	if s.relay == nil {
 		return out, ErrHistoryUnavailable
 	}
