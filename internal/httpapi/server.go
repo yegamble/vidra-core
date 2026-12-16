@@ -2673,6 +2673,7 @@ func (s *Server) routes() {
 	if s.e2eesvc != nil {
 		api.POST("/e2ee/devices", s.handleRegisterE2EEDevice, s.requireAuth, s.requireE2EE)
 		api.POST("/e2ee/history-transfers", s.historyTransfer(false), s.requireAuth, s.requireE2EE)
+		api.POST("/e2ee/recovery", s.handleRecovery, s.requireAuth, s.requireE2EE)
 		api.POST("/e2ee/history-sync", s.handleHistorySync, s.requireAuth, s.requireE2EE)
 		api.POST("/e2ee/history-transfers/claim", s.historyTransfer(true), s.requireAuth, s.requireE2EE)
 		api.GET("/e2ee/devices", s.handleListMyE2EEDevices, s.requireAuth, s.requireE2EE)

@@ -16138,6 +16138,39 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/e2ee/recovery:
+    post:
+      operationId: messageRecovery
+      summary: Configure or restore encrypted message history
+      description: >-
+        Create once. Keys returns only public keys. Read returns 50 owner items per page
+        with archive and wrapped key on the first page only. Never submit a passcode.
+      tags: [e2ee]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecoveryRequest"}
+      responses:
+        "200":
+          description: Account recovery result.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RecoveryResponse"}}}
+        "400":
+          {description: Malformed request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "401":
+          {description: Authentication required., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "403":
+          {description: Encrypted messaging disabled or blocked., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "404":
+          {description: No backup or peer unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "409":
+          {description: Already enrolled., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "422":
+          {description: Invalid request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "503":
+          {description: Recovery unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
   /api/v1/e2ee/history-sync:
     post:
       operationId: syncHistory
@@ -27909,6 +27942,36 @@ components:
         offset:
           type: integer
           example: 0
+    RecoveryRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: [keys, create, read]}
+        peer_id: {type: string, format: uuid}
+        offset: {type: integer, minimum: 0}
+        public_key: {type: string, maxLength: 88}
+        wrapped_key: {type: string, maxLength: 4096}
+        archive: {type: string, maxLength: 4194304}
+    RecoveryResponse:
+      type: object
+      required: [public_key]
+      properties:
+        public_key: {type: string}
+        peer_key: {type: string}
+        wrapped_key: {type: string}
+        archive: {type: string}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, user_id, sender_id, conversation_id, created_at, ciphertext]
+            properties:
+              id: {type: string, format: uuid}
+              user_id: {type: string, format: uuid}
+              sender_id: {type: string, format: uuid}
+              conversation_id: {type: string, format: uuid}
+              created_at: {type: string, format: date-time}
+              ciphertext: {type: string}
     HistorySyncRequest:
       type: object
       required: [device_id]
