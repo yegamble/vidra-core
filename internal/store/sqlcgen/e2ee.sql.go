@@ -131,8 +131,20 @@ func (q *Queries) CreateE2EEDevice(ctx context.Context, arg CreateE2EEDevicePara
 }
 
 const createE2EEMessage = `-- name: CreateE2EEMessage :one
-INSERT INTO e2ee_messages (conversation_id, sender_device_id, recipient_device_id, message_type, ciphertext, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+WITH msg AS (SELECT uuid_generate_v4() AS id), copies AS (
+    INSERT INTO e2ee_recovery_items (user_id, id, conversation_id, sender_id, created_at, ciphertext)
+    SELECT p.user_id, msg.id, p.conversation_id, d.user_id, now(), k.body
+    FROM msg CROSS JOIN e2ee_devices d
+    JOIN conversation_participants p ON p.conversation_id = $1::uuid
+    JOIN e2ee_recovery r ON r.user_id = p.user_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN p.user_id = d.user_id THEN $7::text
+                                   ELSE $8::text END AS body) k
+    WHERE d.id = $2::uuid AND $6::timestamptz IS NULL
+      AND ($7 <> '' OR $8 <> '') AND k.body <> ''
+)
+INSERT INTO e2ee_messages (id, conversation_id, sender_device_id, recipient_device_id, message_type, ciphertext, expires_at)
+SELECT msg.id, $1, $2, $3::uuid,
+       $4::int, $5::text, $6 FROM msg
 RETURNING id, conversation_id, sender_device_id, recipient_device_id, message_type, ciphertext, created_at, expires_at
 `
 
@@ -143,10 +155,15 @@ type CreateE2EEMessageParams struct {
 	MessageType       int32              `json:"message_type"`
 	Ciphertext        string             `json:"ciphertext"`
 	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
+	SenderRecovery    string             `json:"sender_recovery"`
+	RecipientRecovery string             `json:"recipient_recovery"`
 }
 
 // One envelope row per recipient device (the client fans out). ciphertext is
 // opaque; the server never inspects it.
+// The first envelope can include a sealed copy per account. Allocate its
+// ID once so the copies and the original succeed or fail together. Select
+// owners from the conversation, even when the first envelope is for self.
 func (q *Queries) CreateE2EEMessage(ctx context.Context, arg CreateE2EEMessageParams) (E2eeMessage, error) {
 	row := q.db.QueryRow(ctx, createE2EEMessage,
 		arg.ConversationID,
@@ -155,6 +172,8 @@ func (q *Queries) CreateE2EEMessage(ctx context.Context, arg CreateE2EEMessagePa
 		arg.MessageType,
 		arg.Ciphertext,
 		arg.ExpiresAt,
+		arg.SenderRecovery,
+		arg.RecipientRecovery,
 	)
 	var i E2eeMessage
 	err := row.Scan(
@@ -168,6 +187,31 @@ func (q *Queries) CreateE2EEMessage(ctx context.Context, arg CreateE2EEMessagePa
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const createRecovery = `-- name: CreateRecovery :execrows
+INSERT INTO e2ee_recovery (user_id, public_key, wrapped_key, archive)
+VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING
+`
+
+type CreateRecoveryParams struct {
+	UserID     uuid.UUID `json:"user_id"`
+	PublicKey  string    `json:"public_key"`
+	WrappedKey string    `json:"wrapped_key"`
+	Archive    string    `json:"archive"`
+}
+
+func (q *Queries) CreateRecovery(ctx context.Context, arg CreateRecoveryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createRecovery,
+		arg.UserID,
+		arg.PublicKey,
+		arg.WrappedKey,
+		arg.Archive,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteE2EEDevice = `-- name: DeleteE2EEDevice :execrows
@@ -190,7 +234,8 @@ func (q *Queries) DeleteE2EEDevice(ctx context.Context, arg DeleteE2EEDevicePara
 }
 
 const deleteE2EEDevicesByUser = `-- name: DeleteE2EEDevicesByUser :exec
-DELETE FROM e2ee_devices WHERE user_id = $1
+WITH purge AS (DELETE FROM e2ee_recovery WHERE e2ee_recovery.user_id = $1)
+DELETE FROM e2ee_devices WHERE e2ee_devices.user_id = $1
 `
 
 // Account-delete purge (§1): every encrypted-messaging device the account
@@ -285,6 +330,33 @@ func (q *Queries) GetE2EEMessageCursor(ctx context.Context, arg GetE2EEMessageCu
 	var created_at time.Time
 	err := row.Scan(&created_at)
 	return created_at, err
+}
+
+const getRecovery = `-- name: GetRecovery :one
+SELECT user_id, public_key, wrapped_key, archive FROM e2ee_recovery WHERE user_id = $1
+`
+
+func (q *Queries) GetRecovery(ctx context.Context, userID uuid.UUID) (E2eeRecovery, error) {
+	row := q.db.QueryRow(ctx, getRecovery, userID)
+	var i E2eeRecovery
+	err := row.Scan(
+		&i.UserID,
+		&i.PublicKey,
+		&i.WrappedKey,
+		&i.Archive,
+	)
+	return i, err
+}
+
+const getRecoveryKey = `-- name: GetRecoveryKey :one
+SELECT public_key FROM e2ee_recovery WHERE user_id = $1
+`
+
+func (q *Queries) GetRecoveryKey(ctx context.Context, userID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getRecoveryKey, userID)
+	var public_key string
+	err := row.Scan(&public_key)
+	return public_key, err
 }
 
 const insertE2EEOneTimeKey = `-- name: InsertE2EEOneTimeKey :exec
@@ -507,6 +579,44 @@ func (q *Queries) ListE2EEMessagesForRecipientBefore(ctx context.Context, arg Li
 			&i.Ciphertext,
 			&i.CreatedAt,
 			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecoveryItems = `-- name: ListRecoveryItems :many
+SELECT user_id, id, conversation_id, sender_id, created_at, ciphertext FROM e2ee_recovery_items WHERE user_id = $1 ORDER BY created_at, id
+LIMIT $3 OFFSET $2
+`
+
+type ListRecoveryItemsParams struct {
+	UserID       uuid.UUID `json:"user_id"`
+	ResultOffset int32     `json:"result_offset"`
+	ResultLimit  int32     `json:"result_limit"`
+}
+
+func (q *Queries) ListRecoveryItems(ctx context.Context, arg ListRecoveryItemsParams) ([]E2eeRecoveryItem, error) {
+	rows, err := q.db.Query(ctx, listRecoveryItems, arg.UserID, arg.ResultOffset, arg.ResultLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []E2eeRecoveryItem
+	for rows.Next() {
+		var i E2eeRecoveryItem
+		if err := rows.Scan(
+			&i.UserID,
+			&i.ID,
+			&i.ConversationID,
+			&i.SenderID,
+			&i.CreatedAt,
+			&i.Ciphertext,
 		); err != nil {
 			return nil, err
 		}

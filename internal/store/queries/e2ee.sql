@@ -62,7 +62,8 @@ DELETE FROM e2ee_devices WHERE id = $1 AND user_id = $2;
 -- ANONYMISES the users row instead of removing it, so the ON DELETE CASCADE on
 -- e2ee_devices.user_id never fires. A device row carries a user-chosen
 -- device_name, which the tombstone exists to take away.
-DELETE FROM e2ee_devices WHERE user_id = $1;
+WITH purge AS (DELETE FROM e2ee_recovery WHERE e2ee_recovery.user_id = $1)
+DELETE FROM e2ee_devices WHERE e2ee_devices.user_id = $1;
 
 -- name: TouchE2EEDevice :exec
 UPDATE e2ee_devices SET last_seen_at = now() WHERE id = $1;
@@ -103,8 +104,23 @@ RETURNING id, device_id, key_id, key;
 -- name: CreateE2EEMessage :one
 -- One envelope row per recipient device (the client fans out). ciphertext is
 -- opaque; the server never inspects it.
-INSERT INTO e2ee_messages (conversation_id, sender_device_id, recipient_device_id, message_type, ciphertext, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6)
+-- The first envelope can include a sealed copy per account. Allocate its
+-- ID once so the copies and the original succeed or fail together. Select
+-- owners from the conversation, even when the first envelope is for self.
+WITH msg AS (SELECT uuid_generate_v4() AS id), copies AS (
+    INSERT INTO e2ee_recovery_items (user_id, id, conversation_id, sender_id, created_at, ciphertext)
+    SELECT p.user_id, msg.id, p.conversation_id, d.user_id, now(), k.body
+    FROM msg CROSS JOIN e2ee_devices d
+    JOIN conversation_participants p ON p.conversation_id = sqlc.arg('conversation_id')::uuid
+    JOIN e2ee_recovery r ON r.user_id = p.user_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN p.user_id = d.user_id THEN sqlc.arg('sender_recovery')::text
+                                   ELSE sqlc.arg('recipient_recovery')::text END AS body) k
+    WHERE d.id = sqlc.arg('sender_device_id')::uuid AND sqlc.narg('expires_at')::timestamptz IS NULL
+      AND (sqlc.arg('sender_recovery') <> '' OR sqlc.arg('recipient_recovery') <> '') AND k.body <> ''
+)
+INSERT INTO e2ee_messages (id, conversation_id, sender_device_id, recipient_device_id, message_type, ciphertext, expires_at)
+SELECT msg.id, sqlc.arg('conversation_id'), sqlc.arg('sender_device_id'), sqlc.arg('recipient_device_id')::uuid,
+       sqlc.arg('message_type')::int, sqlc.arg('ciphertext')::text, sqlc.narg('expires_at') FROM msg
 RETURNING id, conversation_id, sender_device_id, recipient_device_id, message_type, ciphertext, created_at, expires_at;
 
 -- name: ListE2EEMessagesForRecipient :many
@@ -157,3 +173,17 @@ WHERE id IN (
     WHERE expires_at IS NOT NULL AND expires_at <= now()
     LIMIT sqlc.arg('result_limit')
 );
+
+-- name: CreateRecovery :execrows
+INSERT INTO e2ee_recovery (user_id, public_key, wrapped_key, archive)
+VALUES ($1,$2,$3,$4) ON CONFLICT (user_id) DO NOTHING;
+
+-- name: GetRecovery :one
+SELECT * FROM e2ee_recovery WHERE user_id = $1;
+
+-- name: GetRecoveryKey :one
+SELECT public_key FROM e2ee_recovery WHERE user_id = $1;
+
+-- name: ListRecoveryItems :many
+SELECT * FROM e2ee_recovery_items WHERE user_id = $1 ORDER BY created_at, id
+LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
