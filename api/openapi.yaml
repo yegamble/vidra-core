@@ -16138,6 +16138,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/e2ee/history-sync:
+    post:
+      operationId: syncHistory
+      summary: Exchange encrypted history between registered devices on the same account
+      description: >-
+        Poll with device_id to list other devices' requests. Include a signed ephemeral
+        request to announce or refresh it and consume a matching delivery once. To
+        answer a pending request, echo it with target_device_id and the opaque encrypted
+        package. First response wins. Requests and deliveries expire after two minutes.
+        Never submit history plaintext or private keys.
+      tags: [e2ee]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/HistorySyncRequest"}}}
+      responses:
+        "200":
+          description: Other pending requests and any matching delivery. Answering returns an empty pending list.
+          content: {application/json: {schema: {$ref: "#/components/schemas/HistorySyncResponse"}}}
+        "400":
+          {description: Malformed request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "401":
+          {description: Authentication required., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "403":
+          {description: Encrypted messaging disabled., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "404":
+          {description: Device not found., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "409":
+          {description: Target request expired or changed or was already answered., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "422":
+          {description: Invalid sync fields., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "503":
+          {description: Relay unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
   /api/v1/e2ee/history-transfers:
     post:
       operationId: putHistoryTransfer
@@ -27875,6 +27909,33 @@ components:
         offset:
           type: integer
           example: 0
+    HistorySyncRequest:
+      type: object
+      required: [device_id]
+      properties:
+        device_id: {type: string, format: uuid}
+        request: {type: string, minLength: 1, maxLength: 2048, description: At most 2048 bytes.}
+        target_device_id: {type: string, format: uuid}
+        ciphertext: {type: string, minLength: 1, maxLength: 4202496, description: At most 4202496 bytes.}
+    HistorySyncResponse:
+      type: object
+      required: [pending]
+      properties:
+        pending:
+          type: array
+          items:
+            type: object
+            required: [device_id, request]
+            properties:
+              device_id: {type: string, format: uuid}
+              request: {type: string}
+        delivery:
+          type: object
+          required: [device_id, request, ciphertext]
+          properties:
+            device_id: {type: string, format: uuid, description: Source device.}
+            request: {type: string}
+            ciphertext: {type: string}
     HistoryTransferClaimRequest:
       type: object
       required: [device_id, verifier]

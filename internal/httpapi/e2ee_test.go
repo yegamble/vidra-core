@@ -560,6 +560,7 @@ func TestE2EEAuthAndGating(t *testing.T) {
 	for _, probe := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/e2ee/devices"},
 		{http.MethodPost, "/api/v1/e2ee/history-transfers"},
+		{http.MethodPost, "/api/v1/e2ee/history-sync"},
 		{http.MethodPost, "/api/v1/e2ee/history-transfers/claim"},
 		{http.MethodGet, "/api/v1/e2ee/devices"},
 		{http.MethodDelete, "/api/v1/e2ee/devices/" + adaDev},
