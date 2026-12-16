@@ -474,3 +474,26 @@ func (s *Server) historyTransfer(claim bool) echo.HandlerFunc {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "history transfer unavailable")
 	}
 }
+
+func (s *Server) handleHistorySync(c *echo.Context) error {
+	c.Response().Header().Set("Cache-Control", "no-store")
+	user, _, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	var in e2ee.HistorySyncRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	out, err := s.e2eesvc.SyncHistory(c.Request().Context(), user, in)
+	if err == nil {
+		return c.JSON(http.StatusOK, out)
+	}
+	if herr := e2eeError(err); herr != nil {
+		return herr
+	}
+	if errors.Is(err, e2ee.ErrSyncConflict) {
+		return echo.NewHTTPError(http.StatusConflict, "history sync request no longer pending")
+	}
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "history sync unavailable")
+}
