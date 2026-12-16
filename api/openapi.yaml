@@ -27856,6 +27856,8 @@ components:
         conversation, and the sender device to the caller.
       required: [sender_device_id, envelopes]
       properties:
+        sender_recovery: {type: string, maxLength: 65536, description: Opaque sender copy for non-expiring messages only.}
+        recipient_recovery: {type: string, maxLength: 65536, description: Opaque peer copy for non-expiring messages only.}
         sender_device_id:
           type: string
           format: uuid

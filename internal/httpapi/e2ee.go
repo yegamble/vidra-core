@@ -353,7 +353,7 @@ func (s *Server) sendEncryptedMessage(c *echo.Context, userID, convID uuid.UUID,
 		})
 	}
 	ctx := c.Request().Context()
-	res, err := s.e2eesvc.Send(ctx, userID, convID, senderDeviceID, envelopes, in.ExpiresInSeconds)
+	res, err := s.e2eesvc.SendWithRecovery(ctx, userID, convID, senderDeviceID, envelopes, in.ExpiresInSeconds, in.SenderRecovery, in.RecipientRecovery)
 	if err != nil {
 		if herr := e2eeError(err); herr != nil {
 			return herr
