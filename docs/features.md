@@ -917,7 +917,8 @@ their `__VIDRA_*` globals, the IndexedDB, BroadcastChannel and Web Lock names th
 messaging and session code uses and (for as long as the frontend migrates the keys
 older releases wrote) the old key prefix are all still readable in the browser. The
 NodeInfo placeholder is itself recognisable, and nothing is retroactive — a crawler
-that read the name and version before the flip keeps them. A flip takes up to ~70 seconds to reach a visitor (the
+that read the name and version before the flip keeps them.
+A flip takes up to ~70 seconds to reach a visitor (the
 settings-version poller refreshes each replica within 10s, and `GET /instance` is served
 with `Cache-Control: s-maxage=60`; the ATProto client-metadata document caches for 60s
 too), so "I turned it off and the name is still there" is expected briefly and is not a
