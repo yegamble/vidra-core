@@ -129,14 +129,7 @@ func (s *Server) handleCreateReplaceSession(c *echo.Context) error {
 		}
 		return err
 	}
-	total := int((sess.TotalSize + int64(sess.ChunkSize) - 1) / int64(sess.ChunkSize))
-	return c.JSON(http.StatusCreated, uploadSessionResponse{
-		UploadID:    sess.ID.String(),
-		ChunkSize:   int(sess.ChunkSize),
-		TotalChunks: total,
-		Size:        sess.TotalSize,
-		ExpiresAt:   sess.ExpiresAt,
-	})
+	return s.respondUploadSession(c, sess, in.DirectUpload)
 }
 
 // authorizeReplaceCompletion decides, at request time, whether a replace-purpose
