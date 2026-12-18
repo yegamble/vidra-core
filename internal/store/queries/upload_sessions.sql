@@ -23,6 +23,18 @@ RETURNING *;
 -- name: GetUploadSession :one
 SELECT * FROM upload_sessions WHERE id = $1;
 
+-- name: BindMultipartUpload :execrows
+-- A session can select exactly one transport. Never replace a live binding.
+UPDATE upload_sessions SET s3_upload_id = $2
+WHERE id = $1 AND state = 'active' AND expires_at > now()
+  AND s3_upload_id = '' AND NOT EXISTS (SELECT 1 FROM upload_chunks WHERE upload_id = $1);
+
+-- name: SaveMultipartChecksum :execrows
+-- Completion must stay bound to the same ordered parts across worker retries.
+UPDATE upload_sessions SET s3_checksum = $2
+WHERE id = $1 AND state IN ('queued', 'processing') AND s3_upload_id <> ''
+  AND (s3_checksum = '' OR s3_checksum = $2);
+
 -- name: ListActiveUploadSessionsForUser :many
 -- The caller's ACTIVE (not completed/cancelled, not yet expired) upload sessions
 -- with the number of chunks received so far — the cross-refresh / cross-device
@@ -32,7 +44,7 @@ SELECT * FROM upload_sessions WHERE id = $1;
 -- already uploading this exact file?". localStorage becomes a cache, not the
 -- source of truth.
 SELECT s.id, s.video_id, s.filename, s.total_size, s.chunk_size,
-       s.file_fingerprint, s.expires_at,
+       s.file_fingerprint, s.expires_at, s.s3_upload_id,
        (SELECT count(*) FROM upload_chunks c WHERE c.upload_id = s.id)::bigint AS received_chunks
 FROM upload_sessions s
 WHERE s.user_id = sqlc.arg('user_id')

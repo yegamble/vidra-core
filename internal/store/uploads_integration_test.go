@@ -81,6 +81,51 @@ func TestProcessedUploadSessionRequiresStagingFilename(t *testing.T) {
 // real PostgreSQL: create, chunk upsert idempotency + ordering, state
 // transition, expiry sweep selection, and the ON DELETE CASCADE from session to
 // chunks.
+func TestMultipartBindingAndChecksum(t *testing.T) {
+	ctx := t.Context()
+	st, err := New(ctx, dsn(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	video, cleanup := seedVideoRow(t, st)
+	defer cleanup()
+	var id uuid.UUID
+	err = st.Pool.QueryRow(ctx, `INSERT INTO upload_sessions
+		(video_id, user_id, filename, total_size, chunk_size, expires_at)
+		SELECT v.id, c.owner_id, 'clip.mp4', 10, 8, now() + interval '1 hour'
+		FROM videos v JOIN channels c ON v.channel_id=c.id WHERE v.id=$1 RETURNING id`, video).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := st.Queries()
+	bind := sqlcgen.BindMultipartUploadParams{ID: id, S3UploadID: "first"}
+	if n, err := q.BindMultipartUpload(ctx, bind); err != nil || n != 1 {
+		t.Fatalf("bind %d: %v", n, err)
+	}
+	bind.S3UploadID = "second"
+	if n, err := q.BindMultipartUpload(ctx, bind); err != nil || n != 0 {
+		t.Fatalf("rebind %d: %v", n, err)
+	}
+	if n, err := q.MarkUploadSessionQueued(ctx, id); err != nil || n != 1 {
+		t.Fatal("queue", err)
+	}
+	save := sqlcgen.SaveMultipartChecksumParams{ID: id, S3Checksum: "first-checksum"}
+	for range 2 {
+		if n, err := q.SaveMultipartChecksum(ctx, save); err != nil || n != 1 {
+			t.Fatalf("save %d: %v", n, err)
+		}
+	}
+	save.S3Checksum = "changed"
+	if n, err := q.SaveMultipartChecksum(ctx, save); err != nil || n != 0 {
+		t.Fatalf("overwrite %d: %v", n, err)
+	}
+	session, err := q.GetUploadSession(ctx, id)
+	if err != nil || session.S3UploadID != "first" || session.S3Checksum != "first-checksum" {
+		t.Fatal("lost binding", err)
+	}
+}
+
 func TestUploadSessionQueriesPersist(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
