@@ -790,6 +790,7 @@ type Config struct {
 	StorageS3Region         string
 	StorageS3UseSSL         bool
 	StorageS3ForcePathStyle bool
+	StorageS3DirectUploads  bool
 
 	// Storage migration target (phase-2 storage, work items 4-5): the SECOND
 	// backend a migration campaign copies media INTO. Empty (the default) means
@@ -1511,6 +1512,7 @@ func LoadFrom(lookup func(key string) (string, bool)) (*Config, error) {
 	// boot-time default.
 	cfg.TOTPIssuerPinned = cfg.TOTPIssuer != ""
 	cfg.readPrimaryStorage(p)
+	cfg.StorageS3DirectUploads = p.Bool("STORAGE_S3_DIRECT_UPLOADS", false)
 	if cfg.TOTPIssuer == "" {
 		cfg.TOTPIssuer = cfg.InstanceName
 	}

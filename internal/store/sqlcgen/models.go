@@ -1430,6 +1430,8 @@ type UploadSession struct {
 	FileFingerprint string    `json:"file_fingerprint"`
 	Purpose         string    `json:"purpose"`
 	FailureReason   string    `json:"failure_reason"`
+	S3UploadID      string    `json:"s3_upload_id"`
+	S3Checksum      string    `json:"s3_checksum"`
 }
 
 type UploadUsageEvent struct {
