@@ -63,6 +63,43 @@ func (m *multipartStore) AbortMultipart(context.Context, string, string) error {
 	return nil
 }
 
+type timeoutStore struct {
+	*multipartStore
+	beginError error
+}
+
+func (m timeoutStore) BeginMultipart(context.Context, string) (string, error) {
+	return "opaque", m.beginError
+}
+
+func (m timeoutStore) AbortMultipart(ctx context.Context, _, _ string) error {
+	_, bounded := ctx.Deadline()
+	m.aborted = ctx.Err() == nil && bounded
+	return ctx.Err()
+}
+
+type timedOutRepo struct{ directRepo }
+
+func (timedOutRepo) BindMultipartUpload(ctx context.Context, _ sqlcgen.BindMultipartUploadParams) (int64, error) {
+	return 0, ctx.Err()
+}
+
+func TestMultipartSetupTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, err := range []error{context.Canceled, nil} {
+		store := timeoutStore{&multipartStore{}, err}
+		svc := NewService(timedOutRepo{}, store)
+		sess := sqlcgen.UploadSession{ID: uuid.New(), TotalSize: 8, ChunkSize: 4}
+		if ok, got := svc.StartMultipart(ctx, sess); ok || !errors.Is(got, context.Canceled) {
+			t.Error("cancelled setup must release the session", got)
+		}
+		if store.aborted != (err == nil) {
+			t.Error("abort only a successful initiation, with its own deadline")
+		}
+	}
+}
+
 func TestMultipartRecovery(t *testing.T) {
 	ctx := t.Context()
 	user := uuid.New()

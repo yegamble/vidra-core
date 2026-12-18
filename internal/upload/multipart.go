@@ -40,11 +40,15 @@ func (s *Service) StartMultipart(ctx context.Context, sess sqlcgen.UploadSession
 	key := multipartKey(sess.ID)
 	id, err := b.BeginMultipart(ctx, key)
 	if err != nil {
-		return false, nil
+		// Fall back only while the client can still learn the session ID.
+		return false, ctx.Err()
 	}
 	n, err := repo.BindMultipartUpload(ctx, sqlcgen.BindMultipartUploadParams{ID: sess.ID, S3UploadID: id})
 	if err != nil || n != 1 {
-		_ = b.AbortMultipart(ctx, key, id)
+		// If the request timed out, the sweeper might never learn this ID.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = b.AbortMultipart(cleanup, key, id)
 		if err == nil {
 			err = ErrNotActive
 		}

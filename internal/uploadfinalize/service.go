@@ -54,6 +54,7 @@ import (
 	"github.com/vidra/vidra-core/internal/processedupload"
 	"github.com/vidra/vidra-core/internal/retry"
 	"github.com/vidra/vidra-core/internal/safeerr"
+	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/upload"
 	"github.com/vidra/vidra-core/internal/video"
@@ -348,6 +349,20 @@ func (s *Service) DrainJobs(ctx context.Context, limit int) (int, error) {
 	return done, nil
 }
 
+func (s *Service) assemblyError(err error) error {
+	switch {
+	case errors.Is(err, storage.ErrMultipartIntegrity), errors.Is(err, upload.ErrChecksum), errors.Is(err, upload.ErrChunkSize):
+		// Replaying a failed integrity check cannot repair the object.
+		return safeerr.NewTerminal("the upload failed integrity verification. Please upload the file again")
+	case errors.Is(err, upload.ErrIncomplete):
+		return safeerr.New("some of the uploaded parts are missing; upload the file again")
+	case errors.Is(err, upload.ErrNotFound), errors.Is(err, upload.ErrNotActive):
+		return safeerr.New("the upload session is no longer available")
+	default:
+		return s.internalf("assemble chunks", err)
+	}
+}
+
 // runFinalize performs one completion: assemble the chunks into an ordered
 // stream and run it through the pipeline the session's purpose selects. Every
 // returned error carries a SAFE, client-visible message; unexpected internal
@@ -381,14 +396,7 @@ func (s *Service) runFinalize(ctx context.Context, row sqlcgen.ClaimDueUploadFin
 	}
 	sess, reader, err := s.uploads.Assemble(ctx, row.UploadID)
 	if err != nil {
-		switch {
-		case errors.Is(err, upload.ErrIncomplete):
-			return safeerr.New("some of the uploaded parts are missing; upload the file again")
-		case errors.Is(err, upload.ErrNotFound), errors.Is(err, upload.ErrNotActive):
-			return safeerr.New("the upload session is no longer available")
-		default:
-			return s.internalf("assemble chunks", err)
-		}
+		return s.assemblyError(err)
 	}
 	defer func() { _ = reader.Close() }()
 

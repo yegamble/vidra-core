@@ -62,6 +62,9 @@ func TestDirectUploadSigning(t *testing.T) {
 	srv.cfg.StorageS3DirectUploads = false
 	open(path, false)
 	srv.cfg.StorageS3DirectUploads = true
+	srv.cfg.Environment, srv.cfg.StorageS3UseSSL = "production", false
+	open(path, false) // A private HTTP endpoint cannot accept browser PUTs in production.
+	srv.cfg.StorageS3UseSSL = true
 	if session := openUploadSession(t, srv, id, "legacy.mp4", 9000000, owner); session.DirectUpload {
 		t.Fatal("client did not opt in")
 	}
