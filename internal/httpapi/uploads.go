@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/vidra/vidra-core/internal/processedupload"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/upload"
 	"github.com/vidra/vidra-core/internal/video"
 )
@@ -26,6 +27,7 @@ type createUploadSessionRequest struct {
 	// cross-device resume (UPLOAD-03). Optional; <=128 chars; stored verbatim,
 	// never parsed.
 	FileFingerprint string `json:"file_fingerprint"`
+	DirectUpload    bool   `json:"direct_upload"`
 }
 
 // maxFileFingerprintLen bounds the opaque resume fingerprint (a SHA-256 hex
@@ -53,6 +55,8 @@ type uploadSessionResponse struct {
 	TotalChunks int       `json:"total_chunks"`
 	Size        int64     `json:"size"`
 	ExpiresAt   time.Time `json:"expires_at"`
+	// Omit the new transport flag for clients that never requested it.
+	DirectUpload bool `json:"direct_upload,omitempty"`
 }
 
 // uploadStatusResponse is the resume/progress contract (GET /uploads/:id, the
@@ -83,6 +87,7 @@ type uploadStatusResponse struct {
 	// session, and empty for every other state. It is what a polling client
 	// shows instead of a generic error.
 	FailureReason string `json:"failure_reason"`
+	DirectUpload  bool   `json:"direct_upload,omitempty"`
 }
 
 func uploadStatusView(st upload.Status) uploadStatusResponse {
@@ -101,6 +106,7 @@ func uploadStatusView(st upload.Status) uploadStatusResponse {
 		BytesReceived:  st.BytesReceived,
 		ExpiresAt:      st.Session.ExpiresAt,
 		FailureReason:  st.Session.FailureReason,
+		DirectUpload:   st.Session.S3UploadID != "",
 	}
 }
 
@@ -253,6 +259,24 @@ func (s *Server) handleCreateUploadSession(c *echo.Context) error {
 		}
 		return err
 	}
+	return s.respondUploadSession(c, sess, in.DirectUpload)
+}
+
+func (s *Server) respondUploadSession(c *echo.Context, sess sqlcgen.UploadSession, requested bool) error {
+	var direct bool
+	if requested && s.cfg.StorageS3DirectUploads {
+		ctx := c.Request().Context()
+		var err error
+		direct, err = s.uploadsvc.StartMultipart(ctx, sess)
+		if err != nil {
+			// The client never got the session ID. Release its active slot even
+			// if the request expired while the multipart binding was persisted.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = s.uploadsvc.Cancel(cleanup, sess.ID, sess.UserID)
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "upload setup failed")
+		}
+	}
 	total := int((sess.TotalSize + int64(sess.ChunkSize) - 1) / int64(sess.ChunkSize))
 	return c.JSON(http.StatusCreated, uploadSessionResponse{
 		UploadID:    sess.ID.String(),
@@ -260,7 +284,60 @@ func (s *Server) handleCreateUploadSession(c *echo.Context) error {
 		TotalChunks: total,
 		Size:        sess.TotalSize,
 		ExpiresAt:   sess.ExpiresAt,
+
+		DirectUpload: direct,
 	})
+}
+
+func (s *Server) handleSignUploadPart(c *echo.Context) error {
+	userID, role, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	if !s.uploadsEnabled() || !s.cfg.StorageS3DirectUploads {
+		return &FeatureDisabledError{Feature: "direct_upload"}
+	}
+	uploadID, err := pathUUID(c, "upload_id", "upload session not found")
+	if err != nil {
+		return err
+	}
+	n, err := strconv.Atoi(c.Param("n"))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid chunk index")
+	}
+	var in struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	sess, err := s.uploadsvc.SessionFor(ctx, uploadID, userID)
+	if err != nil {
+		return uploadError(err)
+	}
+	// Editor permissions may have changed since session creation. Only
+	// replacements allow moderators to manage another user's source.
+	replace := sess.Purpose == upload.PurposeReplace
+	if replace && !s.videoReplaceEnabled() {
+		return &FeatureDisabledError{Feature: "video_replace"}
+	}
+	v, allowed := s.canManageVideo(ctx, userID, sess.VideoID)
+	if !allowed && !(replace && isStaff(role) && v.ID == sess.VideoID) {
+		return echo.NewHTTPError(http.StatusNotFound, "video not found")
+	}
+	url, err := s.uploadsvc.SignPart(ctx, uploadID, userID, n, in.SHA256)
+	if err != nil {
+		// Never pass raw presigner errors, which may include signed URLs,
+		// through the request logger.
+		if errors.Is(err, upload.ErrChecksum) || errors.Is(err, upload.ErrChunkRange) ||
+			errors.Is(err, upload.ErrNotFound) || errors.Is(err, upload.ErrNotActive) {
+			return uploadError(err)
+		}
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "part signing unavailable")
+	}
+	c.Response().Header().Set("Cache-Control", "no-store")
+	return c.JSON(http.StatusOK, map[string]string{"url": url})
 }
 
 // handlePutUploadChunk stores one chunk (raw request body) at index n for a
@@ -448,6 +525,8 @@ func uploadError(err error) error {
 		return echo.NewHTTPError(http.StatusConflict, "upload session is no longer active")
 	case errors.Is(err, upload.ErrChunkRange):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "chunk index out of range")
+	case errors.Is(err, upload.ErrChecksum):
+		return echo.NewHTTPError(http.StatusUnprocessableEntity, "invalid SHA-256 checksum")
 	case errors.Is(err, upload.ErrChunkSize):
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "chunk size does not match the expected size for its index")
 	case errors.Is(err, upload.ErrChunkTooLarge):

@@ -2129,6 +2129,7 @@ func (s *Server) routes() {
 			api.POST("/videos/:id/replace-session", s.handleCreateReplaceSession, s.requireAuth, s.requireScannerGate)
 			api.GET("/me/uploads", s.handleListMyUploads, s.requireAuth)
 			api.PUT("/uploads/:upload_id/chunks/:n", s.handlePutUploadChunk, s.requireAuth)
+			api.POST("/uploads/:upload_id/parts/:n/sign", s.handleSignUploadPart, s.requireAuth, s.requireScannerGate)
 			api.GET("/uploads/:upload_id", s.handleGetUploadSession, s.requireAuth)
 			api.POST("/uploads/:upload_id/complete", s.handleCompleteUploadSession, s.requireAuth, s.requireScannerGate)
 			api.DELETE("/uploads/:upload_id", s.handleCancelUploadSession, s.requireAuth)

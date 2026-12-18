@@ -50,6 +50,7 @@ func userSuppliedIngestRoutes() []ingestRoute {
 		{"video original (direct)", http.MethodPost, "/api/v1/videos/" + vid + "/file", true, ""},
 		{"video original (resumable session)", http.MethodPost, "/api/v1/videos/" + vid + "/upload-session", false, `{"filename":"a.mp4","total_size":1}`},
 		{"video original (resumable complete)", http.MethodPost, "/api/v1/uploads/" + uuid.New().String() + "/complete", false, `{}`},
+		{"direct part signature", http.MethodPost, "/api/v1/uploads/" + uuid.New().String() + "/parts/0/sign", false, `{}`},
 		{"video source replace (direct)", http.MethodPost, "/api/v1/videos/" + vid + "/replace", true, ""},
 		{"video source replace (session)", http.MethodPost, "/api/v1/videos/" + vid + "/replace-session", false, `{"filename":"a.mp4","total_size":1}`},
 		{"URL import", http.MethodPost, "/api/v1/videos/" + vid + "/import", false, `{"url":"https://example.test/a.mp4"}`},

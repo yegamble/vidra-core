@@ -7614,7 +7614,7 @@ paths:
         sessions, each with its received-chunk count — the server-side resume
         contract (UPLOAD-03). A client that lost its localStorage (a refresh, or
         a different device) reconstructs its in-progress uploads from here, then
-        continues each with PUT /api/v1/uploads/{upload_id}/chunks/{n}. The
+        checks GET /api/v1/uploads/{upload_id} for the transport and missing parts. The
         optional fingerprint query narrows the list to sessions whose
         file_fingerprint matches, so a client can ask "am I already uploading
         this exact file?". Only the caller's own sessions are ever returned.
@@ -7657,8 +7657,9 @@ paths:
         422 (code quota_exceeded; the rolling-24h daily upload quota answers
         code daily_quota_exceeded). Returns the upload id, the fixed chunk size to
         send (every chunk but the last must be exactly this many bytes), the total
-        number of chunks, and the 24h session expiry. Upload each chunk with PUT
-        /api/v1/uploads/{upload_id}/chunks/{n}, then POST
+        number of chunks, and the 24h session expiry. Upload each chunk with
+        PUT /api/v1/uploads/{upload_id}/chunks/{n} or, if the response has
+        direct_upload=true, use signUploadPart for each chunk. Then POST
         /api/v1/uploads/{upload_id}/complete, which ACCEPTS the completion (202)
         and queues the assembly + the same pipeline a direct upload runs; poll
         GET /api/v1/uploads/{upload_id} until its state is completed or failed.
@@ -7666,7 +7667,7 @@ paths:
         can accept resumable inputs up to 21,474,836,480 bytes. Inputs over
         2,147,483,645 bytes are reconstructed in isolation. After scanning,
         the processed MP4 supplies playback and downloads. The exact input
-        remains in private staging until cleanup. Direct uploads, replacements,
+        remains in private staging until cleanup. Single-request uploads, replacements,
         and URL imports retain the smaller whole-file limit on these instances.
 
 
@@ -7752,6 +7753,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Upload setup or scanning unavailable.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
   /api/v1/videos/{id}/replace-session:
     post:
       operationId: createReplaceSession
@@ -7760,7 +7764,8 @@ paths:
         Opens a chunked/resumable upload session whose completion REPLACES the
         source of an ALREADY PUBLISHED video (config-parity W14; owner, or a
         moderator/admin). Identical protocol to the plain upload session —
-        upload chunks with PUT /api/v1/uploads/{upload_id}/chunks/{n}, then
+        upload chunks with PUT /api/v1/uploads/{upload_id}/chunks/{n} or
+        use signUploadPart when the response has direct_upload=true, then
         POST /api/v1/uploads/{upload_id}/complete, which answers 202 and queues
         the replacement flow instead of the publish pipeline; poll GET
         /api/v1/uploads/{upload_id} for the outcome. The video keeps serving its
@@ -7851,6 +7856,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Upload setup or scanning unavailable.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
   /api/v1/uploads/{upload_id}:
     get:
       operationId: getUploadSession
@@ -7888,6 +7896,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: No such session, or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A direct part has the wrong size.
           content:
             application/json:
               schema:
@@ -7940,6 +7954,56 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/uploads/{upload_id}/parts/{n}/sign:
+    post:
+      operationId: signUploadPart
+      summary: Sign a single part of a direct upload
+      description: >-
+        For an active direct upload owned by the caller, sign the zero-based
+        chunk index, expected length and SHA-256. PUT the exact chunk bytes to
+        the returned URL with x-amz-checksum-sha256 set to the same digest.
+        Send no API token or cookies to storage. After all PUTs succeed,
+        call completeUploadSession as usual.
+      tags: [videos]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: upload_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: n, in: path, required: true, schema: {type: integer, minimum: 0}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignUploadPartRequest"
+      responses:
+        "200":
+          description: Short-lived PUT URL. Keep it private and do not cache it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignUploadPartResponse"
+        "400":
+          description: Invalid chunk index or malformed body.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "401":
+          description: Missing, invalid, or expired token.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "403":
+          description: The instance disabled uploads, direct transfers or replacements.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "404":
+          description: Session or video unavailable to the caller.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "409":
+          description: The session is not an active direct upload.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "422":
+          description: Chunk index out of range or invalid checksum.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "503":
+          description: Scanning or signing unavailable.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
   /api/v1/uploads/{upload_id}/chunks/{n}:
     put:
       operationId: putUploadChunk
@@ -8002,7 +8066,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: The session already completed or was cancelled.
+          description: The session already completed, was cancelled or uses direct upload.
           content:
             application/json:
               schema:
@@ -31149,10 +31213,26 @@ components:
       properties:
         caption_job:
           $ref: "#/components/schemas/CaptionJob"
+    SignUploadPartRequest:
+      type: object
+      required: [sha256]
+      properties:
+        sha256:
+          type: string
+          pattern: '^[A-Za-z0-9+/]{43}=$'
+          description: Standard padded base64 encoding of the 32-byte SHA-256 digest.
+    SignUploadPartResponse:
+      type: object
+      required: [url]
+      properties:
+        url: {type: string, format: uri}
     CreateUploadSessionRequest:
       type: object
       required: [size, filename]
       properties:
+        direct_upload:
+          type: boolean
+          description: Request direct multipart transfer when available. Check the response before sending bytes.
         size:
           type: integer
           format: int64
@@ -31180,6 +31260,9 @@ components:
       description: The opened resumable upload session.
       required: [upload_id, chunk_size, total_chunks, size, expires_at]
       properties:
+        direct_upload:
+          type: boolean
+          description: When true, sign each part with signUploadPart. Otherwise PUT chunks to the API.
         upload_id:
           type: string
           format: uuid
@@ -31217,6 +31300,9 @@ components:
         - expires_at
         - failure_reason
       properties:
+        direct_upload:
+          type: boolean
+          description: When true, resume with signUploadPart for each missing chunk.
         upload_id:
           type: string
           format: uuid
