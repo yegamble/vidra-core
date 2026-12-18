@@ -418,9 +418,9 @@ func (s *Service) buildStatus(ctx context.Context, sess sqlcgen.UploadSession) (
 
 // ValidateComplete is the CHEAP half of completion, and the only half that runs
 // inside the request: it enforces ownership, that the session is still active,
-// and that every chunk has landed at its required size — three indexed reads, no
-// object-storage traffic at all. The caller then enqueues a finalize job and
-// answers 202.
+// and that every chunk has landed at its required size. Direct sessions use
+// ListParts in place of the database chunk ledger. Both read only metadata.
+// The caller then enqueues a finalize job and answers 202.
 //
 // The expensive half (assembling the chunks back out of storage, re-uploading
 // the assembled file while hashing it, probing and decoding it) is Assemble +

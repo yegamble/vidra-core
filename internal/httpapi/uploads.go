@@ -262,9 +262,13 @@ func (s *Server) handleCreateUploadSession(c *echo.Context) error {
 	return s.respondUploadSession(c, sess, in.DirectUpload)
 }
 
+func (s *Server) directUploadsEnabled() bool {
+	return s.cfg.StorageS3DirectUploads && (s.cfg.StorageS3UseSSL || s.cfg.Environment != "production")
+}
+
 func (s *Server) respondUploadSession(c *echo.Context, sess sqlcgen.UploadSession, requested bool) error {
 	var direct bool
-	if requested && s.cfg.StorageS3DirectUploads {
+	if requested && s.directUploadsEnabled() {
 		ctx := c.Request().Context()
 		var err error
 		direct, err = s.uploadsvc.StartMultipart(ctx, sess)
@@ -294,7 +298,7 @@ func (s *Server) handleSignUploadPart(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if !s.uploadsEnabled() || !s.cfg.StorageS3DirectUploads {
+	if !s.uploadsEnabled() || !s.directUploadsEnabled() {
 		return &FeatureDisabledError{Feature: "direct_upload"}
 	}
 	uploadID, err := pathUUID(c, "upload_id", "upload session not found")
@@ -420,25 +424,21 @@ func (s *Server) handleCompleteUploadSession(c *echo.Context) error {
 	}
 	ctx := c.Request().Context()
 
-	// Idempotency first: a session that already left 'active' is answered from
-	// its current state rather than re-validated and re-enqueued. A client
-	// retrying a completion whose response it never saw must not queue the
-	// pipeline twice, and must never be told "409" for work it did successfully.
-	st, err := s.uploadsvc.StatusFor(ctx, uploadID, userID)
-	if err != nil {
-		return uploadError(err)
-	}
-	switch st.Session.State {
-	case upload.StateQueued, upload.StateProcessing:
-		return c.JSON(http.StatusAccepted, uploadStatusView(st))
-	case upload.StateCompleted, upload.StateFailed:
-		return c.JSON(http.StatusOK, uploadStatusView(st))
-	// 'active' falls through to the validate-and-enqueue path below.
-	case upload.StateCancelled:
-		return uploadError(upload.ErrNotActive)
-	}
-
+	// ValidateComplete checks state before listing any parts. Only fetch a
+	// separate status on replay so an active upload pays for one ListParts.
 	sess, err := s.uploadsvc.ValidateComplete(ctx, uploadID, userID)
+	if errors.Is(err, upload.ErrNotActive) {
+		st, statusErr := s.uploadsvc.StatusFor(ctx, uploadID, userID)
+		if statusErr != nil {
+			return uploadError(statusErr)
+		}
+		switch st.Session.State {
+		case upload.StateQueued, upload.StateProcessing:
+			return c.JSON(http.StatusAccepted, uploadStatusView(st))
+		case upload.StateCompleted, upload.StateFailed:
+			return c.JSON(http.StatusOK, uploadStatusView(st))
+		}
+	}
 	if err != nil {
 		return uploadError(err)
 	}

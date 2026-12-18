@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/vidra/vidra-core/internal/safeerr"
 	"github.com/vidra/vidra-core/internal/storage"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 	"github.com/vidra/vidra-core/internal/upload"
@@ -399,6 +400,18 @@ func (h *harness) openAndFill(t *testing.T, payload string, purpose string) sqlc
 }
 
 // ---- tests -----------------------------------------------------------------
+
+func TestMultipartIntegrityTerminatesFinalization(t *testing.T) {
+	s := newHarness(t).svc
+	for _, err := range []error{upload.ErrChecksum, errors.Join(storage.ErrMultipartIntegrity, io.ErrClosedPipe)} {
+		if !safeerr.IsTerminal(s.assemblyError(err)) {
+			t.Errorf("retrying an untrusted object after %v", err)
+		}
+	}
+	if safeerr.IsTerminal(s.assemblyError(io.ErrUnexpectedEOF)) {
+		t.Fatal("lost completion replies must remain recoverable")
+	}
+}
 
 func TestDrainLeavesQueuedJobsUnclaimedUntilAWorkerCanRenewTheirLease(t *testing.T) {
 	ctx := t.Context()
