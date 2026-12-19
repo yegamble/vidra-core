@@ -418,3 +418,43 @@ func TestAdminVideosFilters(t *testing.T) {
 		}
 	})
 }
+
+// The picker must work for a private video without showing the staffer's own
+// channels or channels the video owner only edits.
+func TestAdminVideoMoveTargets(t *testing.T) {
+	srv, _, _, _, repo := videoServerFull(t, testConfig())
+	admin := createChannelFor(t, srv, "root", "root@example.test", "root")
+	owner := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	mod := createChannelFor(t, srv, "mia", "mia@example.test", "mia")
+	setRole(t, repo.users, "mia@example.test", "moderator")
+	if rec := postJSONAuth(srv, "/api/v1/channels/root/members", `{"handle":"ada"}`, admin); rec.Code != 201 {
+		t.Fatal(rec.Body.String())
+	}
+	if rec := postJSONAuth(srv, "/api/v1/channels", `{"handle":"art","display_name":"Art"}`, owner); rec.Code != 201 {
+		t.Fatal(rec.Body.String())
+	}
+	id := createVideo(t, srv, owner, "ada", `{"title":"Draft","privacy":"private"}`)
+	path := "/api/v1/admin/videos/" + id + "/move-targets"
+	for tok, want := range map[string]int{"": 401, owner: 403} {
+		if got := getWithAuth(srv, path, tok); got.Code != want {
+			t.Errorf("nonstaff = %d, want %d", got.Code, want)
+		}
+	}
+	if got := getWithAuth(srv, "/api/v1/admin/videos/"+uuid.NewString()+"/move-targets", admin); got.Code != 404 {
+		t.Errorf("missing video = %d", got.Code)
+	}
+	for _, tok := range []string{admin, mod} {
+		rec := getWithAuth(srv, path, tok)
+		var body videoMoveTargets
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Channels) != 2 || body.ChannelID.String() != channelIDOf(t, srv, "ada") {
+			t.Fatalf("targets = %d %s", rec.Code, rec.Body.String())
+		}
+		want := map[string]string{"ada": body.ChannelID.String(), "art": channelIDOf(t, srv, "art")}
+		for _, ch := range body.Channels {
+			if want[ch.Handle] != ch.ID.String() || ch.DisplayName == "" || ch.OwnerID != repo.users.users["ada@example.test"].ID {
+				t.Errorf("unexpected target %+v", ch)
+			}
+			delete(want, ch.Handle)
+		}
+	}
+}

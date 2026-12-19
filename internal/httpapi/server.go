@@ -2013,6 +2013,7 @@ func (s *Server) routes() {
 		api.DELETE("/me/history/:id", s.handleDeleteHistoryEntry, s.requireAuth)
 		api.GET("/videos/:id/watch-progress", s.handleGetWatchProgress, s.requireAuth)
 		// Ownership changes (T21): give a video to another local user.
+		api.GET("/admin/videos/:id/move-targets", s.handleVideoMoveTargets, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.POST("/videos/:id/give-ownership", s.handleGiveVideoOwnership, s.requireAuth)
 		api.DELETE("/videos/:id/give-ownership", s.handleCancelVideoOwnership, s.requireAuth)
 		api.GET("/me/video-ownership-changes", s.handleListVideoOwnershipChanges, s.requireAuth)
