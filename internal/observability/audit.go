@@ -206,6 +206,8 @@ const (
 	// ActionVideoMove records a video moving between channels (T20). Reason
 	// carries ids only: video, source channel, target channel.
 	ActionVideoMove            = "content.video.move"
+	ActionVideoOffer           = "content.video.offer"
+	ActionVideoWithdraw        = "content.video.withdraw"
 	ActionVideoTranscode       = "content.video.transcode"
 	ActionVideoCaptionGenerate = "content.video.caption_generate"
 	ActionChannelDelete        = "content.channel.delete"

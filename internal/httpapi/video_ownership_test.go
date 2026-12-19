@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -73,9 +75,8 @@ func ownershipNotices(t *testing.T, srv *Server, tok, actor string) int {
 	return n
 }
 
-// TestGiveVideoOwnership is the give-side matrix (T21). Only the video's OWNER
-// may offer it — not an editor collaborator, not staff — to an existing, active,
-// unblocked local account other than themselves; one pending request per video;
+// TestGiveVideoOwnership covers owner offers to active, unblocked local
+// accounts other than themselves. Only one pending request per video and
 // only once the upload has settled. Every ineligible recipient, the giver
 // included, gets one answer. The recipient is notified.
 func TestGiveVideoOwnership(t *testing.T) {
@@ -87,7 +88,7 @@ func TestGiveVideoOwnership(t *testing.T) {
 	carolTok := registerAndToken(t, srv, `{"username":"carol","email":"carol@example.test","password":"supersecret"}`)
 	vid := createPublishedVideo(t, srv, adaTok, "ada", `{"title":"Gift Clip","privacy":"private"}`)
 
-	for _, c := range []struct{ name, tok string }{{"stranger", bobTok}, {"editor", editorTok}, {"admin", adminTok}} {
+	for _, c := range []struct{ name, tok string }{{"stranger", bobTok}, {"editor", editorTok}} {
 		if rec := giveOwnership(srv, c.tok, vid, "carol"); rec.Code != http.StatusNotFound {
 			t.Errorf("%s give = %d, want 404; body=%s", c.name, rec.Code, rec.Body.String())
 		}
@@ -125,6 +126,10 @@ func TestGiveVideoOwnership(t *testing.T) {
 	}
 	if rec := giveOwnership(srv, adaTok, vid, "carol"); rec.Code != unknown.Code || errMsg(rec) != errMsg(unknown) {
 		t.Errorf("recipient who blocked the giver = %d %s, want the unknown answer", rec.Code, rec.Body.String())
+	}
+
+	if rec := giveOwnership(srv, adminTok, vid, "carol"); rec.Code != unknown.Code || errMsg(rec) != errMsg(unknown) {
+		t.Errorf("staff bypassed owner block = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// A video still uploading cannot be given: the accept-time quota check
@@ -225,9 +230,8 @@ func TestListIncomingOwnershipChanges(t *testing.T) {
 	}
 }
 
-// TestCancelVideoOwnership: the giver withdraws a pending offer; nobody else
-// can, and the video can be offered again — to the same person only after the
-// re-offer cooldown.
+// The owner can withdraw an offer but cannot immediately offer another
+// video to the same recipient.
 func TestCancelVideoOwnership(t *testing.T) {
 	srv, _, own := ownershipServer(t)
 	adaTok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
@@ -326,5 +330,77 @@ func TestOwnershipRefusalCooldown(t *testing.T) {
 	own.rows[0].UpdatedAt = time.Now().Add(-25 * time.Hour)
 	if rec := giveOwnership(srv, adaTok, second, "bob"); rec.Code != http.StatusNoContent {
 		t.Errorf("re-offer after the cooldown = %d, want 204; body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// The request follows the real owner for acceptance, blocks and cooldowns.
+// The audit and notification identify the person who actually made the offer.
+func TestStaffOwnershipRequest(t *testing.T) {
+	srv, repo, own := ownershipServer(t)
+	admin := createChannelFor(t, srv, "root", "root@example.test", "root")
+	owner := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	bob := createChannelFor(t, srv, "bob", "bob@example.test", "bob")
+	mod := createChannelFor(t, srv, "mia", "mia@example.test", "mia")
+	setRole(t, repo.users, "mia@example.test", "moderator")
+	vid := createPublishedVideo(t, srv, owner, "ada", `{"title":"Private clip","privacy":"private"}`)
+	ownerID := repo.users.users["ada@example.test"].ID
+	cancel := func(tok string) int {
+		return sendJSONAuth(srv, http.MethodDelete, "/api/v1/videos/"+vid+"/give-ownership", "", tok).Code
+	}
+	var buf bytes.Buffer
+	srv.logger = slog.New(slog.NewJSONHandler(&buf, nil))
+	for _, recipient := range []string{"ada", "mia"} {
+		if rec := giveOwnership(srv, mod, vid, recipient); rec.Code != 404 {
+			t.Fatalf("offer to owner or acting moderator = %d", rec.Code)
+		}
+	}
+	if rec := giveOwnership(srv, mod, vid, "bob"); rec.Code != 204 {
+		t.Fatalf("moderator offer = %d, %s", rec.Code, rec.Body.String())
+	}
+	audit := findAudit(auditEvents(t, &buf), "content.video.offer", "success")
+	if audit["actor_id"] != repo.users.users["mia@example.test"].ID.String() || audit["resource_id"] != vid || bytes.Contains(buf.Bytes(), []byte("Private clip")) {
+		t.Errorf("offer audit = %v", audit)
+	}
+	if own.rows[0].InitiatorID != ownerID || repo.videos[uuid.MustParse(vid)].OwnerID != ownerID || ownershipNotices(t, srv, bob, "mia") != 1 {
+		t.Fatal("incorrect owner, request or notification actor")
+	}
+	if cancel(admin) != 204 || own.rows[0].Status != "cancelled" {
+		t.Fatal("admin could not withdraw the pending offer")
+	}
+	audit = findAudit(auditEvents(t, &buf), "content.video.withdraw", "success")
+	if audit["actor_id"] != repo.users.users["root@example.test"].ID.String() || audit["resource_id"] != vid {
+		t.Errorf("withdraw audit = %v", audit)
+	}
+	if rec := giveOwnership(srv, owner, vid, "bob"); rec.Code != 409 {
+		t.Errorf("cooldown after staff withdrawal = %d", rec.Code)
+	}
+	if rec := giveOwnership(srv, admin, vid, "mia"); rec.Code != 204 {
+		t.Fatalf("admin offer = %d", rec.Code)
+	}
+	if cancel(owner) != 204 {
+		t.Fatal("owner could not cancel staff offer")
+	}
+	carol := createChannelFor(t, srv, "carol", "carol@example.test", "carol")
+	// Staff cannot bypass a block by offering someone else's video.
+	adminID := repo.users.users["root@example.test"].ID.String()
+	if rec := postJSONAuth(srv, "/api/v1/me/blocks/"+adminID, "", carol); rec.Code >= 300 {
+		t.Fatalf("block sender = %d", rec.Code)
+	}
+	if rec := giveOwnership(srv, admin, vid, "carol"); rec.Code != 404 {
+		t.Fatalf("offer by blocked sender = %d", rec.Code)
+	}
+	if rec := postJSONAuth(srv, "/api/v1/me/mutes/accounts/"+ownerID.String(), "", carol); rec.Code >= 300 {
+		t.Fatalf("mute owner = %d", rec.Code)
+	}
+	if rec := giveOwnership(srv, mod, vid, "carol"); rec.Code != 204 || ownershipNotices(t, srv, carol, "mia") != 0 {
+		t.Fatalf("offer with owner muted = %d, want a silent request", rec.Code)
+	}
+	setRole(t, repo.users, "mia@example.test", "user")
+	if cancel(mod) != 404 {
+		t.Fatal("demoted moderator withdrew an offer")
+	}
+	body := `{"channel_id":"` + channelIDOf(t, srv, "carol") + `"}`
+	if rec := answerOwnership(srv, carol, own.rows[2].ID.String(), "accept", body); rec.Code != 204 || repo.videos[uuid.MustParse(vid)].OwnerID != repo.users.users["carol@example.test"].ID {
+		t.Fatalf("recipient acceptance = %d, %s", rec.Code, rec.Body.String())
 	}
 }
