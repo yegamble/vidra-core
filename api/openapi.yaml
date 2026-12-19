@@ -12546,7 +12546,8 @@ paths:
       summary: List channels owned by a local video's owner
       description: Includes the current channel. Only moderators and administrators may list these channels.
       tags: [moderation, videos]
-      security: [{ bearerAuth: [] }]
+      security:
+        - bearerAuth: []
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -12556,9 +12557,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VideoMoveTargets"
-        "401": { description: Authentication required. }
-        "403": { description: Requires a moderator or administrator. }
-        "404": { description: Local video not found. }
+        "401":
+          description: Authentication required.
+        "403":
+          description: Requires a moderator or administrator.
+        "404":
+          description: Local video not found.
   /api/v1/admin/videos/{id}/transcoding:
     post:
       operationId: runAdminVideoTranscoding
