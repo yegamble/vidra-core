@@ -404,3 +404,39 @@ func (s *Server) handleRejectQuarantinedVideo(c *echo.Context) error {
 	})
 	return c.NoContent(http.StatusNoContent)
 }
+
+type moveTarget struct {
+	ID          uuid.UUID `json:"id"`
+	OwnerID     uuid.UUID `json:"owner_id"`
+	Handle      string    `json:"handle"`
+	DisplayName string    `json:"display_name"`
+}
+
+type videoMoveTargets struct {
+	ChannelID uuid.UUID    `json:"channel_id"`
+	Channels  []moveTarget `json:"channels"`
+}
+
+// A private account may have no public profile. Resolve the owner from the
+// local video and return only the channel labels and IDs the picker needs.
+// PATCH rechecks ownership independently, even for a stale picker.
+func (s *Server) handleVideoMoveTargets(c *echo.Context) error {
+	id, err := pathUUID(c, "id", "video not found")
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	v, err := s.videosvc.GetByID(ctx, id)
+	if err != nil {
+		return videoError(err)
+	}
+	channels, err := s.channelsvc.ListOwn(ctx, v.OwnerID)
+	if err != nil {
+		return err
+	}
+	targets := make([]moveTarget, 0, len(channels))
+	for _, ch := range channels {
+		targets = append(targets, moveTarget{ID: ch.ID, OwnerID: ch.OwnerID, Handle: ch.Handle, DisplayName: ch.DisplayName})
+	}
+	return c.JSON(http.StatusOK, videoMoveTargets{v.ChannelID, targets})
+}

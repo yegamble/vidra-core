@@ -1203,8 +1203,8 @@ type updateVideoRequest struct {
 	// it. Setting it true on an already-published, not-yet-public video whose
 	// transcode is still running holds the video until that transcode completes.
 	PublishAfterTranscode *bool `json:"publish_after_transcode"`
-	// ChannelID moves the video to another channel the caller manages (T20).
-	// nil leaves it where it is; the caller's own current channel is a no-op.
+	// ChannelID moves the video within its owner's channels (T20).
+	// nil or the video's current channel leaves it where it is.
 	ChannelID *string `json:"channel_id"`
 }
 
@@ -1313,22 +1313,20 @@ func (s *Server) applyVideoUpdate(c *echo.Context, userID uuid.UUID, role string
 		} else if existing.OwnerID != userID {
 			canManage = s.canManageChannelContent(c.Request().Context(), userID, existing.ChannelID)
 		}
-		// Move (T20). The caller must already manage the SOURCE (canManage above;
-		// otherwise the service answers 404 as for any foreign video) and must
-		// manage the TARGET too: owner or editor, the same primitive. Staff get no
-		// extra reach here — the moderation escape covers editing a video, not
-		// dropping it into a channel they have no right to publish to. A missing
-		// target and a foreign one answer the same 404, so channel ids cannot be
-		// probed. The same channel is a no-op.
+		// Staff manage both ends of a move. For everyone else, require owner
+		// or editor access to both. The service checks the same-owner rule
+		// for every caller, including staff.
 		if in.ChannelID != nil {
 			target := uuid.MustParse(*in.ChannelID) // Validate() proved it parses
 			if target != existing.ChannelID && (canManage || existing.OwnerID == userID) {
-				if !s.canManageChannelContent(c.Request().Context(), userID, target) {
+				if !staff && !s.canManageChannelContent(c.Request().Context(), userID, target) {
 					return sqlcgen.Video{}, echo.NewHTTPError(http.StatusNotFound, "channel not found")
 				}
 				moveTo, moveFrom = &target, existing.ChannelID
 			}
 		}
+	} else if in.ChannelID != nil {
+		return sqlcgen.Video{}, videoError(lookupErr)
 	}
 	// Snapshot before the write: a video that has already left the Eligible
 	// fence can no longer answer "what could an anonymous visitor have
@@ -1373,6 +1371,7 @@ func (s *Server) applyVideoUpdate(c *echo.Context, userID uuid.UUID, role string
 		CommentsPolicy:  in.CommentsPolicy,
 		DownloadEnabled: in.DownloadEnabled,
 		ChannelID:       moveTo,
+		FromChannelID:   moveFrom,
 
 		OriginallyPublishedAt: in.OriginallyPublishedAt,
 		PublishAfterTranscode: in.PublishAfterTranscode,

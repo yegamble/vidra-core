@@ -36,9 +36,9 @@ func channelIDOf(t *testing.T, srv *Server, handle string) string {
 	return v.ID
 }
 
-// TestMoveVideoBetweenChannels is the T20 authZ matrix: the caller must manage
-// BOTH channels (owner or editor, migration 0097); staff get no extra reach
-// over the target; a missing and a foreign target answer the same 404; the same
+// TestMoveVideoBetweenChannels is the T20 authZ matrix: non-staff must manage
+// BOTH channels (owner or editor, migration 0097); staff may move within any
+// one owner's channels. A missing and a foreign target answer the same 404. The same
 // channel is a no-op. The update hook is the seam search reindexing, the
 // federation Update and the IPFS sync all hang off, so capturing it proves each
 // of them is driven by a move.
@@ -92,10 +92,6 @@ func TestMoveVideoBetweenChannels(t *testing.T) {
 	if rec := move(editorTok, ada2); rec.Code != http.StatusNotFound {
 		t.Errorf("editor of source only = %d, want 404", rec.Code)
 	}
-	// Admin: manages the video via the moderation escape but NOT the target.
-	if rec := move(adminTok, ada2); rec.Code != http.StatusNotFound {
-		t.Errorf("admin -> channel they do not manage = %d, want 404", rec.Code)
-	}
 	if got := channelOf(); got != ada || len(calls) != 0 {
 		t.Fatalf("a refused move changed state: channel=%s hookCalls=%d", got, len(calls))
 	}
@@ -144,15 +140,32 @@ func TestMoveVideoBetweenChannels(t *testing.T) {
 		t.Fatalf("editor-of-both move = %d channel=%s; body=%s", rec.Code, channelOf(), rec.Body.String())
 	}
 
-	// Admin who manages the target: allowed (mirrors the edit path, no widening).
-	// bob invites root as editor of his channel; root moves nothing of bob's here,
-	// but root -> ada's video needs root to manage `ada`'s video (staff) AND the
-	// target: make root an editor of ada2.
-	if rec := postJSONAuth(srv, "/api/v1/channels/ada2/members", `{"handle":"root"}`, ownerTok); rec.Code != http.StatusCreated {
-		t.Fatalf("invite admin = %d; body=%s", rec.Code, rec.Body.String())
+	// Neither staff account has a membership on either channel. The same
+	// token loses this permission as soon as its holder is demoted.
+	setRole(t, repo.users, "carol@example.test", "moderator")
+	for _, tc := range []struct{ email, token, from, to string }{
+		{"root@example.test", adminTok, ada, ada2},
+		{"carol@example.test", strangerTok, ada2, ada},
+	} {
+		calls, buf = nil, bytes.Buffer{}
+		if rec := move(tc.token, bob); rec.Code != http.StatusNotFound {
+			t.Fatalf("staff cross-owner move = %d, want 404", rec.Code)
+		}
+		if rec := move(tc.token, tc.to); rec.Code != http.StatusOK || channelOf() != tc.to {
+			t.Fatalf("staff move = %d channel=%s; body=%s", rec.Code, channelOf(), rec.Body.String())
+		}
+		if len(calls) != 1 || calls[0] != (moveHookCall{vid, true}) {
+			t.Errorf("staff update hooks = %+v", calls)
+		}
+		event := findAudit(auditEvents(t, &buf), observability.ActionVideoMove, observability.ResultSuccess)
+		if event["actor_id"] != repo.users.users[tc.email].ID.String() ||
+			event["reason"] != "video="+id+" from="+tc.from+" to="+tc.to {
+			t.Errorf("staff move audit = %v", event)
+		}
 	}
-	if rec := move(adminTok, ada2); rec.Code != http.StatusOK || channelOf() != ada2 {
-		t.Errorf("admin who manages target = %d channel=%s; body=%s", rec.Code, channelOf(), rec.Body.String())
+	setRole(t, repo.users, "carol@example.test", "user")
+	if rec := move(strangerTok, ada2); rec.Code != http.StatusNotFound || channelOf() != ada {
+		t.Errorf("demoted staff move = %d channel=%s", rec.Code, channelOf())
 	}
 }
 
