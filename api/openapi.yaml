@@ -12539,16 +12539,23 @@ paths:
   /api/v1/admin/videos/{id}/move-targets:
     get:
       operationId: getVideoMoveTargets
-      summary: List channels owned by a local video's owner
-      description: Includes the current channel. Only moderators and administrators may list these channels.
+      summary: List a local video's possible destination channels
+      description: >-
+        Moderators and administrators can list the current owner's channels
+        or supply another local username to list that recipient's channels.
+        channel_id always identifies the video's current source channel.
       tags: [moderation, videos]
       security:
         - bearerAuth: []
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: username
+          in: query
+          description: Exact local username of the new owner, case-insensitive.
+          schema: { type: string }
       responses:
         "200":
-          description: The current channel ID and all of the owner's channels.
+          description: The source channel ID and channels owned by the selected account.
           content:
             application/json:
               schema:
@@ -12558,7 +12565,52 @@ paths:
         "403":
           description: Requires a moderator or administrator.
         "404":
-          description: Local video not found.
+          description: Local video or eligible recipient not found.
+        "503":
+          description: Ownership changes are unavailable.
+  /api/v1/admin/videos/{id}/move:
+    post:
+      operationId: moveVideoDirectly
+      summary: Move a video directly to a different user's channel
+      description: >-
+        Administrators and moderators can change ownership immediately without
+        recipient approval. Pending offers expire. The destination channel must
+        belong to the named active local account. The recipient's storage limits
+        apply. Use PATCH /videos/{id} for moves within one account.
+      tags: [moderation, videos]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, from_channel_id, channel_id]
+              properties:
+                username: { type: string, description: Destination account username. }
+                from_channel_id: { type: string, format: uuid, description: Source returned by move-targets. }
+                channel_id: { type: string, format: uuid, description: Channel receiving the video. }
+      responses:
+        "204":
+          description: The video has moved and the destination account now owns it.
+        "401":
+          description: Authentication required.
+        "403":
+          description: Requires a moderator or administrator.
+        "404":
+          description: Video, eligible recipient or destination channel not found.
+        "409":
+          description: The source changed or media work is still in progress.
+        "422":
+          description: Invalid request fields or insufficient recipient quota.
+        "503":
+          description: Ownership changes are unavailable.
   /api/v1/admin/videos/{id}/transcoding:
     post:
       operationId: runAdminVideoTranscoding
