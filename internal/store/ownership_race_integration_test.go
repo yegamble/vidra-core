@@ -98,6 +98,86 @@ func wait(t *testing.T, done <-chan error) error {
 	}
 }
 
+func TestMoveVideoDirectly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	f := newRaceFixture(ctx, t)
+	repo := f.st.OwnershipRepository()
+	other, otherCh := seedOwnerChannel(ctx, t, f.st, "rcO")
+	video, change := f.offer(ctx, t)
+	move := func(from, to, owner uuid.UUID) error {
+		return repo.MoveVideoDirectly(ctx, video, from, to, owner)
+	}
+	if err := move(f.giverCh, otherCh, f.taker); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("destination owner mismatch: %v", err)
+	}
+	if _, err := f.st.Pool.Exec(ctx, "UPDATE users SET is_active=false WHERE id=$1", f.taker); err != nil {
+		t.Fatal(err)
+	}
+	if err := move(f.giverCh, f.tCh, f.taker); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("inactive destination: %v", err)
+	}
+	if oc, err := f.q.GetVideoOwnershipChange(ctx, change); err != nil || oc.Status != "pending" {
+		t.Fatalf("refusal disturbed offer: %q, %v", oc.Status, err)
+	}
+
+	// Move to a third account without a request to it. Returning the video to
+	// the giver later must never revive the original offer.
+	if err := move(f.giverCh, otherCh, other); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := f.q.GetVideoByID(ctx, video); err != nil || v.OwnerID != other || v.ChannelID != otherCh {
+		t.Fatalf("after move: owner=%s channel=%s err=%v", v.OwnerID, v.ChannelID, err)
+	}
+	if err := move(f.giverCh, f.giverCh, f.giver); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("stale source: %v", err)
+	}
+	if _, err := f.q.CreateVideoOwnershipChange(ctx, sqlcgen.CreateVideoOwnershipChangeParams{
+		VideoID: video, InitiatorID: f.giver, NextOwnerID: other, VideoTitle: "stale",
+	}); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("offer from previous owner: %v", err)
+	}
+	if err := move(otherCh, f.giverCh, f.giver); err != nil {
+		t.Fatal(err)
+	}
+	if oc, err := f.q.GetVideoOwnershipChange(ctx, change); err != nil || oc.Status != "expired" {
+		t.Fatalf("superseded offer: %q, %v", oc.Status, err)
+	}
+	if _, err := repo.AcceptVideoOwnershipChange(ctx, f.acceptParams(change)); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("accepted a superseded offer: %v", err)
+	}
+}
+
+func TestMoveVideoDirectlyWaitsForReplacement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	f := newRaceFixture(ctx, t)
+	video, change := f.offer(ctx, t)
+	tx, err := f.st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := f.q.WithTx(tx).CreateUploadSession(ctx, sqlcgen.CreateUploadSessionParams{
+		VideoID: video, ChannelID: f.giverCh, UserID: f.giver, Purpose: "replace",
+		Filename: "r.mp4", TotalSize: 10, ChunkSize: 5, ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	done := blocked(t, func() error {
+		return f.st.OwnershipRepository().MoveVideoDirectly(ctx, video, f.giverCh, f.tCh, f.taker)
+	})
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(t, done); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("move over a replacement: %v", err)
+	}
+	if oc, err := f.q.GetVideoOwnershipChange(ctx, change); err != nil || oc.Status != "pending" {
+		t.Fatalf("replacement disturbed offer: %q, %v", oc.Status, err)
+	}
+}
+
 // TestReplaceSwapRacesAnAccept: a replacement that began under the giver is
 // swapped in only while the giver still owns the video. An accept committed
 // between the replacement's start and its swap — including one the swap had

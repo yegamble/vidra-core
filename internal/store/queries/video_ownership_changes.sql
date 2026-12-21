@@ -26,8 +26,16 @@ WHERE lower(u.username) = lower(sqlc.arg('username')::text)
 -- video_ownership_changes_one_pending_idx and inserts nothing (pgx.ErrNoRows),
 -- so two concurrent gives cannot both land.
 -- video_title is the title at give time (see 0165).
+-- Serialize with direct moves so a former owner cannot leave a fresh offer
+-- after a move has already expired all pending offers.
+WITH locked AS (
+    SELECT v.id FROM videos v JOIN channels c ON c.id = v.channel_id
+    WHERE v.id = sqlc.arg('video_id') AND c.owner_id = sqlc.arg('initiator_id')
+    FOR UPDATE OF v
+)
 INSERT INTO video_ownership_changes (video_id, initiator_id, next_owner_id, video_title)
-VALUES (sqlc.arg('video_id'), sqlc.arg('initiator_id'), sqlc.arg('next_owner_id'), sqlc.arg('video_title'))
+SELECT locked.id, sqlc.arg('initiator_id'), sqlc.arg('next_owner_id'), sqlc.arg('video_title')
+FROM locked
 ON CONFLICT (video_id) WHERE status = 'pending' DO NOTHING
 RETURNING id, video_id, initiator_id, next_owner_id, video_title, status, created_at, updated_at;
 
@@ -137,6 +145,31 @@ FROM videos v
 JOIN video_ownership_changes oc ON oc.video_id = v.id
 WHERE oc.id = $1
 FOR UPDATE OF v;
+
+-- name: LockVideoForDirectMove :one
+SELECT v.id FROM videos v WHERE v.id = $1 FOR UPDATE;
+
+-- name: ApplyDirectVideoMove :one
+-- Called under the video lock after VideoMediaWorkInFlight. Lock both
+-- channel identities and the recipient's eligibility until commit.
+WITH target AS (
+    SELECT dst.id FROM channels dst
+    JOIN users u ON u.id = dst.owner_id
+    JOIN channels src ON src.id = sqlc.arg('from_channel_id')::uuid
+    WHERE dst.id = sqlc.arg('channel_id')::uuid AND u.id = sqlc.arg('next_owner_id')::uuid
+      AND src.owner_id <> dst.owner_id AND u.is_active AND u.deleted_at IS NULL
+    FOR SHARE OF dst, src, u
+), moved AS (
+    UPDATE videos v SET channel_id = target.id, updated_at = now()
+    FROM target
+    WHERE v.id = sqlc.arg('video_id')::uuid AND v.channel_id = sqlc.arg('from_channel_id')::uuid
+      AND v.state NOT IN ('draft', 'processing')
+    RETURNING v.id
+), expired AS (
+    UPDATE video_ownership_changes oc SET status = 'expired', updated_at = now()
+    FROM moved WHERE oc.video_id = moved.id AND oc.status = 'pending'
+)
+SELECT id FROM moved;
 
 -- name: AcceptVideoOwnershipChange :one
 -- Accept AND move, in one statement, so a request can never read 'accepted'
