@@ -83,6 +83,48 @@ func (q *Queries) AcceptVideoOwnershipChange(ctx context.Context, arg AcceptVide
 	return i, err
 }
 
+const applyDirectVideoMove = `-- name: ApplyDirectVideoMove :one
+WITH target AS (
+    SELECT dst.id FROM channels dst
+    JOIN users u ON u.id = dst.owner_id
+    JOIN channels src ON src.id = $1::uuid
+    WHERE dst.id = $2::uuid AND u.id = $3::uuid
+      AND src.owner_id <> dst.owner_id AND u.is_active AND u.deleted_at IS NULL
+    FOR SHARE OF dst, src, u
+), moved AS (
+    UPDATE videos v SET channel_id = target.id, updated_at = now()
+    FROM target
+    WHERE v.id = $4::uuid AND v.channel_id = $1::uuid
+      AND v.state NOT IN ('draft', 'processing')
+    RETURNING v.id
+), expired AS (
+    UPDATE video_ownership_changes oc SET status = 'expired', updated_at = now()
+    FROM moved WHERE oc.video_id = moved.id AND oc.status = 'pending'
+)
+SELECT id FROM moved
+`
+
+type ApplyDirectVideoMoveParams struct {
+	FromChannelID uuid.UUID `json:"from_channel_id"`
+	ChannelID     uuid.UUID `json:"channel_id"`
+	NextOwnerID   uuid.UUID `json:"next_owner_id"`
+	VideoID       uuid.UUID `json:"video_id"`
+}
+
+// Called under the video lock after VideoMediaWorkInFlight. Lock both
+// channel identities and the recipient's eligibility until commit.
+func (q *Queries) ApplyDirectVideoMove(ctx context.Context, arg ApplyDirectVideoMoveParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, applyDirectVideoMove,
+		arg.FromChannelID,
+		arg.ChannelID,
+		arg.NextOwnerID,
+		arg.VideoID,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const cancelVideoOwnershipChange = `-- name: CancelVideoOwnershipChange :execrows
 UPDATE video_ownership_changes
 SET status = 'cancelled', updated_at = now()
@@ -120,29 +162,37 @@ func (q *Queries) CountIncomingVideoOwnershipChanges(ctx context.Context, nextOw
 }
 
 const createVideoOwnershipChange = `-- name: CreateVideoOwnershipChange :one
+WITH locked AS (
+    SELECT v.id FROM videos v JOIN channels c ON c.id = v.channel_id
+    WHERE v.id = $4 AND c.owner_id = $1
+    FOR UPDATE OF v
+)
 INSERT INTO video_ownership_changes (video_id, initiator_id, next_owner_id, video_title)
-VALUES ($1, $2, $3, $4)
+SELECT locked.id, $1, $2, $3
+FROM locked
 ON CONFLICT (video_id) WHERE status = 'pending' DO NOTHING
 RETURNING id, video_id, initiator_id, next_owner_id, video_title, status, created_at, updated_at
 `
 
 type CreateVideoOwnershipChangeParams struct {
-	VideoID     uuid.UUID `json:"video_id"`
 	InitiatorID uuid.UUID `json:"initiator_id"`
 	NextOwnerID uuid.UUID `json:"next_owner_id"`
 	VideoTitle  string    `json:"video_title"`
+	VideoID     uuid.UUID `json:"video_id"`
 }
 
 // A new pending request. A second pending request for the same video hits
 // video_ownership_changes_one_pending_idx and inserts nothing (pgx.ErrNoRows),
 // so two concurrent gives cannot both land.
 // video_title is the title at give time (see 0165).
+// Serialize with direct moves so a former owner cannot leave a fresh offer
+// after a move has already expired all pending offers.
 func (q *Queries) CreateVideoOwnershipChange(ctx context.Context, arg CreateVideoOwnershipChangeParams) (VideoOwnershipChange, error) {
 	row := q.db.QueryRow(ctx, createVideoOwnershipChange,
-		arg.VideoID,
 		arg.InitiatorID,
 		arg.NextOwnerID,
 		arg.VideoTitle,
+		arg.VideoID,
 	)
 	var i VideoOwnershipChange
 	err := row.Scan(
@@ -341,6 +391,17 @@ FOR UPDATE OF v
 // in) is still in flight.
 func (q *Queries) LockOwnershipChangeVideo(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockOwnershipChangeVideo, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const lockVideoForDirectMove = `-- name: LockVideoForDirectMove :one
+SELECT v.id FROM videos v WHERE v.id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockVideoForDirectMove(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockVideoForDirectMove, id)
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
