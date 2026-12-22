@@ -41,7 +41,7 @@ func TestAnonymousListIsReadOnceAndSignedInListsNever(t *testing.T) {
 			t.Fatalf("signed-in list: %v", err)
 		}
 	}
-	if want := []string{"sorted:recent", "count_sorted", "sorted:recent", "count_sorted"}; !slices.Equal(repo.calls, want) {
+	if want := []string{"recent_viewer", "count_viewer", "recent_viewer", "count_viewer"}; !slices.Equal(repo.calls, want) {
 		t.Fatalf("signed-in statements = %v, want a read per call %v", repo.calls, want)
 	}
 }

@@ -74,7 +74,8 @@ func seedReadPath(tb testing.TB, st *store.Store, shape readPathShape) string {
 			       CASE WHEN i % 13 = 0 THEN 'private' WHEN i % 211 = 0 THEN 'internal' ELSE 'public' END,
 			       CASE WHEN i % 97 = 0 THEN 'draft' ELSE 'published' END,
 			       i % 9 < 7,
-			       CASE WHEN $3::bool AND i % 9 < 7 AND i % 4 = 0 THEN ARRAY['violent'] ELSE '{}'::text[] END,
+			       CASE WHEN $3::bool AND i % 9 < 7 AND i % 4 = 0 THEN ARRAY['violent']
+			            WHEN $3::bool AND i % 9 < 7 AND i % 4 = 1 THEN ARRAY['sex'] ELSE '{}'::text[] END,
 			       CASE WHEN i % 4 = 0 THEN (ARRAY['music','gaming','education'])[1 + i % 3] END,
 			       CASE WHEN i % 3 = 0 THEN (ARRAY['en','fr'])[1 + i % 2] END,
 			       date_trunc('second', now()) - make_interval(mins => (i / 3) * 97),
@@ -98,10 +99,22 @@ func seedReadPath(tb testing.TB, st *store.Store, shape readPathShape) string {
 			SELECT v.id, 'rptag' || (v.rn % 40) FROM ` + fixtureVideos + `
 			UNION ALL
 			SELECT v.id, 'rptopic' || (v.rn % 7) FROM ` + fixtureVideos + ` WHERE v.rn % 2 = 0`, []any{sfx}},
+		// What only a signed-in viewer brings: owner _1 (the viewer the
+		// equivalence test signs in as) mutes two owners, blocks two (one of
+		// them also muted) and has a per-flag policy that differs from the
+		// instance default in both directions.
+		{"mutes", `INSERT INTO muted_accounts (muter_id, muted_id)
+			SELECT me.id, o.id FROM users me JOIN users o ON o.username IN ('rpu' || $1 || '_3', 'rpu' || $1 || '_4')
+			WHERE me.username = 'rpu' || $1 || '_1'`, []any{sfx}},
+		{"user blocks", `INSERT INTO user_blocks (blocker_id, blocked_id)
+			SELECT me.id, o.id FROM users me JOIN users o ON o.username IN ('rpu' || $1 || '_4', 'rpu' || $1 || '_5')
+			WHERE me.username = 'rpu' || $1 || '_1'`, []any{sfx}},
+		{"content prefs", `INSERT INTO user_content_prefs (user_id, sensitive_flag_policies)
+			SELECT id, '{"violent":"hide","sex":"display"}'::jsonb FROM users WHERE username = 'rpu' || $1 || '_1'`, []any{sfx}},
 		// Statistics and a visibility map for the seeded rows, as a database
 		// that has been running for a while has them; without these the
 		// benchmark measures plans it would never choose.
-		{"vacuum", `VACUUM (ANALYZE) users, channels, videos, video_view_counts, video_metadata, video_files, video_blocks, video_tags`, nil},
+		{"vacuum", `VACUUM (ANALYZE) users, channels, muted_accounts, user_blocks, videos, video_view_counts, video_metadata, video_files, video_blocks, video_tags`, nil},
 	}
 	for _, s := range steps {
 		if _, err := st.Pool.Exec(ctx, s.sql, s.args...); err != nil {

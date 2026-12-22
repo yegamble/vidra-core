@@ -58,9 +58,10 @@ func TestListPublicMatchesTheGeneralStatement(t *testing.T) {
 		"category":  {Category: "music"},
 		"languages": {Languages: []string{"en"}},
 	}
-	// Every page shape for the request the anonymous statements serve (the
-	// last two: the whole set in one page, and a page past the end); one page
-	// for the shapes that must keep the general statement.
+	// Every page shape for the requests the anonymous and the signed-in
+	// statements serve (the last two: the whole set in one page, and a page
+	// past the end); one page for the shapes that must keep the general
+	// statement.
 	allPages := [][2]int32{{20, 0}, {20, 20}, {7, 113}, {1000, 0}, {50, 100000}}
 	for _, sort := range []string{"recent", "popular", "trending", "originally_published_at", "name"} {
 		for _, scope := range []string{"local", "all"} {
@@ -68,7 +69,7 @@ func TestListPublicMatchesTheGeneralStatement(t *testing.T) {
 				for _, hide := range []bool{false, true} {
 					for _, authed := range []bool{false, true} {
 						pages := allPages[:1]
-						if scope == "local" && name == "none" && !authed {
+						if scope == "local" && name == "none" {
 							pages = allPages
 						}
 						for _, pg := range pages {

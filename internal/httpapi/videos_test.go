@@ -3123,6 +3123,38 @@ func (f *videoFakeRepo) CountPublicVideosLocal(ctx context.Context, hideSensitiv
 	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{HideSensitive: hideSensitive})
 }
 
+// The signed-in feed statements likewise: the general statement's rows for a
+// viewer on the local, unfiltered shape.
+func (f *videoFakeRepo) ListPublicVideosRecentViewer(ctx context.Context, a sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error) {
+	rows, err := f.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
+		Sort: "recent", ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true},
+		HideSensitive: a.HideSensitive, ResultLimit: a.ResultLimit, ResultOffset: a.ResultOffset,
+	})
+	out := make([]sqlcgen.ListPublicVideosRecentViewerRow, len(rows))
+	for i, r := range rows {
+		out[i] = sqlcgen.ListPublicVideosRecentViewerRow(r)
+	}
+	return out, err
+}
+
+func (f *videoFakeRepo) ListPublicVideosRankedViewer(ctx context.Context, a sqlcgen.ListPublicVideosRankedViewerParams) ([]sqlcgen.ListPublicVideosRankedViewerRow, error) {
+	rows, err := f.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
+		Sort: a.Sort, ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true},
+		HideSensitive: a.HideSensitive, ResultLimit: a.ResultLimit, ResultOffset: a.ResultOffset,
+	})
+	out := make([]sqlcgen.ListPublicVideosRankedViewerRow, len(rows))
+	for i, r := range rows {
+		out[i] = sqlcgen.ListPublicVideosRankedViewerRow(r)
+	}
+	return out, err
+}
+
+func (f *videoFakeRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.CountPublicVideosViewerParams) (int64, error) {
+	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{
+		ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true}, HideSensitive: a.HideSensitive,
+	})
+}
+
 func (f *videoFakeRepo) ListDownloadEnabledVideoIDs(_ context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
 	f.downloadLookups++
 	var out []uuid.UUID

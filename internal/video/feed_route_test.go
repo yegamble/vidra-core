@@ -15,6 +15,8 @@ type feedRouteRepo struct {
 	*fakeRepo
 	calls []string
 	hide  []bool
+	// viewers is the viewer each signed-in statement was given.
+	viewers []uuid.UUID
 }
 
 func (r *feedRouteRepo) ListPublicVideosRecent(ctx context.Context, a sqlcgen.ListPublicVideosRecentParams) ([]sqlcgen.ListPublicVideosRecentRow, error) {
@@ -30,6 +32,21 @@ func (r *feedRouteRepo) ListPublicVideosRanked(ctx context.Context, a sqlcgen.Li
 func (r *feedRouteRepo) CountPublicVideosLocal(ctx context.Context, hide bool) (int64, error) {
 	r.calls, r.hide = append(r.calls, "count_local"), append(r.hide, hide)
 	return r.fakeRepo.CountPublicVideosLocal(ctx, hide)
+}
+
+func (r *feedRouteRepo) ListPublicVideosRecentViewer(ctx context.Context, a sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error) {
+	r.calls, r.hide, r.viewers = append(r.calls, "recent_viewer"), append(r.hide, a.HideSensitive), append(r.viewers, a.ViewerID)
+	return r.fakeRepo.ListPublicVideosRecentViewer(ctx, a)
+}
+
+func (r *feedRouteRepo) ListPublicVideosRankedViewer(ctx context.Context, a sqlcgen.ListPublicVideosRankedViewerParams) ([]sqlcgen.ListPublicVideosRankedViewerRow, error) {
+	r.calls, r.hide, r.viewers = append(r.calls, "ranked_viewer:"+a.Sort), append(r.hide, a.HideSensitive), append(r.viewers, a.ViewerID)
+	return r.fakeRepo.ListPublicVideosRankedViewer(ctx, a)
+}
+
+func (r *feedRouteRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.CountPublicVideosViewerParams) (int64, error) {
+	r.calls, r.hide, r.viewers = append(r.calls, "count_viewer"), append(r.hide, a.HideSensitive), append(r.viewers, a.ViewerID)
+	return r.fakeRepo.CountPublicVideosViewer(ctx, a)
 }
 
 func (r *feedRouteRepo) ListPublicVideosSorted(ctx context.Context, a sqlcgen.ListPublicVideosSortedParams) ([]sqlcgen.ListPublicVideosSortedRow, error) {
@@ -62,7 +79,11 @@ func TestListPublicPicksTheStatementForTheRequestShape(t *testing.T) {
 		{"anonymous name", "name", "local", FeedFilter{}, false, []string{"ranked:name", "count_local"}},
 		{"anonymous original date", "originally_published_at", "local", FeedFilter{}, false, []string{"ranked:originally_published_at", "count_local"}},
 		{"anonymous hide-sensitive stays", "recent", "local", FeedFilter{HideSensitive: true}, false, []string{"recent", "count_local"}},
-		{"signed in", "recent", "local", FeedFilter{}, true, []string{"sorted:recent", "count_sorted"}},
+		{"signed in recent", "recent", "local", FeedFilter{}, true, []string{"recent_viewer", "count_viewer"}},
+		{"signed in trending", "trending", "local", FeedFilter{}, true, []string{"ranked_viewer:trending", "count_viewer"}},
+		{"signed in name", "name", "local", FeedFilter{HideSensitive: true}, true, []string{"ranked_viewer:name", "count_viewer"}},
+		{"signed in scope all", "recent", "all", FeedFilter{}, true, []string{"sorted:recent", "count_sorted"}},
+		{"signed in tag", "recent", "local", FeedFilter{Tag: "Go"}, true, []string{"sorted:recent", "count_sorted"}},
 		{"scope all", "trending", "all", FeedFilter{}, false, []string{"sorted:trending", "count_sorted"}},
 		{"tag", "recent", "local", FeedFilter{Tag: "Go"}, false, []string{"sorted:recent", "count_sorted"}},
 		{"category", "popular", "local", FeedFilter{Category: "music"}, false, []string{"sorted:popular", "count_sorted"}},
@@ -77,6 +98,11 @@ func TestListPublicPicksTheStatementForTheRequestShape(t *testing.T) {
 			}
 			if !slices.Equal(repo.calls, tc.want) {
 				t.Errorf("statements = %v, want %v", repo.calls, tc.want)
+			}
+			for _, v := range repo.viewers {
+				if v != viewer {
+					t.Errorf("the statement was given viewer %v, want %v", v, viewer)
+				}
 			}
 			for _, h := range repo.hide {
 				if h != tc.filter.HideSensitive {
