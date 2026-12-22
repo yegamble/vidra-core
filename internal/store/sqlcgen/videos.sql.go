@@ -3405,7 +3405,16 @@ SET title       = COALESCE($1, title),
     -- the move; authorization on both channels is the HTTP layer's job.
     channel_id  = COALESCE($16, channel_id),
     updated_at  = now()
-WHERE id = $17
+WHERE videos.id = $17
+  -- Check the authorized source on the row being written. A move queued
+  -- behind a transfer or another move must not overwrite its new channel.
+  AND ($16::uuid IS NULL OR (
+      videos.channel_id = $18
+      AND EXISTS (
+          SELECT 1 FROM channels src JOIN channels dst ON dst.owner_id = src.owner_id
+          WHERE src.id = videos.channel_id AND dst.id = $16
+      )
+  ))
 RETURNING id, channel_id, title, description, privacy, state, created_at, updated_at, category, language, license, publish_at, embed_privacy, embed_allowed_domains, is_sensitive, comments_policy, download_enabled, publish_after_transcode, pinned_comment_id, sensitive_reason, originally_published_at, short_code, peertube_uuid, transcode_generation, support, sensitive_flags, peertube_published_at
 `
 
@@ -3427,6 +3436,7 @@ type UpdateVideoParams struct {
 	Support               *string            `json:"support"`
 	ChannelID             pgtype.UUID        `json:"channel_id"`
 	ID                    uuid.UUID          `json:"id"`
+	FromChannelID         uuid.UUID          `json:"from_channel_id"`
 }
 
 func (q *Queries) UpdateVideo(ctx context.Context, arg UpdateVideoParams) (Video, error) {
@@ -3448,6 +3458,7 @@ func (q *Queries) UpdateVideo(ctx context.Context, arg UpdateVideoParams) (Video
 		arg.Support,
 		arg.ChannelID,
 		arg.ID,
+		arg.FromChannelID,
 	)
 	var i Video
 	err := row.Scan(

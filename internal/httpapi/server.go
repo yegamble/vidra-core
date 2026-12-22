@@ -2013,6 +2013,8 @@ func (s *Server) routes() {
 		api.DELETE("/me/history/:id", s.handleDeleteHistoryEntry, s.requireAuth)
 		api.GET("/videos/:id/watch-progress", s.handleGetWatchProgress, s.requireAuth)
 		// Ownership changes (T21): give a video to another local user.
+		api.GET("/admin/videos/:id/move-targets", s.handleVideoMoveTargets, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.POST("/admin/videos/:id/move", s.handleDirectVideoMove, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.POST("/videos/:id/give-ownership", s.handleGiveVideoOwnership, s.requireAuth)
 		api.DELETE("/videos/:id/give-ownership", s.handleCancelVideoOwnership, s.requireAuth)
 		api.GET("/me/video-ownership-changes", s.handleListVideoOwnershipChanges, s.requireAuth)
@@ -2129,6 +2131,7 @@ func (s *Server) routes() {
 			api.POST("/videos/:id/replace-session", s.handleCreateReplaceSession, s.requireAuth, s.requireScannerGate)
 			api.GET("/me/uploads", s.handleListMyUploads, s.requireAuth)
 			api.PUT("/uploads/:upload_id/chunks/:n", s.handlePutUploadChunk, s.requireAuth)
+			api.POST("/uploads/:upload_id/parts/:n/sign", s.handleSignUploadPart, s.requireAuth, s.requireScannerGate)
 			api.GET("/uploads/:upload_id", s.handleGetUploadSession, s.requireAuth)
 			api.POST("/uploads/:upload_id/complete", s.handleCompleteUploadSession, s.requireAuth, s.requireScannerGate)
 			api.DELETE("/uploads/:upload_id", s.handleCancelUploadSession, s.requireAuth)
@@ -2673,6 +2676,8 @@ func (s *Server) routes() {
 	if s.e2eesvc != nil {
 		api.POST("/e2ee/devices", s.handleRegisterE2EEDevice, s.requireAuth, s.requireE2EE)
 		api.POST("/e2ee/history-transfers", s.historyTransfer(false), s.requireAuth, s.requireE2EE)
+		api.POST("/e2ee/recovery", s.handleRecovery, s.requireAuth, s.requireE2EE)
+		api.POST("/e2ee/history-sync", s.handleHistorySync, s.requireAuth, s.requireE2EE)
 		api.POST("/e2ee/history-transfers/claim", s.historyTransfer(true), s.requireAuth, s.requireE2EE)
 		api.GET("/e2ee/devices", s.handleListMyE2EEDevices, s.requireAuth, s.requireE2EE)
 		api.DELETE("/e2ee/devices/:id", s.handleDeleteE2EEDevice, s.requireAuth, s.requireE2EE)

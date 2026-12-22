@@ -86,11 +86,13 @@ const maxEnvelopesPerSend = 40
 // expires_in_seconds?} (the shape check against the conversation's type
 // happens in the handler; mixing shapes is rejected here).
 type sendMessageRequest struct {
-	Body             string       `json:"body"`
-	AttachmentIDs    []string     `json:"attachment_ids"`
-	SenderDeviceID   string       `json:"sender_device_id"`
-	Envelopes        []envelopeIn `json:"envelopes"`
-	ExpiresInSeconds *int64       `json:"expires_in_seconds"`
+	Body              string       `json:"body"`
+	AttachmentIDs     []string     `json:"attachment_ids"`
+	SenderRecovery    string       `json:"sender_recovery"`
+	RecipientRecovery string       `json:"recipient_recovery"`
+	SenderDeviceID    string       `json:"sender_device_id"`
+	Envelopes         []envelopeIn `json:"envelopes"`
+	ExpiresInSeconds  *int64       `json:"expires_in_seconds"`
 }
 
 func (r sendMessageRequest) Validate() []FieldError {
@@ -104,7 +106,7 @@ func (r sendMessageRequest) Validate() []FieldError {
 			return []FieldError{{Field: "body", Message: "must be at most 5000 characters"}}
 		case len(r.AttachmentIDs) > messaging.MaxAttachmentsPerMessage:
 			return []FieldError{{Field: "attachment_ids", Message: "at most 30 attachments"}}
-		case r.SenderDeviceID != "" || r.ExpiresInSeconds != nil:
+		case r.SenderDeviceID != "" || r.ExpiresInSeconds != nil || r.SenderRecovery != "" || r.RecipientRecovery != "":
 			return []FieldError{{Field: "body", Message: "cannot be combined with encrypted-send fields"}}
 		}
 		return nil

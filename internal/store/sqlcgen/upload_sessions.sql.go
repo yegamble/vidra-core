@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+const bindMultipartUpload = `-- name: BindMultipartUpload :execrows
+UPDATE upload_sessions SET s3_upload_id = $2
+WHERE id = $1 AND state = 'active' AND expires_at > now()
+  AND s3_upload_id = '' AND NOT EXISTS (SELECT 1 FROM upload_chunks WHERE upload_id = $1)
+`
+
+type BindMultipartUploadParams struct {
+	ID         uuid.UUID `json:"id"`
+	S3UploadID string    `json:"s3_upload_id"`
+}
+
+// A session can select exactly one transport. Never replace a live binding.
+func (q *Queries) BindMultipartUpload(ctx context.Context, arg BindMultipartUploadParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bindMultipartUpload, arg.ID, arg.S3UploadID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const countActiveUploadSessionsForUser = `-- name: CountActiveUploadSessionsForUser :one
 SELECT count(*)::bigint FROM upload_sessions
 WHERE user_id = $1
@@ -43,7 +63,7 @@ INSERT INTO upload_sessions (video_id, user_id, filename, total_size, chunk_size
 SELECT locked.video_id, $1, $2, $3, $4,
        $5, $6, $7
 FROM locked
-RETURNING id, video_id, user_id, filename, total_size, chunk_size, state, expires_at, created_at, updated_at, file_fingerprint, purpose, failure_reason
+RETURNING id, video_id, user_id, filename, total_size, chunk_size, state, expires_at, created_at, updated_at, file_fingerprint, purpose, failure_reason, s3_upload_id, s3_checksum
 `
 
 type CreateUploadSessionParams struct {
@@ -94,6 +114,8 @@ func (q *Queries) CreateUploadSession(ctx context.Context, arg CreateUploadSessi
 		&i.FileFingerprint,
 		&i.Purpose,
 		&i.FailureReason,
+		&i.S3UploadID,
+		&i.S3Checksum,
 	)
 	return i, err
 }
@@ -129,7 +151,7 @@ func (q *Queries) FailUploadSession(ctx context.Context, arg FailUploadSessionPa
 }
 
 const getUploadSession = `-- name: GetUploadSession :one
-SELECT id, video_id, user_id, filename, total_size, chunk_size, state, expires_at, created_at, updated_at, file_fingerprint, purpose, failure_reason FROM upload_sessions WHERE id = $1
+SELECT id, video_id, user_id, filename, total_size, chunk_size, state, expires_at, created_at, updated_at, file_fingerprint, purpose, failure_reason, s3_upload_id, s3_checksum FROM upload_sessions WHERE id = $1
 `
 
 func (q *Queries) GetUploadSession(ctx context.Context, id uuid.UUID) (UploadSession, error) {
@@ -149,6 +171,8 @@ func (q *Queries) GetUploadSession(ctx context.Context, id uuid.UUID) (UploadSes
 		&i.FileFingerprint,
 		&i.Purpose,
 		&i.FailureReason,
+		&i.S3UploadID,
+		&i.S3Checksum,
 	)
 	return i, err
 }
@@ -181,7 +205,7 @@ func (q *Queries) HasActiveReplaceSessionForVideo(ctx context.Context, videoID u
 
 const listActiveUploadSessionsForUser = `-- name: ListActiveUploadSessionsForUser :many
 SELECT s.id, s.video_id, s.filename, s.total_size, s.chunk_size,
-       s.file_fingerprint, s.expires_at,
+       s.file_fingerprint, s.expires_at, s.s3_upload_id,
        (SELECT count(*) FROM upload_chunks c WHERE c.upload_id = s.id)::bigint AS received_chunks
 FROM upload_sessions s
 WHERE s.user_id = $1
@@ -204,6 +228,7 @@ type ListActiveUploadSessionsForUserRow struct {
 	ChunkSize       int32     `json:"chunk_size"`
 	FileFingerprint string    `json:"file_fingerprint"`
 	ExpiresAt       time.Time `json:"expires_at"`
+	S3UploadID      string    `json:"s3_upload_id"`
 	ReceivedChunks  int64     `json:"received_chunks"`
 }
 
@@ -231,6 +256,7 @@ func (q *Queries) ListActiveUploadSessionsForUser(ctx context.Context, arg ListA
 			&i.ChunkSize,
 			&i.FileFingerprint,
 			&i.ExpiresAt,
+			&i.S3UploadID,
 			&i.ReceivedChunks,
 		); err != nil {
 			return nil, err
@@ -334,6 +360,26 @@ WHERE id = $1 AND state = 'active'
 // and the caller drops the job it just enqueued and answers 409.
 func (q *Queries) MarkUploadSessionQueued(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, markUploadSessionQueued, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const saveMultipartChecksum = `-- name: SaveMultipartChecksum :execrows
+UPDATE upload_sessions SET s3_checksum = $2
+WHERE id = $1 AND state IN ('queued', 'processing') AND s3_upload_id <> ''
+  AND (s3_checksum = '' OR s3_checksum = $2)
+`
+
+type SaveMultipartChecksumParams struct {
+	ID         uuid.UUID `json:"id"`
+	S3Checksum string    `json:"s3_checksum"`
+}
+
+// Completion must stay bound to the same ordered parts across worker retries.
+func (q *Queries) SaveMultipartChecksum(ctx context.Context, arg SaveMultipartChecksumParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveMultipartChecksum, arg.ID, arg.S3Checksum)
 	if err != nil {
 		return 0, err
 	}

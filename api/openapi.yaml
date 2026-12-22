@@ -5535,13 +5535,12 @@ paths:
       summary: Update a video
       description: >-
         Partial update of a video's metadata (title, description, privacy and
-        the other fields in UpdateVideoRequest). The owner may update their own
+        the other fields in UpdateVideoRequest). Owners and editors may update a
         video; moderators and admins may manage any local video. An ordinary
         non-owner or unknown id is reported as 404 so a private video's existence
         is not leaked. The handle is immutable. Setting channel_id moves the
-        video to another channel with the same owner that the caller manages; a
-        missing, unmanaged or differently-owned target is reported as 404 (these
-        are indistinguishable).
+        video between channels of the same owner. Moderators and admins can do
+        this for any user. Other callers must manage both channels.
       tags: [videos]
       security:
         - bearerAuth: []
@@ -5573,9 +5572,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: >-
-            No such video, or the caller is neither its owner nor a
-            moderator/admin; or channel_id names a channel that does not exist
-            or that the caller does not manage, or whose owner differs from the current channel's.
+            Missing or inaccessible video or channel, a different owner on
+            the target channel, or the video moved during the request.
           content:
             application/json:
               schema:
@@ -7614,7 +7612,7 @@ paths:
         sessions, each with its received-chunk count — the server-side resume
         contract (UPLOAD-03). A client that lost its localStorage (a refresh, or
         a different device) reconstructs its in-progress uploads from here, then
-        continues each with PUT /api/v1/uploads/{upload_id}/chunks/{n}. The
+        checks GET /api/v1/uploads/{upload_id} for the transport and missing parts. The
         optional fingerprint query narrows the list to sessions whose
         file_fingerprint matches, so a client can ask "am I already uploading
         this exact file?". Only the caller's own sessions are ever returned.
@@ -7657,8 +7655,9 @@ paths:
         422 (code quota_exceeded; the rolling-24h daily upload quota answers
         code daily_quota_exceeded). Returns the upload id, the fixed chunk size to
         send (every chunk but the last must be exactly this many bytes), the total
-        number of chunks, and the 24h session expiry. Upload each chunk with PUT
-        /api/v1/uploads/{upload_id}/chunks/{n}, then POST
+        number of chunks, and the 24h session expiry. Upload each chunk with
+        PUT /api/v1/uploads/{upload_id}/chunks/{n} or, if the response has
+        direct_upload=true, use signUploadPart for each chunk. Then POST
         /api/v1/uploads/{upload_id}/complete, which ACCEPTS the completion (202)
         and queues the assembly + the same pipeline a direct upload runs; poll
         GET /api/v1/uploads/{upload_id} until its state is completed or failed.
@@ -7666,7 +7665,7 @@ paths:
         can accept resumable inputs up to 21,474,836,480 bytes. Inputs over
         2,147,483,645 bytes are reconstructed in isolation. After scanning,
         the processed MP4 supplies playback and downloads. The exact input
-        remains in private staging until cleanup. Direct uploads, replacements,
+        remains in private staging until cleanup. Single-request uploads, replacements,
         and URL imports retain the smaller whole-file limit on these instances.
 
 
@@ -7752,6 +7751,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Upload setup or scanning unavailable.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
   /api/v1/videos/{id}/replace-session:
     post:
       operationId: createReplaceSession
@@ -7760,7 +7762,8 @@ paths:
         Opens a chunked/resumable upload session whose completion REPLACES the
         source of an ALREADY PUBLISHED video (config-parity W14; owner, or a
         moderator/admin). Identical protocol to the plain upload session —
-        upload chunks with PUT /api/v1/uploads/{upload_id}/chunks/{n}, then
+        upload chunks with PUT /api/v1/uploads/{upload_id}/chunks/{n} or
+        use signUploadPart when the response has direct_upload=true, then
         POST /api/v1/uploads/{upload_id}/complete, which answers 202 and queues
         the replacement flow instead of the publish pipeline; poll GET
         /api/v1/uploads/{upload_id} for the outcome. The video keeps serving its
@@ -7851,6 +7854,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Upload setup or scanning unavailable.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
   /api/v1/uploads/{upload_id}:
     get:
       operationId: getUploadSession
@@ -7888,6 +7894,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: No such session, or not owned by the caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: A direct part has the wrong size.
           content:
             application/json:
               schema:
@@ -7940,6 +7952,56 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/uploads/{upload_id}/parts/{n}/sign:
+    post:
+      operationId: signUploadPart
+      summary: Sign a single part of a direct upload
+      description: >-
+        For an active direct upload owned by the caller, sign the zero-based
+        chunk index, expected length and SHA-256. PUT the exact chunk bytes to
+        the returned URL with x-amz-checksum-sha256 set to the same digest.
+        Send no API token or cookies to storage. After all PUTs succeed,
+        call completeUploadSession as usual.
+      tags: [videos]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: upload_id, in: path, required: true, schema: {type: string, format: uuid}}
+        - {name: n, in: path, required: true, schema: {type: integer, minimum: 0}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignUploadPartRequest"
+      responses:
+        "200":
+          description: Short-lived PUT URL. Keep it private and do not cache it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignUploadPartResponse"
+        "400":
+          description: Invalid chunk index or malformed body.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "401":
+          description: Missing, invalid, or expired token.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "403":
+          description: The instance disabled uploads, direct transfers or replacements.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "404":
+          description: Session or video unavailable to the caller.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "409":
+          description: The session is not an active direct upload.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "422":
+          description: Chunk index out of range or invalid checksum.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "503":
+          description: Scanning or signing unavailable.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
   /api/v1/uploads/{upload_id}/chunks/{n}:
     put:
       operationId: putUploadChunk
@@ -8002,7 +8064,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: The session already completed or was cancelled.
+          description: The session already completed, was cancelled or uses direct upload.
           content:
             application/json:
               schema:
@@ -9691,12 +9753,11 @@ paths:
       description: >-
         Starts an ownership change (PeerTube's "give ownership"): the named
         local account is asked to take over the video and answers from
-        GET /me/video-ownership-changes. Only the video's owner may give it —
-        not a channel editor, not staff (a deliberate departure from PeerTube,
-        where staff may give on an owner's behalf). The recipient is notified
-        (video_ownership_request) unless they muted the caller; the request
-        stands either way. Nothing moves until the recipient accepts, and the
-        giver can withdraw it meanwhile (DELETE). A pending request expires
+        GET /me/video-ownership-changes. The video owner, a moderator or an
+        administrator may send or withdraw the offer. The request identifies
+        the current owner as initiator. The notification names the actual
+        sender and is suppressed if the recipient muted the sender or owner.
+        Nothing moves until the recipient accepts. A pending request expires
         after 30 days, or as soon as the giver no longer owns the video. The
         checks that do not depend on the recipient (ownership, upload state, a
         pending request) are answered before the username is looked at. Rate
@@ -9733,10 +9794,10 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: >-
-            The video does not exist or the caller does not own it ("video not
-            found"), or no eligible recipient has that username ("user not
-            found" — one answer for an unknown, banned or deleted account, a
-            block in either direction, and the caller themselves).
+            Missing video or insufficient permission ("video not found"), or
+            no eligible recipient ("user not found"). The recipient must be
+            active, distinct from both owner and sender and free of blocks
+            in either direction with either of them.
           content:
             application/json:
               schema:
@@ -9746,8 +9807,8 @@ paths:
             A request for this video is already pending; the video is still
             uploading or processing (state draft or processing, or any upload,
             replacement, import or transcode of it unfinished); or an offer from
-            the caller to the same recipient ended — refused, or withdrawn by
-            the caller — in the last 24 hours.
+            this owner to the same recipient was refused or withdrawn in
+            the last 24 hours.
           content:
             application/json:
               schema:
@@ -9766,14 +9827,11 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
     delete:
       operationId: cancelVideoOwnershipChange
-      summary: Withdraw your pending offer of a video
+      summary: Withdraw a pending offer of a video
       description: >-
-        Cancels the caller's pending ownership change for this video; the
-        recipient's list shows it as no longer available (expired). Only the
-        giver may cancel, and only while it is pending. Like a refusal, a
-        withdrawal starts the 24-hour cooldown before the caller can offer the
-        same recipient another video. Anything else — an unknown video, someone
-        else's offer, nothing pending — is the same 404.
+        The video owner, a moderator or an administrator can cancel a pending
+        offer. It appears expired to the recipient. The same owner cannot
+        offer that recipient another video for 24 hours, including via staff.
       tags: [videos]
       security:
         - bearerAuth: []
@@ -9794,7 +9852,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
-          description: No pending offer of this video by the caller.
+          description: No pending offer of this video that the caller can withdraw.
   /api/v1/me/video-ownership-changes:
     get:
       operationId: listVideoOwnershipChanges
@@ -12478,6 +12536,81 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/videos/{id}/move-targets:
+    get:
+      operationId: getVideoMoveTargets
+      summary: List a local video's possible destination channels
+      description: >-
+        Moderators and administrators can list the current owner's channels
+        or supply another local username to list that recipient's channels.
+        channel_id always identifies the video's current source channel.
+      tags: [moderation, videos]
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: username
+          in: query
+          description: Exact local username of the new owner, case-insensitive.
+          schema: { type: string }
+      responses:
+        "200":
+          description: The source channel ID and channels owned by the selected account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VideoMoveTargets"
+        "401":
+          description: Authentication required.
+        "403":
+          description: Requires a moderator or administrator.
+        "404":
+          description: Local video or eligible recipient not found.
+        "503":
+          description: Ownership changes are unavailable.
+  /api/v1/admin/videos/{id}/move:
+    post:
+      operationId: moveVideoDirectly
+      summary: Move a video directly to a different user's channel
+      description: >-
+        Administrators and moderators can change ownership immediately without
+        recipient approval. Pending offers expire. The destination channel must
+        belong to the named active local account. The recipient's storage limits
+        apply. Use PATCH /videos/{id} for moves within one account.
+      tags: [moderation, videos]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, from_channel_id, channel_id]
+              properties:
+                username: { type: string, description: Destination account username. }
+                from_channel_id: { type: string, format: uuid, description: Source returned by move-targets. }
+                channel_id: { type: string, format: uuid, description: Channel receiving the video. }
+      responses:
+        "204":
+          description: The video has moved and the destination account now owns it.
+        "401":
+          description: Authentication required.
+        "403":
+          description: Requires a moderator or administrator.
+        "404":
+          description: Video, eligible recipient or destination channel not found.
+        "409":
+          description: The source changed or media work is still in progress.
+        "422":
+          description: Invalid request fields or insufficient recipient quota.
+        "503":
+          description: Ownership changes are unavailable.
   /api/v1/admin/videos/{id}/transcoding:
     post:
       operationId: runAdminVideoTranscoding
@@ -16138,6 +16271,73 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/e2ee/recovery:
+    post:
+      operationId: messageRecovery
+      summary: Configure or restore encrypted message history
+      description: >-
+        Create once. Keys returns only public keys. Read returns 50 owner items per page
+        with archive and wrapped key on the first page only. Never submit a passcode.
+      tags: [e2ee]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecoveryRequest"}
+      responses:
+        "200":
+          description: Account recovery result.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RecoveryResponse"}}}
+        "400":
+          {description: Malformed request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "401":
+          {description: Authentication required., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "403":
+          {description: Encrypted messaging disabled or blocked., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "404":
+          {description: No backup or peer unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "409":
+          {description: Already enrolled., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "422":
+          {description: Invalid request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "503":
+          {description: Recovery unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+  /api/v1/e2ee/history-sync:
+    post:
+      operationId: syncHistory
+      summary: Exchange encrypted history between registered devices on the same account
+      description: >-
+        Poll with device_id to list other devices' requests. Include a signed ephemeral
+        request to announce or refresh it and consume a matching delivery once. To
+        answer a pending request, echo it with target_device_id and the opaque encrypted
+        package. First response wins. Requests and deliveries expire after two minutes.
+        Never submit history plaintext or private keys.
+      tags: [e2ee]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/HistorySyncRequest"}}}
+      responses:
+        "200":
+          description: Other pending requests and any matching delivery. Answering returns an empty pending list.
+          content: {application/json: {schema: {$ref: "#/components/schemas/HistorySyncResponse"}}}
+        "400":
+          {description: Malformed request., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "401":
+          {description: Authentication required., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "403":
+          {description: Encrypted messaging disabled., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "404":
+          {description: Device not found., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "409":
+          {description: Target request expired or changed or was already answered., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "422":
+          {description: Invalid sync fields., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
+        "503":
+          {description: Relay unavailable., content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}}
   /api/v1/e2ee/history-transfers:
     post:
       operationId: putHistoryTransfer
@@ -24103,7 +24303,7 @@ components:
           description: >-
             Move the video to this channel (omit to leave it where it is). Both
             channels must have the SAME owner and the caller must manage both
-            (owner or editor member); no role is exempt. The channel the video is
+            (owner, editor, moderator or admin). The channel the video is
             already on is a no-op. Allowed in any video state, including
             mid-transcode. Search is reindexed; federation sends an Update naming
             the target channel and a Delete to followers of the old channel.
@@ -24294,7 +24494,7 @@ components:
                 become since.
         initiator:
           type: object
-          description: The account that offered the video (its owner when it did).
+          description: The account that owned the video when the request was sent, including offers sent by staff.
           required: [username, display_name]
           properties:
             username:
@@ -25257,7 +25457,7 @@ components:
         type:
           type: string
           enum: [follow, comment, comment_held, comment_reply, comment_mention, message, new_video, new_report, new_registration_request, upload_quarantined, federation_follower_request, report_resolved, report_message, video_rejected, video_blocked, video_unblocked, caption_ready, video_ownership_request]
-          description: What happened. follow = someone followed your channel; comment = someone commented on your video (addressed to the video's OWNER); comment_held = a comment on a requires_approval video you manage (as its channel owner or an editor) awaits your approval (actor = the commenter, absent for a federated one; video_id/video_title/comment_id carry which; one per comment, re-surfaced unread when an edit sends an approved comment back for review); comment_reply = someone replied to a comment you wrote (addressed to the comment's AUTHOR, who is usually not the video's owner; actor = the replier, video_id/video_title = the video the thread lives on, comment_id = the reply). A reply to a comment written by the video's own owner delivers comment_reply only, never both; message = someone sent you a direct message; new_video = a channel you follow published a new public video (actor = the channel owner, channel_handle/channel_display_name = the channel, video_id/video_title = the video; sent only while your bell for that channel is "all"); new_report = a user filed an abuse report (delivered only to admins/moderators; actor = the reporter, report_id/report_status/report_target_type carry the report); new_registration_request = a registration request awaits approval (delivered only to admins/moderators; no actor, the applicant has no account yet); upload_quarantined = an upload entered the quarantine review queue (delivered only to admins/moderators; actor = the uploader, video_id/video_title/channel_handle carry which one); federation_follower_request = a remote actor asked to follow a channel while follower approval is on (delivered only to admins; channel_handle/channel_display_name = the followed channel) — or, with no channel, a remote INSTANCE asked to follow this instance (at most one unread; decided at /admin/federation/instance-followers); report_resolved = a moderator resolved an abuse report you filed; report_message = a new message on an abuse report's thread (the reporter is told when staff write, with no actor — the moderator is never named; staff who receive new_report are told when the reporter writes, actor = the reporter; report_id/report_status/report_target_type carry the report, and the message body is never included); video_rejected = a moderator rejected your quarantined upload (video_id/video_title carry which one, moderation_note carries the moderator's written reason when they gave one; the moderator's identity is never included); video_blocked = a moderator blocked one of your PUBLISHED videos, so it is no longer available to viewers (video_id/video_title carry which one; distinct from video_rejected, which is the quarantine outcome for an upload that never published — a block takes down live content and is reversible). The moderator's identity is never included, but moderation_note carries their block reason while the block stands (the A16 ruling made it creator-facing) and is absent once the block is lifted; video_unblocked = a moderator LIFTED the block on one of your videos, so it is available again (video_id/video_title carry which one; no moderator identity and no prose — there is nothing to explain about a restoration). It closes the loop video_blocked opens, and a repeated unblock of the same video delivers only one; caption_ready = an auto-generated caption track finished for your video (video_id/video_title carry which one). video_ownership_request = another local user offered you one of their videos (actor = the giver; the title is on the request, not on the notification); answer it from GET /me/video-ownership-changes.
+          description: What happened. follow = someone followed your channel; comment = someone commented on your video (addressed to the video's OWNER); comment_held = a comment on a requires_approval video you manage (as its channel owner or an editor) awaits your approval (actor = the commenter, absent for a federated one; video_id/video_title/comment_id carry which; one per comment, re-surfaced unread when an edit sends an approved comment back for review); comment_reply = someone replied to a comment you wrote (addressed to the comment's AUTHOR, who is usually not the video's owner; actor = the replier, video_id/video_title = the video the thread lives on, comment_id = the reply). A reply to a comment written by the video's own owner delivers comment_reply only, never both; message = someone sent you a direct message; new_video = a channel you follow published a new public video (actor = the channel owner, channel_handle/channel_display_name = the channel, video_id/video_title = the video; sent only while your bell for that channel is "all"); new_report = a user filed an abuse report (delivered only to admins/moderators; actor = the reporter, report_id/report_status/report_target_type carry the report); new_registration_request = a registration request awaits approval (delivered only to admins/moderators; no actor, the applicant has no account yet); upload_quarantined = an upload entered the quarantine review queue (delivered only to admins/moderators; actor = the uploader, video_id/video_title/channel_handle carry which one); federation_follower_request = a remote actor asked to follow a channel while follower approval is on (delivered only to admins; channel_handle/channel_display_name = the followed channel) — or, with no channel, a remote INSTANCE asked to follow this instance (at most one unread; decided at /admin/federation/instance-followers); report_resolved = a moderator resolved an abuse report you filed; report_message = a new message on an abuse report's thread (the reporter is told when staff write, with no actor — the moderator is never named; staff who receive new_report are told when the reporter writes, actor = the reporter; report_id/report_status/report_target_type carry the report, and the message body is never included); video_rejected = a moderator rejected your quarantined upload (video_id/video_title carry which one, moderation_note carries the moderator's written reason when they gave one; the moderator's identity is never included); video_blocked = a moderator blocked one of your PUBLISHED videos, so it is no longer available to viewers (video_id/video_title carry which one; distinct from video_rejected, which is the quarantine outcome for an upload that never published — a block takes down live content and is reversible). The moderator's identity is never included, but moderation_note carries their block reason while the block stands (the A16 ruling made it creator-facing) and is absent once the block is lifted; video_unblocked = a moderator LIFTED the block on one of your videos, so it is available again (video_id/video_title carry which one; no moderator identity and no prose — there is nothing to explain about a restoration). It closes the loop video_blocked opens, and a repeated unblock of the same video delivers only one; caption_ready = an auto-generated caption track finished for your video (video_id/video_title carry which one). video_ownership_request = a local owner or staff member offered you a video (actor = the sender; the title is on the request, not on the notification); answer it from GET /me/video-ownership-changes.
         read:
           type: boolean
         created_at:
@@ -26097,6 +26297,21 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/BlockedRemoteVideo"
+    VideoMoveTargets:
+      type: object
+      required: [channel_id, channels]
+      properties:
+        channel_id: { type: string, format: uuid }
+        channels:
+          type: array
+          items:
+            type: object
+            required: [id, owner_id, handle, display_name]
+            properties:
+              id: { type: string, format: uuid }
+              owner_id: { type: string, format: uuid }
+              handle: { type: string }
+              display_name: { type: string }
     AdminVideo:
       type: object
       description: A local or federated video in the moderator inventory, with media/storage facts.
@@ -27789,6 +28004,8 @@ components:
         conversation, and the sender device to the caller.
       required: [sender_device_id, envelopes]
       properties:
+        sender_recovery: {type: string, maxLength: 65536, description: Opaque sender copy for non-expiring messages only.}
+        recipient_recovery: {type: string, maxLength: 65536, description: Opaque peer copy for non-expiring messages only.}
         sender_device_id:
           type: string
           format: uuid
@@ -27875,6 +28092,63 @@ components:
         offset:
           type: integer
           example: 0
+    RecoveryRequest:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, enum: [keys, create, read]}
+        peer_id: {type: string, format: uuid}
+        offset: {type: integer, minimum: 0}
+        public_key: {type: string, maxLength: 88}
+        wrapped_key: {type: string, maxLength: 4096}
+        archive: {type: string, maxLength: 4194304}
+    RecoveryResponse:
+      type: object
+      required: [public_key]
+      properties:
+        public_key: {type: string}
+        peer_key: {type: string}
+        wrapped_key: {type: string}
+        archive: {type: string}
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, user_id, sender_id, conversation_id, created_at, ciphertext]
+            properties:
+              id: {type: string, format: uuid}
+              user_id: {type: string, format: uuid}
+              sender_id: {type: string, format: uuid}
+              conversation_id: {type: string, format: uuid}
+              created_at: {type: string, format: date-time}
+              ciphertext: {type: string}
+    HistorySyncRequest:
+      type: object
+      required: [device_id]
+      properties:
+        device_id: {type: string, format: uuid}
+        request: {type: string, minLength: 1, maxLength: 2048, description: At most 2048 bytes.}
+        target_device_id: {type: string, format: uuid}
+        ciphertext: {type: string, minLength: 1, maxLength: 4202496, description: At most 4202496 bytes.}
+    HistorySyncResponse:
+      type: object
+      required: [pending]
+      properties:
+        pending:
+          type: array
+          items:
+            type: object
+            required: [device_id, request]
+            properties:
+              device_id: {type: string, format: uuid}
+              request: {type: string}
+        delivery:
+          type: object
+          required: [device_id, request, ciphertext]
+          properties:
+            device_id: {type: string, format: uuid, description: Source device.}
+            request: {type: string}
+            ciphertext: {type: string}
     HistoryTransferClaimRequest:
       type: object
       required: [device_id, verifier]
@@ -31023,10 +31297,26 @@ components:
       properties:
         caption_job:
           $ref: "#/components/schemas/CaptionJob"
+    SignUploadPartRequest:
+      type: object
+      required: [sha256]
+      properties:
+        sha256:
+          type: string
+          pattern: '^[A-Za-z0-9+/]{43}=$'
+          description: Standard padded base64 encoding of the 32-byte SHA-256 digest.
+    SignUploadPartResponse:
+      type: object
+      required: [url]
+      properties:
+        url: {type: string, format: uri}
     CreateUploadSessionRequest:
       type: object
       required: [size, filename]
       properties:
+        direct_upload:
+          type: boolean
+          description: Request direct multipart transfer when available. Check the response before sending bytes.
         size:
           type: integer
           format: int64
@@ -31054,6 +31344,9 @@ components:
       description: The opened resumable upload session.
       required: [upload_id, chunk_size, total_chunks, size, expires_at]
       properties:
+        direct_upload:
+          type: boolean
+          description: When true, sign each part with signUploadPart. Otherwise PUT chunks to the API.
         upload_id:
           type: string
           format: uuid
@@ -31091,6 +31384,9 @@ components:
         - expires_at
         - failure_reason
       properties:
+        direct_upload:
+          type: boolean
+          description: When true, resume with signUploadPart for each missing chunk.
         upload_id:
           type: string
           format: uuid

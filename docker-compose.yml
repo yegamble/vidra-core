@@ -564,6 +564,7 @@ x-api-env: &api-env
   STORAGE_S3_REGION: ${STORAGE_S3_REGION:-}
   STORAGE_S3_USE_SSL: ${STORAGE_S3_USE_SSL:-true}
   STORAGE_S3_FORCE_PATH_STYLE: ${STORAGE_S3_FORCE_PATH_STYLE:-false}
+  STORAGE_S3_DIRECT_UPLOADS: ${STORAGE_S3_DIRECT_UPLOADS:-false}
   # THE SECOND STORE a migration campaign copies media INTO (vidra-core
   # docs/operations.md, "Moving the media store"). Empty — the default — means
   # the feature is OFF: no target backend is built, the copy and sweep workers
@@ -1293,7 +1294,7 @@ services:
   # required by tests. otel-collector receives OTLP from the api and forwards to
   # jaeger; browse traces at http://localhost:16686.
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     profiles: ["otel"]
     command: ["--config=/etc/otel-collector.yaml"]
     volumes:

@@ -155,6 +155,18 @@ func (f *ownershipFakeRepo) AcceptVideoOwnershipChange(_ context.Context, a sqlc
 	return sqlcgen.AcceptVideoOwnershipChangeRow{}, pgx.ErrNoRows
 }
 
+func (f *ownershipFakeRepo) MoveVideoDirectly(ctx context.Context, id, from, dest, owner uuid.UUID) error {
+	v, ok := f.v.videos[id]
+	ch, found := f.v.channelByID(dest)
+	if !ok || !found || v.ChannelID != from || ch.OwnerID != owner || v.OwnerID == owner || f.inFlight(id) {
+		return pgx.ErrNoRows
+	}
+	v.ChannelID, v.OwnerID = ch.ID, ch.OwnerID
+	f.v.videos[id] = v
+	_, err := f.ExpireStaleVideoOwnershipChanges(ctx, sqlcgen.ExpireStaleVideoOwnershipChangesParams{VideoID: id})
+	return err
+}
+
 func (f *ownershipFakeRepo) RefuseVideoOwnershipChange(_ context.Context, a sqlcgen.RefuseVideoOwnershipChangeParams) (int64, error) {
 	for i, r := range f.rows {
 		if r.ID == a.ID && r.NextOwnerID == a.NextOwnerID && r.Status == "pending" {

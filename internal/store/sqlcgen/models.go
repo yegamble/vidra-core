@@ -356,6 +356,22 @@ type E2eeOneTimeKey struct {
 	CreatedAt time.Time          `json:"created_at"`
 }
 
+type E2eeRecovery struct {
+	UserID     uuid.UUID `json:"user_id"`
+	PublicKey  string    `json:"public_key"`
+	WrappedKey string    `json:"wrapped_key"`
+	Archive    string    `json:"archive"`
+}
+
+type E2eeRecoveryItem struct {
+	UserID         uuid.UUID `json:"user_id"`
+	ID             uuid.UUID `json:"id"`
+	ConversationID uuid.UUID `json:"conversation_id"`
+	SenderID       uuid.UUID `json:"sender_id"`
+	CreatedAt      time.Time `json:"created_at"`
+	Ciphertext     string    `json:"ciphertext"`
+}
+
 type EmailChangeRequest struct {
 	ID        uuid.UUID          `json:"id"`
 	UserID    uuid.UUID          `json:"user_id"`
@@ -1414,6 +1430,8 @@ type UploadSession struct {
 	FileFingerprint string    `json:"file_fingerprint"`
 	Purpose         string    `json:"purpose"`
 	FailureReason   string    `json:"failure_reason"`
+	S3UploadID      string    `json:"s3_upload_id"`
+	S3Checksum      string    `json:"s3_checksum"`
 }
 
 type UploadUsageEvent struct {

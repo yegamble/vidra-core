@@ -2408,6 +2408,9 @@ func (s *Service) OriginalFileKey(ctx context.Context, videoID uuid.UUID) (strin
 // UpdateInput is a partial video update: nil fields are left unchanged. Privacy,
 // when set, is already validated by the HTTP layer.
 type UpdateInput struct {
+	// FromChannelID records the source authorized by the HTTP layer.
+	FromChannelID uuid.UUID
+
 	// ChannelID: nil leaves the video where it is; a non-nil id MOVES it to that
 	// channel (T20). The service does not authorize the target — the HTTP layer
 	// has already proven the actor manages both channels.
@@ -2491,6 +2494,9 @@ func (s *Service) UpdateForActor(ctx context.Context, actorID, id uuid.UUID, in 
 	// only in the handler, so no caller can route around it. A same-owner move
 	// also leaves storage quota where it was (the owner is unchanged), so no
 	// quota re-check is needed.
+	if in.ChannelID != nil && in.FromChannelID != uuid.Nil && in.FromChannelID != v.ChannelID {
+		return sqlcgen.Video{}, ErrMoveRefused
+	}
 	moved := in.ChannelID != nil && *in.ChannelID != v.ChannelID
 	if moved {
 		target, terr := s.repo.GetChannelByID(ctx, *in.ChannelID)
@@ -2526,10 +2532,14 @@ func (s *Service) UpdateForActor(ctx context.Context, actorID, id uuid.UUID, in 
 		CommentsPolicy:  in.CommentsPolicy,
 		DownloadEnabled: in.DownloadEnabled,
 		ChannelID:       pgconv.UUIDPtr(in.ChannelID),
+		FromChannelID:   v.ChannelID,
 
 		OriginallyPublishedAt: timestamptz(in.OriginallyPublishedAt),
 		PublishAfterTranscode: in.PublishAfterTranscode,
 	})
+	if in.ChannelID != nil && errors.Is(err, pgx.ErrNoRows) {
+		return sqlcgen.Video{}, ErrMoveRefused
+	}
 	if err != nil {
 		return sqlcgen.Video{}, err
 	}

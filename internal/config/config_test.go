@@ -212,6 +212,7 @@ func setS3Env(t *testing.T) {
 
 func TestStorageS3ValidConfig(t *testing.T) {
 	setS3Env(t)
+	t.Setenv("STORAGE_S3_DIRECT_UPLOADS", "true")
 	t.Setenv("STORAGE_S3_USE_SSL", "false")
 	t.Setenv("STORAGE_S3_FORCE_PATH_STYLE", "true")
 	t.Setenv("STORAGE_S3_REGION", "us-east-1")
@@ -221,6 +222,9 @@ func TestStorageS3ValidConfig(t *testing.T) {
 	}
 	if cfg.StorageBackend != "s3" {
 		t.Errorf("StorageBackend = %q, want s3", cfg.StorageBackend)
+	}
+	if !cfg.StorageS3DirectUploads {
+		t.Error("direct upload opt-in ignored")
 	}
 	if cfg.StorageS3Endpoint != "minio:9000" || cfg.StorageS3Bucket != "vidra-media" {
 		t.Errorf("endpoint/bucket = %q/%q, want minio:9000/vidra-media", cfg.StorageS3Endpoint, cfg.StorageS3Bucket)
@@ -244,6 +248,9 @@ func TestStorageS3SecureDefaults(t *testing.T) {
 	}
 	if !cfg.StorageS3UseSSL {
 		t.Error("StorageS3UseSSL default = false, want true (secure default)")
+	}
+	if cfg.StorageS3DirectUploads {
+		t.Error("direct uploads must require explicit opt-in")
 	}
 	if cfg.StorageS3ForcePathStyle {
 		t.Error("StorageS3ForcePathStyle default = true, want false")

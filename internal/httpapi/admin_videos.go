@@ -404,3 +404,88 @@ func (s *Server) handleRejectQuarantinedVideo(c *echo.Context) error {
 	})
 	return c.NoContent(http.StatusNoContent)
 }
+
+type moveTarget struct {
+	ID          uuid.UUID `json:"id"`
+	OwnerID     uuid.UUID `json:"owner_id"`
+	Handle      string    `json:"handle"`
+	DisplayName string    `json:"display_name"`
+}
+
+type videoMoveTargets struct {
+	ChannelID uuid.UUID    `json:"channel_id"`
+	Channels  []moveTarget `json:"channels"`
+}
+
+// A private account may have no public profile. Look up the current owner
+// or the selected recipient and return only the channels the picker needs.
+func (s *Server) handleVideoMoveTargets(c *echo.Context) error {
+	id, err := pathUUID(c, "id", "video not found")
+	if err != nil {
+		return err
+	}
+	ctx := c.Request().Context()
+	v, err := s.videosvc.GetByID(ctx, id)
+	if err != nil {
+		return videoError(err)
+	}
+	owner := v.OwnerID
+	if c.QueryParams().Has("username") {
+		owner, err = s.videosvc.MoveRecipient(ctx, owner, c.QueryParam("username"))
+		if err != nil {
+			return ownershipError(err)
+		}
+	}
+	channels, err := s.channelsvc.ListOwn(ctx, owner)
+	if err != nil {
+		return err
+	}
+	targets := make([]moveTarget, 0, len(channels))
+	for _, ch := range channels {
+		targets = append(targets, moveTarget{ID: ch.ID, OwnerID: ch.OwnerID, Handle: ch.Handle, DisplayName: ch.DisplayName})
+	}
+	return c.JSON(http.StatusOK, videoMoveTargets{v.ChannelID, targets})
+}
+
+type directVideoMoveRequest struct {
+	Username      string `json:"username"`
+	FromChannelID string `json:"from_channel_id"`
+	ChannelID     string `json:"channel_id"`
+}
+
+func (r directVideoMoveRequest) Validate() []FieldError {
+	errs := giveOwnershipRequest{Username: r.Username}.Validate()
+	if _, err := uuid.Parse(r.FromChannelID); err != nil {
+		errs = append(errs, FieldError{Field: "from_channel_id", Message: "must be a channel id"})
+	}
+	return append(errs, acceptOwnershipRequest{ChannelID: r.ChannelID}.Validate()...)
+}
+
+func (s *Server) handleDirectVideoMove(c *echo.Context) error {
+	actor, _, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	id, err := pathUUID(c, "id", "video not found")
+	if err != nil {
+		return err
+	}
+	var in directVideoMoveRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	from, to := uuid.MustParse(in.FromChannelID), uuid.MustParse(in.ChannelID)
+	err = s.videosvc.MoveDirectly(c.Request().Context(), id, from, to, in.Username, s.checkUploadQuotas)
+	if errors.Is(err, video.ErrOwnershipStale) {
+		return echo.NewHTTPError(http.StatusConflict, "the video or destination changed; reload and try again")
+	}
+	if err != nil {
+		return ownershipError(err)
+	}
+	s.auditEvent(c, audit.Event{
+		Action: observability.ActionVideoMove, Result: observability.ResultSuccess,
+		ActorID: actor.String(), ResourceType: "video", ResourceID: id.String(),
+		Reason: "direct from=" + from.String() + " to=" + to.String(),
+	})
+	return c.NoContent(http.StatusNoContent)
+}

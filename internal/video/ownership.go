@@ -48,8 +48,9 @@ var (
 )
 
 // OwnershipRepository is the data access for ownership change requests.
-// *sqlcgen.Queries satisfies it.
+// The store wrapper serializes acceptance and staff moves with media writes.
 type OwnershipRepository interface {
+	MoveVideoDirectly(ctx context.Context, videoID, fromChannelID, channelID, nextOwnerID uuid.UUID) error
 	ResolveOwnershipRecipient(ctx context.Context, arg sqlcgen.ResolveOwnershipRecipientParams) (sqlcgen.ResolveOwnershipRecipientRow, error)
 	CreateVideoOwnershipChange(ctx context.Context, arg sqlcgen.CreateVideoOwnershipChangeParams) (sqlcgen.VideoOwnershipChange, error)
 	ExpireStaleVideoOwnershipChanges(ctx context.Context, arg sqlcgen.ExpireStaleVideoOwnershipChangesParams) (int64, error)
@@ -63,6 +64,58 @@ type OwnershipRepository interface {
 	RefuseVideoOwnershipChange(ctx context.Context, arg sqlcgen.RefuseVideoOwnershipChangeParams) (int64, error)
 	SumVideoStorageUsage(ctx context.Context, videoID uuid.UUID) (int64, error)
 	VideoMediaWorkInFlight(ctx context.Context, videoID uuid.UUID) (bool, error)
+}
+
+// MoveRecipient resolves the account for the staff picker and again on write.
+// The selected channel must still belong to that account at commit time.
+func (s *Service) MoveRecipient(ctx context.Context, ownerID uuid.UUID, username string) (uuid.UUID, error) {
+	if s.own == nil {
+		return uuid.Nil, ErrOwnershipUnavailable
+	}
+	to, err := s.own.ResolveOwnershipRecipient(ctx, sqlcgen.ResolveOwnershipRecipientParams{
+		InitiatorID: ownerID, Username: strings.TrimSpace(username),
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && to.ID == ownerID) {
+		return uuid.Nil, ErrRecipientNotFound
+	}
+	return to.ID, err
+}
+
+// MoveDirectly is reserved for the staff route. It bypasses the offer, while
+// retaining media and quota checks on the receiving account.
+func (s *Service) MoveDirectly(ctx context.Context, id, from, channelID uuid.UUID, username string, fits func(context.Context, uuid.UUID, int64) error) error {
+	v, err := s.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if v.ChannelID != from {
+		return ErrOwnershipStale
+	}
+	to, err := s.MoveRecipient(ctx, v.OwnerID, username)
+	if err != nil {
+		return err
+	}
+	if target, err := s.repo.GetChannelByID(ctx, channelID); err != nil || target.OwnerID != to {
+		return ErrMoveRefused
+	}
+	if err := s.readyForTransfer(ctx, v); err != nil {
+		return err
+	}
+	size, err := s.own.SumVideoStorageUsage(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := fits(ctx, to, size); err != nil {
+		return err
+	}
+	if err := s.own.MoveVideoDirectly(ctx, id, from, channelID, to); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrOwnershipStale
+		}
+		return err
+	}
+	s.fireUpdateHooks(ctx, v, true)
+	return nil
 }
 
 const (
@@ -109,17 +162,15 @@ func (s *Service) readyForTransfer(ctx context.Context, v sqlcgen.GetVideoByIDRo
 	return nil
 }
 
-// GiveOwnership offers videoID to the local account named username. Only the
-// video's owner may: an editor collaborator or staff member manages the video
-// but cannot give it away (no actor class is exempt, as with moves; PeerTube
-// also lets staff give). It returns the pending request and whether the
-// recipient should be notified — false when they muted the giver: the request
-// stands, the push does not.
+// GiveOwnership lets the owner or a moderator/admin offer a video. The
+// initiator stored on the request must remain the video owner: acceptance,
+// stale-offer checks, blocks and the refusal cooldown all use that identity.
+// Staff act on their behalf, but cannot offer another user's video to themselves.
 //
 // Every check that does not depend on the recipient runs BEFORE the username
 // is resolved, and every ineligible recipient answers ErrRecipientNotFound,
 // so no answer reveals more about an account than "can receive videos".
-func (s *Service) GiveOwnership(ctx context.Context, actorID, videoID uuid.UUID, username string) (sqlcgen.VideoOwnershipChange, bool, error) {
+func (s *Service) GiveOwnership(ctx context.Context, actorID, videoID uuid.UUID, username string, staff bool) (sqlcgen.VideoOwnershipChange, bool, error) {
 	if s.own == nil {
 		return sqlcgen.VideoOwnershipChange{}, false, ErrOwnershipUnavailable
 	}
@@ -127,7 +178,7 @@ func (s *Service) GiveOwnership(ctx context.Context, actorID, videoID uuid.UUID,
 	if err != nil {
 		return sqlcgen.VideoOwnershipChange{}, false, err
 	}
-	if v.OwnerID != actorID {
+	if v.OwnerID != actorID && !staff {
 		return sqlcgen.VideoOwnershipChange{}, false, ErrForbidden
 	}
 	if err := s.readyForTransfer(ctx, v); err != nil {
@@ -146,7 +197,7 @@ func (s *Service) GiveOwnership(ctx context.Context, actorID, videoID uuid.UUID,
 		return sqlcgen.VideoOwnershipChange{}, false, ErrOwnershipPending
 	}
 	to, err := s.own.ResolveOwnershipRecipient(ctx, sqlcgen.ResolveOwnershipRecipientParams{
-		InitiatorID: actorID, Username: strings.TrimSpace(username),
+		InitiatorID: v.OwnerID, Username: strings.TrimSpace(username),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sqlcgen.VideoOwnershipChange{}, false, ErrRecipientNotFound
@@ -154,18 +205,32 @@ func (s *Service) GiveOwnership(ctx context.Context, actorID, videoID uuid.UUID,
 	if err != nil {
 		return sqlcgen.VideoOwnershipChange{}, false, err
 	}
-	if to.ID == actorID {
+	if to.ID == actorID || to.ID == v.OwnerID {
 		return sqlcgen.VideoOwnershipChange{}, false, ErrRecipientNotFound
 	}
+	// Honor blocks and mutes involving the actual sender too. Resolve the
+	// same account again so a concurrent rename cannot mix two identities.
+	if actorID != v.OwnerID {
+		recipient, err := s.own.ResolveOwnershipRecipient(ctx, sqlcgen.ResolveOwnershipRecipientParams{
+			InitiatorID: actorID, Username: strings.TrimSpace(username),
+		})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && recipient.ID != to.ID) {
+			return sqlcgen.VideoOwnershipChange{}, false, ErrRecipientNotFound
+		}
+		if err != nil {
+			return sqlcgen.VideoOwnershipChange{}, false, err
+		}
+		to.MutedInitiator = to.MutedInitiator || recipient.MutedInitiator
+	}
 	if cooling, err := s.own.HasRecentOwnershipRefusal(ctx, sqlcgen.HasRecentOwnershipRefusalParams{
-		InitiatorID: actorID, NextOwnerID: to.ID, RefusedAfter: time.Now().Add(-OwnershipRefusalCooldown),
+		InitiatorID: v.OwnerID, NextOwnerID: to.ID, RefusedAfter: time.Now().Add(-OwnershipRefusalCooldown),
 	}); err != nil {
 		return sqlcgen.VideoOwnershipChange{}, false, err
 	} else if cooling {
 		return sqlcgen.VideoOwnershipChange{}, false, ErrOwnershipCooldown
 	}
 	oc, err := s.own.CreateVideoOwnershipChange(ctx, sqlcgen.CreateVideoOwnershipChangeParams{
-		VideoID: videoID, InitiatorID: actorID, NextOwnerID: to.ID, VideoTitle: v.Title,
+		VideoID: videoID, InitiatorID: v.OwnerID, NextOwnerID: to.ID, VideoTitle: v.Title,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sqlcgen.VideoOwnershipChange{}, false, ErrOwnershipPending
@@ -286,15 +351,21 @@ func (s *Service) RefuseOwnershipChange(ctx context.Context, actorID, changeID u
 	return nil
 }
 
-// CancelOwnershipChange withdraws the caller's pending offer of videoID.
-// ErrOwnershipNotFound when there is none — whether the video is unknown, not
-// theirs, or has no pending offer from them.
-func (s *Service) CancelOwnershipChange(ctx context.Context, actorID, videoID uuid.UUID) error {
+// CancelOwnershipChange lets the owner or staff withdraw the owner's offer.
+// A caller without permission gets the same answer as a missing offer.
+func (s *Service) CancelOwnershipChange(ctx context.Context, actorID, videoID uuid.UUID, staff bool) error {
 	if s.own == nil {
 		return ErrOwnershipUnavailable
 	}
+	v, err := s.GetByID(ctx, videoID)
+	if errors.Is(err, ErrNotFound) || (err == nil && v.OwnerID != actorID && !staff) {
+		return ErrOwnershipNotFound
+	}
+	if err != nil {
+		return err
+	}
 	n, err := s.own.CancelVideoOwnershipChange(ctx, sqlcgen.CancelVideoOwnershipChangeParams{
-		VideoID: videoID, InitiatorID: actorID,
+		VideoID: videoID, InitiatorID: v.OwnerID,
 	})
 	if err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
 
+	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/observability"
 	"github.com/vidra/vidra-core/internal/video"
 )
@@ -29,11 +30,9 @@ func (r giveOwnershipRequest) Validate() []FieldError {
 	return nil
 }
 
-// handleGiveVideoOwnership: POST /videos/{id}/give-ownership. Owner only; an
-// unknown and an ineligible recipient (the giver included) answer the same 404. 204 on success, and
-// the recipient is notified (best-effort) unless they muted the giver.
+// Offers never move the video directly. Only the recipient can accept.
 func (s *Server) handleGiveVideoOwnership(c *echo.Context) error {
-	userID, _, err := mustPrincipal(c)
+	userID, role, err := mustPrincipal(c)
 	if err != nil {
 		return err
 	}
@@ -46,10 +45,15 @@ func (s *Server) handleGiveVideoOwnership(c *echo.Context) error {
 		return err
 	}
 	ctx := c.Request().Context()
-	oc, notify, err := s.videosvc.GiveOwnership(ctx, userID, id, in.Username)
+	oc, notify, err := s.videosvc.GiveOwnership(ctx, userID, id, in.Username, isStaff(role))
 	if err != nil {
 		return ownershipError(err)
 	}
+	s.auditEvent(c, audit.Event{
+		Action: observability.ActionVideoOffer, Result: observability.ResultSuccess,
+		ActorID: userID.String(), ResourceType: "video", ResourceID: id.String(),
+		Reason: "owner=" + oc.InitiatorID.String() + " request=" + oc.ID.String(),
+	})
 	if notify && s.notifsvc != nil {
 		if nerr := s.notifsvc.NotifyVideoOwnershipRequest(ctx, oc.NextOwnerID, userID); nerr != nil {
 			s.logger.WarnContext(ctx, "notify video ownership request failed", "error", nerr, "video_id", id)
@@ -58,11 +62,8 @@ func (s *Server) handleGiveVideoOwnership(c *echo.Context) error {
 	return c.NoContent(http.StatusNoContent)
 }
 
-// handleCancelVideoOwnership: DELETE /videos/{id}/give-ownership — the giver
-// withdraws their pending offer. Anything else (no such video, not theirs, no
-// pending offer from them) is the same 404.
 func (s *Server) handleCancelVideoOwnership(c *echo.Context) error {
-	userID, _, err := mustPrincipal(c)
+	userID, role, err := mustPrincipal(c)
 	if err != nil {
 		return err
 	}
@@ -70,9 +71,13 @@ func (s *Server) handleCancelVideoOwnership(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := s.videosvc.CancelOwnershipChange(c.Request().Context(), userID, id); err != nil {
+	if err := s.videosvc.CancelOwnershipChange(c.Request().Context(), userID, id, isStaff(role)); err != nil {
 		return ownershipError(err)
 	}
+	s.auditEvent(c, audit.Event{
+		Action: observability.ActionVideoWithdraw, Result: observability.ResultSuccess,
+		ActorID: userID.String(), ResourceType: "video", ResourceID: id.String(),
+	})
 	return c.NoContent(http.StatusNoContent)
 }
 
@@ -191,7 +196,7 @@ func ownershipError(err error) error {
 	case errors.Is(err, video.ErrNotSettled):
 		return echo.NewHTTPError(http.StatusConflict, "the video is still uploading or processing")
 	case errors.Is(err, video.ErrOwnershipCooldown):
-		return echo.NewHTTPError(http.StatusConflict, "an offer from you to this user ended recently; try again later")
+		return echo.NewHTTPError(http.StatusConflict, "an offer from this owner to this user ended recently. Try again later")
 	case errors.Is(err, video.ErrOwnershipNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, "ownership change not found")
 	case errors.Is(err, video.ErrOwnershipAnswered):

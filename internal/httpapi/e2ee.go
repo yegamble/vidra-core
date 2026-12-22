@@ -353,7 +353,7 @@ func (s *Server) sendEncryptedMessage(c *echo.Context, userID, convID uuid.UUID,
 		})
 	}
 	ctx := c.Request().Context()
-	res, err := s.e2eesvc.Send(ctx, userID, convID, senderDeviceID, envelopes, in.ExpiresInSeconds)
+	res, err := s.e2eesvc.SendWithRecovery(ctx, userID, convID, senderDeviceID, envelopes, in.ExpiresInSeconds, in.SenderRecovery, in.RecipientRecovery)
 	if err != nil {
 		if herr := e2eeError(err); herr != nil {
 			return herr
@@ -473,4 +473,56 @@ func (s *Server) historyTransfer(claim bool) echo.HandlerFunc {
 		}
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "history transfer unavailable")
 	}
+}
+
+func (s *Server) handleRecovery(c *echo.Context) error {
+	c.Response().Header().Set("Cache-Control", "no-store")
+	user, _, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	var in e2ee.RecoveryRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	out, err := s.e2eesvc.Recovery(c.Request().Context(), user, in)
+	if err == nil {
+		return c.JSON(http.StatusOK, out)
+	}
+	if herr := e2eeError(err); herr != nil {
+		return herr
+	}
+	if errors.Is(err, e2ee.ErrHistoryMissing) {
+		return echo.NewHTTPError(http.StatusNotFound, "no message backup")
+	}
+	if errors.Is(err, e2ee.ErrRecoveryExists) {
+		return echo.NewHTTPError(http.StatusConflict, "message backup already configured")
+	}
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "recovery unavailable")
+}
+
+func (s *Server) handleHistorySync(c *echo.Context) error {
+	c.Response().Header().Set("Cache-Control", "no-store")
+	user, _, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	var in e2ee.HistorySyncRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	out, err := s.e2eesvc.SyncHistory(c.Request().Context(), user, in)
+	if err == nil {
+		return c.JSON(http.StatusOK, out)
+	}
+	if herr := e2eeError(err); herr != nil {
+		return herr
+	}
+	if errors.Is(err, e2ee.ErrRecoveryExists) {
+		return c.JSON(http.StatusOK, out)
+	}
+	if errors.Is(err, e2ee.ErrSyncConflict) {
+		return echo.NewHTTPError(http.StatusConflict, "history sync request no longer pending")
+	}
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "history sync unavailable")
 }

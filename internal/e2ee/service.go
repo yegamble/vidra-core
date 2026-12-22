@@ -567,6 +567,17 @@ func (s *Service) ClaimKeys(ctx context.Context, callerID, userID uuid.UUID) ([]
 // recipient device must belong to a participant of this conversation.
 // expiresInSeconds (optional) bounds 30s–90d and stamps expires_at.
 func (s *Service) Send(ctx context.Context, meID, conversationID, senderDeviceID uuid.UUID, envelopes []Envelope, expiresInSeconds *int64) (SendResult, error) {
+	return s.SendWithRecovery(ctx, meID, conversationID, senderDeviceID, envelopes, expiresInSeconds, "", "")
+}
+
+// SendWithRecovery attaches at most one encrypted copy per enrolled owner.
+// Only the first envelope carries them into the atomic insert, regardless of fan-out.
+func (s *Service) SendWithRecovery(ctx context.Context, meID, conversationID, senderDeviceID uuid.UUID, envelopes []Envelope, expiresInSeconds *int64, mine, peer string) (SendResult, error) {
+	for _, cipher := range []string{mine, peer} {
+		if cipher != "" && (expiresInSeconds != nil || !opaque(cipher, MaxCiphertextBytes)) {
+			return SendResult{}, &InvalidError{Reason: "invalid recovery copy"}
+		}
+	}
 	encrypted, err := s.ConversationEncrypted(ctx, meID, conversationID)
 	if err != nil {
 		return SendResult{}, err
@@ -641,11 +652,13 @@ func (s *Service) Send(ctx context.Context, meID, conversationID, senderDeviceID
 			RecipientDeviceID: env.RecipientDeviceID,
 			MessageType:       env.MessageType,
 			Ciphertext:        env.Ciphertext,
-			ExpiresAt:         expiresAt,
+			SenderRecovery:    mine, RecipientRecovery: peer,
+			ExpiresAt: expiresAt,
 		})
 		if err != nil {
 			return SendResult{}, err
 		}
+		mine, peer = "", ""
 		createdAt = row.CreatedAt
 	}
 	// Sending proves the device is alive; bump the conversation so it sorts to

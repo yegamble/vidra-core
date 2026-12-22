@@ -299,6 +299,11 @@ func (s *Service) ActiveSessionsForUser(ctx context.Context, userID uuid.UUID, f
 	}
 	out := make([]ActiveUpload, 0, len(rows))
 	for _, r := range rows {
+		if b, ok := s.blobs.(multipartStoreAPI); ok && r.S3UploadID != "" {
+			if parts, err := b.MultipartParts(ctx, multipartKey(r.ID), r.S3UploadID); err == nil {
+				r.ReceivedChunks = int64(len(parts))
+			}
+		}
 		out = append(out, ActiveUpload{
 			ID:              r.ID,
 			VideoID:         r.VideoID,
@@ -335,7 +340,7 @@ func (s *Service) PutChunk(ctx context.Context, uploadID, userID uuid.UUID, n in
 	if err != nil {
 		return Status{}, err
 	}
-	if sess.State != StateActive {
+	if sess.State != StateActive || sess.S3UploadID != "" {
 		return Status{}, ErrNotActive
 	}
 	expected, ok := chunkExpectedSize(sess.TotalSize, sess.ChunkSize, n)
@@ -390,6 +395,9 @@ func (s *Service) StatusFor(ctx context.Context, uploadID, userID uuid.UUID) (St
 
 // buildStatus reads the chunk ledger and packages it as a Status.
 func (s *Service) buildStatus(ctx context.Context, sess sqlcgen.UploadSession) (Status, error) {
+	if sess.S3UploadID != "" {
+		return s.directStatus(ctx, sess)
+	}
 	rows, err := s.repo.ListUploadChunks(ctx, sess.ID)
 	if err != nil {
 		return Status{}, err
@@ -410,9 +418,9 @@ func (s *Service) buildStatus(ctx context.Context, sess sqlcgen.UploadSession) (
 
 // ValidateComplete is the CHEAP half of completion, and the only half that runs
 // inside the request: it enforces ownership, that the session is still active,
-// and that every chunk has landed at its required size — three indexed reads, no
-// object-storage traffic at all. The caller then enqueues a finalize job and
-// answers 202.
+// and that every chunk has landed at its required size. Direct sessions use
+// ListParts in place of the database chunk ledger. Both read only metadata.
+// The caller then enqueues a finalize job and answers 202.
 //
 // The expensive half (assembling the chunks back out of storage, re-uploading
 // the assembled file while hashing it, probing and decoding it) is Assemble +
@@ -459,6 +467,10 @@ func (s *Service) Assemble(ctx context.Context, uploadID uuid.UUID) (sqlcgen.Upl
 	if !Finalizing(sess.State) {
 		return sqlcgen.UploadSession{}, nil, ErrNotActive
 	}
+	if sess.S3UploadID != "" {
+		reader, err := s.openMultipart(ctx, sess)
+		return sess, reader, err
+	}
 	if err := s.checkChunksComplete(ctx, sess); err != nil {
 		return sqlcgen.UploadSession{}, nil, err
 	}
@@ -469,6 +481,16 @@ func (s *Service) Assemble(ctx context.Context, uploadID uuid.UUID) (sqlcgen.Upl
 // checkChunksComplete reports ErrIncomplete unless every chunk index the session
 // expects has landed at exactly its required size.
 func (s *Service) checkChunksComplete(ctx context.Context, sess sqlcgen.UploadSession) error {
+	if sess.S3UploadID != "" {
+		st, err := s.directStatus(ctx, sess)
+		if err != nil {
+			return err
+		}
+		if len(st.ReceivedChunks) != st.TotalChunks || st.BytesReceived != sess.TotalSize {
+			return ErrIncomplete
+		}
+		return nil
+	}
 	rows, err := s.repo.ListUploadChunks(ctx, sess.ID)
 	if err != nil {
 		return err
@@ -600,6 +622,11 @@ func (s *Service) Sweep(ctx context.Context, limit int) (int, error) {
 
 // deleteChunks best-effort removes all chunk blobs under a session's prefix.
 func (s *Service) deleteChunks(ctx context.Context, uploadID uuid.UUID) {
+	if b, ok := s.blobs.(multipartStoreAPI); ok {
+		if sess, err := s.repo.GetUploadSession(ctx, uploadID); err == nil && sess.S3UploadID != "" {
+			_ = b.AbortMultipart(ctx, multipartKey(uploadID), sess.S3UploadID)
+		}
+	}
 	pd, ok := s.blobs.(storage.PrefixDeleter)
 	if !ok {
 		return

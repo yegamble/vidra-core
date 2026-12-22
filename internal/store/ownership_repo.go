@@ -3,12 +3,14 @@ package store
 import (
 	"context"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
 // OwnershipRepo is the video service's ownership-change repository: the sqlc
-// queries, except that AcceptVideoOwnershipChange runs under the video's row
-// lock.
+// queries, with both acceptance and direct transfers under the video row lock.
 type OwnershipRepo struct {
 	*sqlcgen.Queries
 	s *Store
@@ -44,4 +46,31 @@ func (r *OwnershipRepo) AcceptVideoOwnershipChange(ctx context.Context, arg sqlc
 		return sqlcgen.AcceptVideoOwnershipChangeRow{}, err
 	}
 	return row, tx.Commit(ctx)
+}
+
+// MoveVideoDirectly uses the same lock order as acceptance. Recheck media
+// work in a fresh snapshot after waiting for any upload or replacement.
+func (r *OwnershipRepo) MoveVideoDirectly(ctx context.Context, videoID, fromChannelID, channelID, nextOwnerID uuid.UUID) error {
+	tx, err := r.s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := r.Queries.WithTx(tx)
+	if _, err := q.LockVideoForDirectMove(ctx, videoID); err != nil {
+		return err
+	}
+	busy, err := q.VideoMediaWorkInFlight(ctx, videoID)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return pgx.ErrNoRows
+	}
+	if _, err := q.ApplyDirectVideoMove(ctx, sqlcgen.ApplyDirectVideoMoveParams{
+		VideoID: videoID, FromChannelID: fromChannelID, ChannelID: channelID, NextOwnerID: nextOwnerID,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
