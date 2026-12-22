@@ -38,98 +38,136 @@ RETURNING id, video_id, user_id, body, created_at, updated_at, parent_id,
 -- account that viewer has muted OR blocked are hidden (§13), and remote
 -- comments from instances that viewer muted are hidden too (§8); when NULL
 -- (anonymous), only the admin instance blocklist filters (it hides for
--- everyone).
+-- everyone). The per-remote-ACCOUNT block applies retroactively through
+-- remote_actor_block_reach (A29 parity, migration 0142), in both of its scopes:
+-- the viewer's own blocks and the admin's instance-wide ones (blocker_id NULL).
+-- Held comments (0161) reach only their author and callers the HTTP layer
+-- marked as reviewers (include_held).
+--
+-- Shape: sorting "pinned first" over the whole thread made a page cost the
+-- thread (a 50k-comment video sorted 50k joined rows to return 20). The pin is
+-- at most one row, so it is read by key; the rest comes off
+-- comments_video_id_created_idx and stops at the page, with limit and offset
+-- shifted by whether the pin is visible to this reader. Authors are joined for
+-- the page only. Mutes and blocks are hashed sets (IS NOT TRUE keeps a remote
+-- comment's NULL user_id visible); the instance predicates are skipped for
+-- local comments, whose remote_actor_url is NULL.
+-- TestCommentPageMatchesTheReferenceStatement holds the result to the previous
+-- single-sort statement, row for row.
+WITH pin AS MATERIALIZED (
+    SELECT c.id
+    FROM videos v
+    JOIN comments c ON c.id = v.pinned_comment_id AND c.video_id = v.id
+    WHERE v.id = sqlc.arg('video_id')
+      AND (c.user_id IN (
+          SELECT m.muted_id FROM muted_accounts m WHERE m.muter_id = sqlc.narg('viewer_id')
+      )) IS NOT TRUE
+      AND (c.user_id IN (
+          SELECT ub.blocked_id FROM user_blocks ub WHERE ub.blocker_id = sqlc.narg('viewer_id')
+      )) IS NOT TRUE
+      AND (c.remote_actor_url IS NULL OR (
+          NOT EXISTS (
+              SELECT 1 FROM remote_actors ra
+              JOIN blocked_instances bi ON bi.domain = ra.domain
+              WHERE ra.actor_url = c.remote_actor_url
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM remote_actors ra
+              JOIN muted_instances mi ON mi.domain = ra.domain
+              WHERE ra.actor_url = c.remote_actor_url AND mi.muter_id = sqlc.narg('viewer_id')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM remote_actor_block_reach rab
+              WHERE (rab.blocker_id = sqlc.narg('viewer_id') OR rab.blocker_id IS NULL)
+                AND rab.actor_url = c.remote_actor_url
+          )
+      ))
+      AND (NOT c.held_for_review
+           OR sqlc.arg('include_held')::boolean
+           OR c.user_id = sqlc.narg('viewer_id'))
+), page AS MATERIALIZED (
+    (SELECT pin.id, true AS pinned FROM pin
+     WHERE sqlc.arg('result_offset')::int = 0 AND sqlc.arg('result_limit')::int > 0)
+    UNION ALL
+    (SELECT c.id, false AS pinned
+     FROM comments c
+     WHERE c.video_id = sqlc.arg('video_id')
+       AND c.id IS DISTINCT FROM (SELECT v.pinned_comment_id FROM videos v WHERE v.id = sqlc.arg('video_id'))
+      AND (c.user_id IN (
+          SELECT m.muted_id FROM muted_accounts m WHERE m.muter_id = sqlc.narg('viewer_id')
+      )) IS NOT TRUE
+      AND (c.user_id IN (
+          SELECT ub.blocked_id FROM user_blocks ub WHERE ub.blocker_id = sqlc.narg('viewer_id')
+      )) IS NOT TRUE
+      AND (c.remote_actor_url IS NULL OR (
+          NOT EXISTS (
+              SELECT 1 FROM remote_actors ra
+              JOIN blocked_instances bi ON bi.domain = ra.domain
+              WHERE ra.actor_url = c.remote_actor_url
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM remote_actors ra
+              JOIN muted_instances mi ON mi.domain = ra.domain
+              WHERE ra.actor_url = c.remote_actor_url AND mi.muter_id = sqlc.narg('viewer_id')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM remote_actor_block_reach rab
+              WHERE (rab.blocker_id = sqlc.narg('viewer_id') OR rab.blocker_id IS NULL)
+                AND rab.actor_url = c.remote_actor_url
+          )
+      ))
+      AND (NOT c.held_for_review
+           OR sqlc.arg('include_held')::boolean
+           OR c.user_id = sqlc.narg('viewer_id'))
+     ORDER BY c.created_at DESC, c.id DESC
+     LIMIT GREATEST(sqlc.arg('result_limit')::int - CASE WHEN sqlc.arg('result_offset')::int = 0 THEN (SELECT count(*) FROM pin) ELSE 0 END, 0)
+     OFFSET GREATEST(sqlc.arg('result_offset')::int - (SELECT count(*) FROM pin), 0))
+)
 SELECT c.id, c.video_id, c.user_id, c.body, c.parent_id, c.created_at, c.updated_at, c.deleted_at, c.hearted,
        c.held_for_review,
-       (c.id IS NOT DISTINCT FROM v.pinned_comment_id)::boolean AS pinned,
+       p.pinned::boolean AS pinned,
        COALESCE(u.username, '')::text AS author_username,
        COALESCE(u.display_name, '')::text AS author_display_name,
        c.remote_actor_url,
        COALESCE(c.remote_author_name, '')::text AS remote_author_name,
        COALESCE(ra.domain, '')::text AS author_domain
-FROM comments c
-JOIN videos v ON v.id = c.video_id
+FROM page p
+JOIN comments c ON c.id = p.id
 LEFT JOIN users u ON u.id = c.user_id
 LEFT JOIN remote_actors ra ON ra.actor_url = c.remote_actor_url
-WHERE c.video_id = $1
-  AND NOT EXISTS (
-      SELECT 1 FROM muted_accounts m
-      WHERE m.muter_id = sqlc.narg('viewer_id') AND m.muted_id = c.user_id
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM user_blocks ub
-      WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.user_id
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM blocked_instances bi WHERE bi.domain = ra.domain
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM muted_instances mi
-      WHERE mi.muter_id = sqlc.narg('viewer_id') AND mi.domain = ra.domain
-  )
-  -- The per-remote-ACCOUNT block, RETROACTIVELY (A29 parity, migration 0142).
-  -- The rehearsal measured the gap here and nowhere else: blocking a remote
-  -- account removed its remote VIDEOS from six viewer-facing queries, and left
-  -- the comments it had already written sitting under the blocker's own video —
-  -- against the settings page's own promise that "their replies stay off your
-  -- videos". Hiding is a READ filter, so an unblock restores the thread exactly.
-  -- remote_actor_block_reach carries both scopes: the viewer's own blocks and
-  -- the admin's instance-wide per-actor blocks (blocker_id NULL, hidden for
-  -- everyone including anonymous readers).
-  AND NOT EXISTS (
-      SELECT 1 FROM remote_actor_block_reach rab
-      WHERE (rab.blocker_id = sqlc.narg('viewer_id') OR rab.blocker_id IS NULL)
-        AND rab.actor_url = c.remote_actor_url
-  )
-  -- Held comments (0161): only their author, and callers the HTTP layer marked
-  -- as reviewers (include_held), see them — in the rows and in the count.
-  AND (NOT c.held_for_review
-       OR sqlc.arg('include_held')::boolean
-       OR c.user_id = sqlc.narg('viewer_id'))
-ORDER BY (c.id IS NOT DISTINCT FROM v.pinned_comment_id) DESC, c.created_at DESC, c.id DESC
-LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
+ORDER BY p.pinned DESC, c.created_at DESC, c.id DESC;
 
 -- name: CountCommentsByVideo :one
 -- How many comments ListCommentsByVideo would return for the same viewer,
--- ignoring pagination. Every mute/block/instance predicate is repeated verbatim:
--- the count is per-VIEWER, so counting the raw comments rows would tell a viewer
--- there are more comments than they can ever page to.
+-- ignoring pagination. The count is per-VIEWER, so counting the raw comments
+-- rows would tell a viewer there are more comments than they can ever page to:
+-- every predicate of the list is repeated here in the same form.
 SELECT count(*)::bigint
 FROM comments c
-JOIN videos v ON v.id = c.video_id
-LEFT JOIN remote_actors ra ON ra.actor_url = c.remote_actor_url
-WHERE c.video_id = $1
-  AND NOT EXISTS (
-      SELECT 1 FROM muted_accounts m
-      WHERE m.muter_id = sqlc.narg('viewer_id') AND m.muted_id = c.user_id
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM user_blocks ub
-      WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.user_id
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM blocked_instances bi WHERE bi.domain = ra.domain
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM muted_instances mi
-      WHERE mi.muter_id = sqlc.narg('viewer_id') AND mi.domain = ra.domain
-  )
-  -- The per-remote-ACCOUNT block, RETROACTIVELY (A29 parity, migration 0142).
-  -- The rehearsal measured the gap here and nowhere else: blocking a remote
-  -- account removed its remote VIDEOS from six viewer-facing queries, and left
-  -- the comments it had already written sitting under the blocker's own video —
-  -- against the settings page's own promise that "their replies stay off your
-  -- videos". Hiding is a READ filter, so an unblock restores the thread exactly.
-  -- remote_actor_block_reach carries both scopes: the viewer's own blocks and
-  -- the admin's instance-wide per-actor blocks (blocker_id NULL, hidden for
-  -- everyone including anonymous readers).
-  AND NOT EXISTS (
-      SELECT 1 FROM remote_actor_block_reach rab
-      WHERE (rab.blocker_id = sqlc.narg('viewer_id') OR rab.blocker_id IS NULL)
-        AND rab.actor_url = c.remote_actor_url
-  )
-  -- Held comments (0161): only their author, and callers the HTTP layer marked
-  -- as reviewers (include_held), see them — in the rows and in the count.
+WHERE c.video_id = sqlc.arg('video_id')
+  AND (c.user_id IN (
+      SELECT m.muted_id FROM muted_accounts m WHERE m.muter_id = sqlc.narg('viewer_id')
+  )) IS NOT TRUE
+  AND (c.user_id IN (
+      SELECT ub.blocked_id FROM user_blocks ub WHERE ub.blocker_id = sqlc.narg('viewer_id')
+  )) IS NOT TRUE
+  AND (c.remote_actor_url IS NULL OR (
+      NOT EXISTS (
+          SELECT 1 FROM remote_actors ra
+          JOIN blocked_instances bi ON bi.domain = ra.domain
+          WHERE ra.actor_url = c.remote_actor_url
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM remote_actors ra
+          JOIN muted_instances mi ON mi.domain = ra.domain
+          WHERE ra.actor_url = c.remote_actor_url AND mi.muter_id = sqlc.narg('viewer_id')
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM remote_actor_block_reach rab
+          WHERE (rab.blocker_id = sqlc.narg('viewer_id') OR rab.blocker_id IS NULL)
+            AND rab.actor_url = c.remote_actor_url
+      )
+  ))
   AND (NOT c.held_for_review
        OR sqlc.arg('include_held')::boolean
        OR c.user_id = sqlc.narg('viewer_id'));
