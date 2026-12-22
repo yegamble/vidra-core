@@ -79,6 +79,7 @@ type Repository interface {
 	UpsertChannelImage(ctx context.Context, arg sqlcgen.UpsertChannelImageParams) (sqlcgen.ChannelImage, error)
 	GetChannelImage(ctx context.Context, arg sqlcgen.GetChannelImageParams) (sqlcgen.ChannelImage, error)
 	DeleteChannelImage(ctx context.Context, arg sqlcgen.DeleteChannelImageParams) (int64, error)
+	ListChannelImageKinds(ctx context.Context, channelIds []uuid.UUID) ([]sqlcgen.ListChannelImageKindsRow, error)
 }
 
 // Mirror is the optional IPFS-mirror hook (fix_plan P19). After an authoritative
@@ -283,6 +284,35 @@ func (s *Service) ChannelImage(ctx context.Context, channelID uuid.UUID, kind st
 func (s *Service) HasChannelImage(ctx context.Context, channelID uuid.UUID, kind string) bool {
 	_, err := s.repo.GetChannelImage(ctx, sqlcgen.GetChannelImageParams{ChannelID: channelID, Kind: kind})
 	return err == nil
+}
+
+// ChannelImageFlags is which of a channel's images are set.
+type ChannelImageFlags struct{ Avatar, Banner bool }
+
+// ChannelImageFlags answers HasChannelImage for both kinds across a whole page
+// of channels in one query. A channel with no image is absent from the map (its
+// zero value is the right answer). Like HasChannelImage, a store failure reads
+// as "not set": the flags decide whether a card draws an image, never access.
+func (s *Service) ChannelImageFlags(ctx context.Context, channelIDs []uuid.UUID) map[uuid.UUID]ChannelImageFlags {
+	out := map[uuid.UUID]ChannelImageFlags{}
+	if len(channelIDs) == 0 {
+		return out
+	}
+	rows, err := s.repo.ListChannelImageKinds(ctx, channelIDs)
+	if err != nil {
+		return out
+	}
+	for _, r := range rows {
+		f := out[r.ChannelID]
+		switch r.Kind {
+		case KindAvatar:
+			f.Avatar = true
+		case KindBanner:
+			f.Banner = true
+		}
+		out[r.ChannelID] = f
+	}
+	return out
 }
 
 // DeleteChannelImage removes a channel's avatar/banner: the row and the stored

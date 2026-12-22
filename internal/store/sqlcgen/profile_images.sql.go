@@ -97,6 +97,41 @@ func (q *Queries) GetUserImage(ctx context.Context, arg GetUserImageParams) (Use
 	return i, err
 }
 
+const listChannelImageKinds = `-- name: ListChannelImageKinds :many
+SELECT channel_id, kind
+FROM channel_images
+WHERE channel_id = ANY($1::uuid[])
+`
+
+type ListChannelImageKindsRow struct {
+	ChannelID uuid.UUID `json:"channel_id"`
+	Kind      string    `json:"kind"`
+}
+
+// Which images a page of channels has, in one round trip: a (channel_id, kind)
+// row per image that exists. A listing asks this once for the page instead of
+// GetChannelImage twice per channel (avatar, banner) — 30 statements for the
+// 15-row FOLLOWING list every signed-in page load requests.
+func (q *Queries) ListChannelImageKinds(ctx context.Context, channelIds []uuid.UUID) ([]ListChannelImageKindsRow, error) {
+	rows, err := q.db.Query(ctx, listChannelImageKinds, channelIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListChannelImageKindsRow
+	for rows.Next() {
+		var i ListChannelImageKindsRow
+		if err := rows.Scan(&i.ChannelID, &i.Kind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertChannelImage = `-- name: UpsertChannelImage :one
 INSERT INTO channel_images (channel_id, kind, storage_key, content_type, size_bytes)
 VALUES ($1, $2, $3, $4, $5)

@@ -281,3 +281,18 @@ func TestImageLookupDoesNotCallAStoreFailureNotFound(t *testing.T) {
 		t.Errorf("failed channel lookup: err = %v, want the failure, not ErrNotFound", err)
 	}
 }
+
+func (f *fakeRepo) ListChannelImageKinds(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListChannelImageKindsRow, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	var out []sqlcgen.ListChannelImageKindsRow
+	for _, id := range ids {
+		for _, kind := range []string{KindAvatar, KindBanner} {
+			if _, ok := f.channels[key(id, kind)]; ok {
+				out = append(out, sqlcgen.ListChannelImageKindsRow{ChannelID: id, Kind: kind})
+			}
+		}
+	}
+	return out, nil
+}

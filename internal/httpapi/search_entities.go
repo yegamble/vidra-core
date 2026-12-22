@@ -7,6 +7,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/vidra/vidra-core/internal/profileimage"
+	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
 // Channel and account search (GET /api/v1/search/channels, /search/accounts).
@@ -91,14 +92,15 @@ func (s *Server) handleSearchChannels(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	views := make([]channelView, 0, len(found))
-	for _, f := range found {
-		// channelViewFor, not newChannelView: the avatar/banner flags are what a
-		// result card renders, and this is the one helper that sets them.
-		// AtprotoActive is deliberately left nil, as it is in every other bulk
-		// listing — it costs a query per row and means nothing on a search card.
-		views = append(views, s.channelViewFor(ctx, f.Channel, f.FollowerCount))
+	chans := make([]sqlcgen.Channel, len(found))
+	for i, f := range found {
+		chans[i] = f.Channel
 	}
+	// channelViewsFor, not newChannelView: the avatar/banner flags are what a
+	// result card renders, and it sets them for the page in one query.
+	// AtprotoActive is deliberately left nil, as it is in every other bulk
+	// listing — it costs a query per row and means nothing on a search card.
+	views := s.channelViewsFor(ctx, chans, func(i int) int64 { return found[i].FollowerCount })
 	return c.JSON(http.StatusOK, channelSearchResponse{Query: q, Channels: views, pageMeta: page.meta(total)})
 }
 

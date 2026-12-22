@@ -185,13 +185,16 @@ func (s *Server) handleListMyChannels(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
-	views := make([]channelView, 0, len(managed))
-	for _, m := range managed {
-		// The follower count rides along on the row now; no per-channel query.
-		view := s.channelViewFor(ctx, m.Channel, m.FollowerCount)
-		view.AtprotoActive = s.atprotoActive(ctx, m.Channel)
-		view.Role = m.Role
-		views = append(views, view)
+	chans := make([]sqlcgen.Channel, len(managed))
+	for i, m := range managed {
+		chans[i] = m.Channel
+	}
+	// The follower count rides along on the row, and the image flags are one
+	// query for the page; no per-channel query for either.
+	views := s.channelViewsFor(ctx, chans, func(i int) int64 { return managed[i].FollowerCount })
+	for i, m := range managed {
+		views[i].AtprotoActive = s.atprotoActive(ctx, m.Channel)
+		views[i].Role = m.Role
 	}
 	return c.JSON(http.StatusOK, channelListResponse{Channels: views, pageMeta: page.meta(total)})
 }
@@ -210,9 +213,14 @@ func (s *Server) handleListFollowedChannels(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
+	chans := make([]sqlcgen.Channel, len(followed))
+	for i, f := range followed {
+		chans[i] = f.Channel
+	}
+	base := s.channelViewsFor(ctx, chans, func(i int) int64 { return followed[i].FollowerCount })
 	views := make([]followedChannelView, 0, len(followed))
-	for _, f := range followed {
-		view := s.channelViewFor(ctx, f.Channel, f.FollowerCount)
+	for i, f := range followed {
+		view := base[i]
 		// Every row here is by definition followed by the caller, so the bell
 		// belongs on it — the FOLLOWING list is where a user manages bells.
 		view.NotificationSetting = f.NotificationSetting
