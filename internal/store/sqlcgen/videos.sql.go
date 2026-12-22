@@ -2628,13 +2628,60 @@ func (q *Queries) ListStuckTranscodingVideos(ctx context.Context, arg ListStuckT
 }
 
 const listSubscriptionVideos = `-- name: ListSubscriptionVideos :many
-SELECT feed.id, feed.remote, feed.channel_id, feed.title, feed.description,
-       feed.privacy, feed.state, feed.created_at, feed.updated_at, feed.views,
-       feed.has_thumbnail, feed.channel_handle, feed.channel_display_name,
-       feed.author_display_name,
-       feed.duration_seconds, feed.domain, feed.watch_url, feed.stream_url,
-       feed.is_sensitive, feed.sensitive_flags, feed.sensitive_reason, feed.listed_at, feed.short_code
-FROM (
+WITH page AS MATERIALIZED (
+    SELECT e.id, e.remote, e.listed_at
+    FROM (
+        SELECT v.id, false AS remote,
+               COALESCE(v.peertube_published_at, v.created_at)::timestamptz AS listed_at
+        FROM channel_follows cf
+        JOIN channels fc ON fc.id = cf.channel_id
+        JOIN videos v ON v.channel_id = fc.id
+        WHERE cf.follower_id = $1
+          AND v.privacy IN ('public', 'internal') AND v.state = 'published'
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (
+              SELECT 1 FROM muted_accounts m
+              WHERE m.muter_id = $1 AND m.muted_id = fc.owner_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM user_blocks ub
+              WHERE ub.blocker_id = $1 AND ub.blocked_id = fc.owner_id
+          )
+        UNION ALL
+        SELECT rv.id, true AS remote,
+               COALESCE(rv.published_at, rv.fetched_at)::timestamptz AS listed_at
+        FROM remote_videos rv
+        JOIN remote_actors ra ON ra.actor_url = rv.remote_actor_url
+        WHERE NOT $2::bool
+          AND EXISTS (
+              SELECT 1 FROM remote_channel_follows rcf
+              WHERE rcf.user_id = $1
+                AND rcf.remote_actor_url = rv.remote_actor_url
+                AND rcf.state = 'accepted'
+          )
+          AND NOT EXISTS (SELECT 1 FROM blocked_instances bi WHERE bi.domain = ra.domain)
+          AND NOT EXISTS (SELECT 1 FROM remote_video_blocks rb WHERE rb.remote_video_id = rv.id)
+          AND NOT EXISTS (
+              SELECT 1 FROM muted_instances mi
+              WHERE mi.muter_id = $1 AND mi.domain = ra.domain
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM remote_actor_block_reach rab
+              WHERE (rab.blocker_id = $1 OR rab.blocker_id IS NULL)
+                AND rab.actor_url = rv.remote_actor_url
+          )
+    ) e
+    ORDER BY e.listed_at DESC, e.id DESC
+    LIMIT $4 OFFSET $3
+)
+SELECT h.id, h.remote, h.channel_id, h.title, h.description,
+       h.privacy, h.state, h.created_at, h.updated_at, h.views,
+       h.has_thumbnail, h.channel_handle, h.channel_display_name,
+       h.author_display_name,
+       h.duration_seconds, h.domain, h.watch_url, h.stream_url,
+       h.is_sensitive, h.sensitive_flags, h.sensitive_reason, h.listed_at, h.short_code
+FROM page p
+CROSS JOIN LATERAL (
     SELECT v.id,
            false AS remote,
            v.channel_id,
@@ -2659,20 +2706,7 @@ FROM (
     JOIN users au ON au.id = c.owner_id
     LEFT JOIN video_view_counts vc ON vc.video_id = v.id
     LEFT JOIN video_metadata vm ON vm.video_id = v.id
-    WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
-      AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
-      AND NOT EXISTS (
-          SELECT 1 FROM muted_accounts m
-          WHERE m.muter_id = $1 AND m.muted_id = c.owner_id
-      )
-      -- §13: owners the follower has BLOCKED are hidden too.
-      AND NOT EXISTS (
-          SELECT 1 FROM user_blocks ub
-          WHERE ub.blocker_id = $1 AND ub.blocked_id = c.owner_id
-      )
-      AND v.channel_id IN (
-          SELECT channel_id FROM channel_follows WHERE follower_id = $1
-      )
+    WHERE NOT p.remote AND v.id = p.id
     UNION ALL
     SELECT rv.id,
            true AS remote,
@@ -2693,43 +2727,9 @@ FROM (
            COALESCE(rv.published_at, rv.fetched_at)::timestamptz AS listed_at, ''::text AS short_code
     FROM remote_videos rv
     JOIN remote_actors ra ON ra.actor_url = rv.remote_actor_url
-    -- local_only is the zero-value-safe polarity: a caller that sets nothing
-    -- (every direct query user) keeps the remote branch.
-    WHERE NOT $2::bool
-      AND EXISTS (
-          SELECT 1 FROM remote_channel_follows rcf
-          WHERE rcf.user_id = $1
-            AND rcf.remote_actor_url = rv.remote_actor_url
-            AND rcf.state = 'accepted'
-      )
-      AND NOT EXISTS (SELECT 1 FROM blocked_instances bi WHERE bi.domain = ra.domain)
-      AND NOT EXISTS (SELECT 1 FROM remote_video_blocks rb WHERE rb.remote_video_id = rv.id)
-      AND NOT EXISTS (
-          SELECT 1 FROM muted_instances mi
-          WHERE mi.muter_id = $1 AND mi.domain = ra.domain
-      )
-      -- The per-remote-ACCOUNT block (A29-F7, migration 0138). Before it, the
-      -- only control a viewer had against one remote person was blocking their
-      -- whole instance — one troll costing them every creator on that server.
-      -- One-directional like every other viewer control: it hides them from the
-      -- blocker, not the blocker from them.
-      --
-      -- Read through remote_actor_block_reach (0142), which is where "blocked
-      -- for this reader" is defined ONCE: it expands a block of an ACCOUNT along
-      -- attributedTo to every channel actor that account owns — the rehearsal's
-      -- finding that a block of @name@domain hid nothing because the videos are
-      -- attributed to the Group — and unions in the admin's instance-wide
-      -- per-actor blocks as rows with a NULL blocker_id, which is why the
-      -- predicate reads "mine OR everyone's". A NULL viewer (anonymous) keeps
-      -- only the admin half, which is exactly the difference between the scopes.
-      AND NOT EXISTS (
-          SELECT 1 FROM remote_actor_block_reach rab
-          WHERE (rab.blocker_id = $1 OR rab.blocker_id IS NULL)
-            AND rab.actor_url = rv.remote_actor_url
-      )
-) AS feed
-ORDER BY feed.listed_at DESC, feed.id DESC
-LIMIT $4 OFFSET $3
+    WHERE p.remote AND rv.id = p.id
+) h
+ORDER BY p.listed_at DESC, p.id DESC
 `
 
 type ListSubscriptionVideosParams struct {
@@ -2772,6 +2772,11 @@ type ListSubscriptionVideosRow struct {
 // discovery-card shape as the main feed. Remote cards are flagged remote and
 // carry the origin domain + watch/stream URLs; instance mutes (the user's) and
 // the admin instance blocklist hide remote rows.
+// Shape: the page is chosen on narrow rows (id, remote, listed_at) and only
+// those rows are joined to their card data, instead of building every followed
+// row with its joins and sorting the lot. The visibility predicates are the
+// previous statement's; TestSubscriptionFeedMatchesTheReferenceStatement holds
+// rows and order to it.
 func (q *Queries) ListSubscriptionVideos(ctx context.Context, arg ListSubscriptionVideosParams) ([]ListSubscriptionVideosRow, error) {
 	rows, err := q.db.Query(ctx, listSubscriptionVideos,
 		arg.FollowerID,
