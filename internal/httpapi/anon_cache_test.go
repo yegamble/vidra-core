@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,56 @@ func TestAnonymousHomeRailAsksSearchOnce(t *testing.T) {
 	}
 	if got := rail(""); !slices.Equal(got, []string{b}) {
 		t.Fatalf("rail after the block = %v, want [b]", got)
+	}
+}
+
+// The anonymous feed is one answer for every caller without an account, so its
+// finished body is built once per cache window: the poster-version lookup and
+// the JSON encoding are not repeated per request. A signed-in caller is never
+// served from it, a different page is a different answer, and a takedown still
+// reaches the feed with the request that made it.
+func TestAnonymousFeedBodyIsBuiltOnce(t *testing.T) {
+	srv, _, _, _, repo := videoServerFullWith(t, testConfig(), nil, video.WithAnonymousCache(time.Hour))
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	a := createPublishedVideo(t, srv, tok, "ada", `{"title":"alpha","privacy":"public"}`)
+	createPublishedVideo(t, srv, tok, "ada", `{"title":"beta","privacy":"public"}`)
+	get := func(path, token string) string {
+		t.Helper()
+		rec := sendJSONAuth(srv, http.MethodGet, path, "", token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d; body=%s", path, rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+			t.Fatalf("GET %s Content-Type = %q", path, ct)
+		}
+		return rec.Body.String()
+	}
+
+	first := get("/api/v1/videos?limit=50", "")
+	before := repo.thumbDigestQueries
+	for i := 0; i < 3; i++ {
+		if got := get("/api/v1/videos?limit=50", ""); got != first {
+			t.Fatalf("repeat anonymous feed differs:\n got %s\nwant %s", got, first)
+		}
+	}
+	if repo.thumbDigestQueries != before {
+		t.Fatalf("three repeat anonymous feeds ran %d poster-version lookups, want 0", repo.thumbDigestQueries-before)
+	}
+	// The same page for a signed-in caller is the same JSON document, built for them.
+	if got := get("/api/v1/videos?limit=50", tok); got != first {
+		t.Fatalf("signed-in feed differs from the anonymous body:\n got %s\nwant %s", got, first)
+	}
+	if repo.thumbDigestQueries != before+1 {
+		t.Fatalf("signed-in feed was served from the anonymous body (%d lookups, want 1)", repo.thumbDigestQueries-before)
+	}
+	if got := get("/api/v1/videos?limit=1", ""); got == first {
+		t.Fatal("limit=1 reused the limit=50 body")
+	}
+
+	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/admin/videos/"+a+"/block", `{"reason":"tos"}`, tok); rec.Code != http.StatusNoContent {
+		t.Fatalf("block = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := get("/api/v1/videos?limit=50", ""); got == first || strings.Contains(got, a) {
+		t.Fatalf("blocked video still in the cached anonymous body: %s", got)
 	}
 }

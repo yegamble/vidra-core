@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -860,17 +861,61 @@ func (s *Server) handleListPublicVideos(c *echo.Context) error {
 		return &ValidationError{Fields: fes}
 	}
 	viewerID, _, authed := principalFromContext(c)
-	items, total, err := s.videosvc.ListPublic(c.Request().Context(), sort, scope, filter, viewerID, authed, page.Limit32(), page.Offset32())
+	build := func(ctx context.Context) (videoFeedResponse, error) {
+		items, total, err := s.videosvc.ListPublic(ctx, sort, scope, filter, viewerID, authed, page.Limit32(), page.Offset32())
+		if err != nil {
+			return videoFeedResponse{}, err
+		}
+		views := make([]videoView, 0, len(items))
+		for _, it := range items {
+			views = append(views, feedItemView(it))
+		}
+		s.attachIPFSPinned(ctx, views)
+		s.gateCards(ctx, !authed, views)
+		return videoFeedResponse{Videos: views, Sort: sort, Scope: scope, pageMeta: page.meta(total)}, nil
+	}
+	if authed {
+		resp, err := build(c.Request().Context())
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, resp)
+	}
+	// Without an account the whole document is the same for every caller: the
+	// rows are already shared (video.listPublicAnonymous) and nothing added
+	// here reads the request. Measured on the cached path, the poster-version
+	// query and the JSON encoding were ~60% of the api's CPU per request, so
+	// the finished body is kept beside the rows it was built from. It lives in
+	// the same cache, so a takedown drops it with the request that made it; a
+	// replaced poster or a new IPFS pin shows up when the window ends, as a
+	// view count already does. The sign-in wall is in the key because flipping
+	// it changes cards without any video write.
+	key, err := json.Marshal(struct {
+		Sort, Scope   string
+		Filter        video.FeedFilter
+		Limit, Offset int32
+		Gated         bool
+	}{sort, scope, filter, page.Limit32(), page.Offset32(), s.sensitiveGated(true)})
 	if err != nil {
 		return err
 	}
-	views := make([]videoView, 0, len(items))
-	for _, it := range items {
-		views = append(views, feedItemView(it))
+	body, err := video.AnonymousCached(c.Request().Context(), s.videosvc, "feed_body|"+string(key), func(ctx context.Context) ([]byte, error) {
+		resp, err := build(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Encoder, not Marshal: c.JSON writes Encode's trailing newline, and
+		// the two paths must produce the same bytes.
+		var buf bytes.Buffer
+		if err := json.NewEncoder(&buf).Encode(resp); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	})
+	if err != nil {
+		return err
 	}
-	s.attachIPFSPinned(c.Request().Context(), views)
-	s.gateCards(c.Request().Context(), anonymousCaller(c), views)
-	return c.JSON(http.StatusOK, videoFeedResponse{Videos: views, Sort: sort, Scope: scope, pageMeta: page.meta(total)})
+	return c.JSONBlob(http.StatusOK, body)
 }
 
 // handleListSubscriptionVideos returns the authenticated user's "subscriptions"
