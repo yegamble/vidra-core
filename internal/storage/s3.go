@@ -230,7 +230,10 @@ func (s *S3) PutSized(ctx context.Context, key string, r io.Reader, size int64) 
 	if err := validateKey(key); err != nil {
 		return 0, err
 	}
-	opts := minio.PutObjectOptions{}
+	// Default Object Lock retention can require a checksum even when the
+	// request sets no retention headers. Let the SDK compute Content-MD5 for
+	// each PUT (per part for multipart uploads) without pre-reading the stream.
+	opts := minio.PutObjectOptions{SendContentMd5: true}
 	// RECORD THE CONTENT TYPE AT STORE TIME. Without this minio-go defaults to
 	// application/octet-stream, which the API proxy hides (it sets the type
 	// from the database, or sniffs) and every other delivery path cannot: a
