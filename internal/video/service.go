@@ -162,6 +162,9 @@ type Repository interface {
 	ListPublicVideosRecent(ctx context.Context, arg sqlcgen.ListPublicVideosRecentParams) ([]sqlcgen.ListPublicVideosRecentRow, error)
 	ListPublicVideosRanked(ctx context.Context, arg sqlcgen.ListPublicVideosRankedParams) ([]sqlcgen.ListPublicVideosRankedRow, error)
 	CountPublicVideosLocal(ctx context.Context, hideSensitive bool) (int64, error)
+	ListPublicVideosRecentViewer(ctx context.Context, arg sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error)
+	ListPublicVideosRankedViewer(ctx context.Context, arg sqlcgen.ListPublicVideosRankedViewerParams) ([]sqlcgen.ListPublicVideosRankedViewerRow, error)
+	CountPublicVideosViewer(ctx context.Context, arg sqlcgen.CountPublicVideosViewerParams) (int64, error)
 	ListSubscriptionVideos(ctx context.Context, arg sqlcgen.ListSubscriptionVideosParams) ([]sqlcgen.ListSubscriptionVideosRow, error)
 	CountSubscriptionVideos(ctx context.Context, followerID uuid.UUID) (int64, error)
 	ListSavedVideos(ctx context.Context, arg sqlcgen.ListSavedVideosParams) ([]sqlcgen.ListSavedVideosRow, error)
@@ -2997,9 +3000,13 @@ func (s *Service) listPublic(ctx context.Context, sort, scope string, filter Fee
 		total int64
 		err   error
 	)
-	if !viewerAuthed && !includeRemote && tag == nil && category == nil && language == nil {
+	plain := !includeRemote && tag == nil && category == nil && language == nil
+	switch {
+	case plain && !viewerAuthed:
 		rows, total, err = s.listPublicLocalAnonymous(ctx, sort, filter.HideSensitive, limit, offset)
-	} else {
+	case plain:
+		rows, total, err = s.listPublicLocalViewer(ctx, sort, viewerID, filter.HideSensitive, limit, offset)
+	default:
 		rows, err = s.repo.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
 			Sort:          sort,
 			IncludeRemote: includeRemote,
@@ -3066,6 +3073,40 @@ func (s *Service) listPublicLocalAnonymous(ctx context.Context, sort string, hid
 		}
 	}
 	total, err := s.repo.CountPublicVideosLocal(ctx, hideSensitive)
+	return rows, total, err
+}
+
+// listPublicLocalViewer is listPublicLocalAnonymous for a signed-in viewer: the
+// same shape (local scope, no filter) with the viewer's internal videos, mutes,
+// blocks and per-flag sensitive policy applied by statements written for it.
+func (s *Service) listPublicLocalViewer(ctx context.Context, sort string, viewerID uuid.UUID, hideSensitive bool, limit, offset int32) ([]sqlcgen.ListPublicVideosSortedRow, int64, error) {
+	var rows []sqlcgen.ListPublicVideosSortedRow
+	if sort == "recent" {
+		page, err := s.repo.ListPublicVideosRecentViewer(ctx, sqlcgen.ListPublicVideosRecentViewerParams{
+			ViewerID: viewerID, HideSensitive: hideSensitive, ResultLimit: limit, ResultOffset: offset,
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		rows = make([]sqlcgen.ListPublicVideosSortedRow, len(page))
+		for i, r := range page {
+			rows[i] = sqlcgen.ListPublicVideosSortedRow(r)
+		}
+	} else {
+		page, err := s.repo.ListPublicVideosRankedViewer(ctx, sqlcgen.ListPublicVideosRankedViewerParams{
+			Sort: sort, ViewerID: viewerID, HideSensitive: hideSensitive, ResultLimit: limit, ResultOffset: offset,
+		})
+		if err != nil {
+			return nil, 0, err
+		}
+		rows = make([]sqlcgen.ListPublicVideosSortedRow, len(page))
+		for i, r := range page {
+			rows[i] = sqlcgen.ListPublicVideosSortedRow(r)
+		}
+	}
+	total, err := s.repo.CountPublicVideosViewer(ctx, sqlcgen.CountPublicVideosViewerParams{
+		ViewerID: viewerID, HideSensitive: hideSensitive,
+	})
 	return rows, total, err
 }
 

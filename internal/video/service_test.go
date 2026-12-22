@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/media"
 	"github.com/vidra/vidra-core/internal/shortid"
@@ -2046,6 +2047,38 @@ func (f *fakeRepo) ListPublicVideosRanked(ctx context.Context, a sqlcgen.ListPub
 
 func (f *fakeRepo) CountPublicVideosLocal(ctx context.Context, hideSensitive bool) (int64, error) {
 	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{HideSensitive: hideSensitive})
+}
+
+// The signed-in feed statements likewise: the general statement's rows for a
+// viewer on the local, unfiltered shape.
+func (f *fakeRepo) ListPublicVideosRecentViewer(ctx context.Context, a sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error) {
+	rows, err := f.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
+		Sort: "recent", ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true},
+		HideSensitive: a.HideSensitive, ResultLimit: a.ResultLimit, ResultOffset: a.ResultOffset,
+	})
+	out := make([]sqlcgen.ListPublicVideosRecentViewerRow, len(rows))
+	for i, r := range rows {
+		out[i] = sqlcgen.ListPublicVideosRecentViewerRow(r)
+	}
+	return out, err
+}
+
+func (f *fakeRepo) ListPublicVideosRankedViewer(ctx context.Context, a sqlcgen.ListPublicVideosRankedViewerParams) ([]sqlcgen.ListPublicVideosRankedViewerRow, error) {
+	rows, err := f.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
+		Sort: a.Sort, ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true},
+		HideSensitive: a.HideSensitive, ResultLimit: a.ResultLimit, ResultOffset: a.ResultOffset,
+	})
+	out := make([]sqlcgen.ListPublicVideosRankedViewerRow, len(rows))
+	for i, r := range rows {
+		out[i] = sqlcgen.ListPublicVideosRankedViewerRow(r)
+	}
+	return out, err
+}
+
+func (f *fakeRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.CountPublicVideosViewerParams) (int64, error) {
+	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{
+		ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true}, HideSensitive: a.HideSensitive,
+	})
 }
 
 func (f *fakeRepo) ListDownloadEnabledVideoIDs(context.Context, []uuid.UUID) ([]uuid.UUID, error) {

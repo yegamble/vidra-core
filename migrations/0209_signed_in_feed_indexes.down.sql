@@ -1,0 +1,3 @@
+DROP INDEX users_unlisted_idx;
+DROP INDEX videos_sensitive_listed_idx;
+DROP INDEX videos_internal_publication_order_idx;
