@@ -33,3 +33,12 @@ WHERE channel_id = $1 AND kind = $2;
 
 -- name: DeleteChannelImage :execrows
 DELETE FROM channel_images WHERE channel_id = $1 AND kind = $2;
+
+-- name: ListChannelImageKinds :many
+-- Which images a page of channels has, in one round trip: a (channel_id, kind)
+-- row per image that exists. A listing asks this once for the page instead of
+-- GetChannelImage twice per channel (avatar, banner) — 30 statements for the
+-- 15-row FOLLOWING list every signed-in page load requests.
+SELECT channel_id, kind
+FROM channel_images
+WHERE channel_id = ANY(sqlc.arg('channel_ids')::uuid[]);

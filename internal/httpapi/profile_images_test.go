@@ -29,6 +29,9 @@ type imageFakeRepo struct {
 	users    map[string]sqlcgen.UserImage
 	channels map[string]sqlcgen.ChannelImage
 	getErr   error // when set, every Get* fails with it (a store failure, not a missing row)
+	// channelGets / channelLists count GetChannelImage and ListChannelImageKinds
+	// calls, so a listing can be held to one batched lookup per page.
+	channelGets, channelLists int
 }
 
 func newImageFakeRepo() *imageFakeRepo {
@@ -72,6 +75,7 @@ func (f *imageFakeRepo) UpsertChannelImage(_ context.Context, a sqlcgen.UpsertCh
 }
 
 func (f *imageFakeRepo) GetChannelImage(_ context.Context, a sqlcgen.GetChannelImageParams) (sqlcgen.ChannelImage, error) {
+	f.channelGets++
 	if f.getErr != nil {
 		return sqlcgen.ChannelImage{}, f.getErr
 	}
@@ -114,6 +118,77 @@ func profileImageServerWith(t *testing.T, cfg *config.Config, opts ...Option) *S
 	}
 	baseOpts = append(baseOpts, opts...)
 	return New(cfg, nil, nil, baseOpts...)
+}
+
+// profileImageServerCounting is profileImageServer with its image repo handed
+// back, for tests that hold a listing to a number of image lookups.
+func profileImageServerCounting(t *testing.T) (*Server, *imageFakeRepo) {
+	t.Helper()
+	repo := newImageFakeRepo()
+	blobs, err := storage.NewLocal(t.TempDir())
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+	return profileImageServerWith(t, testConfig(),
+		WithProfileImageService(profileimage.NewService(repo, blobs)), WithMediaStorage(blobs)), repo
+}
+
+// A page of channels resolves has_avatar/has_banner in ONE image lookup, not two
+// per channel, and reports exactly what the single-channel view reports.
+func TestChannelListingsBatchImageFlags(t *testing.T) {
+	srv, repo := profileImageServerCounting(t)
+	tok, _ := registerUser(t, srv, `{"username":"ada","email":"ada@example.test","password":"supersecret"}`)
+	for _, h := range []string{"alpha", "beta", "gamma"} {
+		if rec := postJSONAuth(srv, "/api/v1/channels", `{"handle":"`+h+`","display_name":"`+h+`"}`, tok); rec.Code != http.StatusCreated {
+			t.Fatalf("create channel %s = %d; body=%s", h, rec.Code, rec.Body.String())
+		}
+		if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/channels/"+h+"/follow", "", tok); rec.Code != http.StatusNoContent {
+			t.Fatalf("follow %s = %d; body=%s", h, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := uploadImage(srv, "/api/v1/channels/alpha/avatar", "a.png", "alpha-avatar", tok); rec.Code != http.StatusCreated {
+		t.Fatalf("set alpha avatar = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := uploadImage(srv, "/api/v1/channels/beta/banner", "b.png", "beta-banner", tok); rec.Code != http.StatusCreated {
+		t.Fatalf("set beta banner = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	single := map[string][2]bool{}
+	for _, h := range []string{"alpha", "beta", "gamma"} {
+		var ch channelView
+		if err := json.Unmarshal(getPath(srv, "/api/v1/channels/"+h).Body.Bytes(), &ch); err != nil || ch.HasAvatar == nil || ch.HasBanner == nil {
+			t.Fatalf("channel %s view: err=%v avatar=%v banner=%v", h, err, ch.HasAvatar, ch.HasBanner)
+		}
+		single[h] = [2]bool{*ch.HasAvatar, *ch.HasBanner}
+	}
+	if single["alpha"] != [2]bool{true, false} || single["beta"] != [2]bool{false, true} || single["gamma"] != [2]bool{false, false} {
+		t.Fatalf("single-channel flags = %v", single)
+	}
+
+	for _, path := range []string{"/api/v1/me/subscriptions", "/api/v1/me/channels", "/api/v1/search/channels?q=a"} {
+		repo.channelGets, repo.channelLists = 0, 0
+		rec := sendJSONAuth(srv, http.MethodGet, path, "", tok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d; body=%s", path, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Channels []channelView `json:"channels"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || len(body.Channels) == 0 {
+			t.Fatalf("GET %s: err=%v, %d channels; body=%s", path, err, len(body.Channels), rec.Body.String())
+		}
+		for _, ch := range body.Channels {
+			if ch.HasAvatar == nil || ch.HasBanner == nil {
+				t.Fatalf("GET %s: %s has no image flags", path, ch.Handle)
+			}
+			if got := [2]bool{*ch.HasAvatar, *ch.HasBanner}; got != single[ch.Handle] {
+				t.Errorf("GET %s: %s flags = %v, want %v (the single-channel view's)", path, ch.Handle, got, single[ch.Handle])
+			}
+		}
+		if repo.channelGets != 0 || repo.channelLists != 1 {
+			t.Errorf("GET %s: %d per-channel + %d batched image lookups for %d channels, want 0 + 1",
+				path, repo.channelGets, repo.channelLists, len(body.Channels))
+		}
+	}
 }
 
 // registerUser registers an account and returns its access token and user id.
@@ -395,4 +470,20 @@ func TestGetUserImageUnknownUser(t *testing.T) {
 	if g := getPath(srv, "/api/v1/users/not-a-uuid/banner"); g.Code != http.StatusNotFound {
 		t.Errorf("malformed user id banner = %d, want 404", g.Code)
 	}
+}
+
+func (f *imageFakeRepo) ListChannelImageKinds(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListChannelImageKindsRow, error) {
+	f.channelLists++
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	var out []sqlcgen.ListChannelImageKindsRow
+	for _, id := range ids {
+		for _, kind := range []string{profileimage.KindAvatar, profileimage.KindBanner} {
+			if _, ok := f.channels[imageKeyOf(id, kind)]; ok {
+				out = append(out, sqlcgen.ListChannelImageKindsRow{ChannelID: id, Kind: kind})
+			}
+		}
+	}
+	return out, nil
 }

@@ -319,3 +319,26 @@ func (s *Server) channelViewFor(ctx context.Context, ch sqlcgen.Channel, followe
 	v.HasAvatar, v.HasBanner = &avatar, &banner
 	return v
 }
+
+// channelViewsFor is channelViewFor for a page of channels: the same views with
+// the same has_avatar/has_banner flags, resolved in one query for the page
+// instead of two per channel. followerCount(i) is the count for chans[i].
+func (s *Server) channelViewsFor(ctx context.Context, chans []sqlcgen.Channel, followerCount func(i int) int64) []channelView {
+	views := make([]channelView, len(chans))
+	for i, ch := range chans {
+		views[i] = newChannelView(ch, followerCount(i))
+	}
+	if s.imagesvc == nil || len(chans) == 0 {
+		return views
+	}
+	ids := make([]uuid.UUID, len(chans))
+	for i, ch := range chans {
+		ids[i] = ch.ID
+	}
+	flags := s.imagesvc.ChannelImageFlags(ctx, ids)
+	for i, ch := range chans {
+		f := flags[ch.ID]
+		views[i].HasAvatar, views[i].HasBanner = &f.Avatar, &f.Banner
+	}
+	return views
+}
