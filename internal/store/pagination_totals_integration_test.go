@@ -84,7 +84,10 @@ func TestListTotalsExecuteAgainstPostgres(t *testing.T) {
 			{Scope: "all", HasWebFiles: &no},
 		} {
 			f.Sort = video.AdminSortDefault
-			f.ResultLimit = 1000
+			// Above anything this database can hold while the suites run: other
+			// packages keep 600-video fixtures in it at the same time, and a
+			// page capped below the table reads as a predicate disagreement.
+			f.ResultLimit = 1 << 30
 			rows, err := q.ListAdminVideos(ctx, f)
 			if err != nil {
 				t.Fatalf("ListAdminVideos %+v: %v", f, err)
@@ -97,8 +100,8 @@ func TestListTotalsExecuteAgainstPostgres(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CountAdminVideos %+v: %v", f, err)
 			}
-			// The limit is far above any row count this fixture can produce, so a
-			// disagreement here means the two WHEREs have drifted apart.
+			// The page is unbounded, so a disagreement here means the two
+			// WHEREs have drifted apart.
 			if total != int64(len(rows)) {
 				t.Errorf("filter %+v: total %d but the unpaginated page has %d rows — the Count and List predicates disagree",
 					f, total, len(rows))
