@@ -166,9 +166,11 @@ type Repository interface {
 	ListPublicVideosRecentViewer(ctx context.Context, arg sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error)
 	ListPublicVideosRankedViewer(ctx context.Context, arg sqlcgen.ListPublicVideosRankedViewerParams) ([]sqlcgen.ListPublicVideosRankedViewerRow, error)
 	CountPublicVideosViewer(ctx context.Context, arg sqlcgen.CountPublicVideosViewerParams) (int64, error)
-	// The precomputed trending order (0212); see listTrending.
+	// The precomputed trending and popular orders (0212, 0213); see listFeedSnapshot.
 	ListTrendingSnapshot(ctx context.Context, arg sqlcgen.ListTrendingSnapshotParams) ([]sqlcgen.ListTrendingSnapshotRow, error)
+	ListPopularSnapshot(ctx context.Context, arg sqlcgen.ListPopularSnapshotParams) ([]sqlcgen.ListPopularSnapshotRow, error)
 	RefreshTrendingSnapshot(ctx context.Context, snapshotSize int32) (int64, error)
+	RefreshPopularSnapshot(ctx context.Context, snapshotSize int32) (int64, error)
 	ListSubscriptionVideos(ctx context.Context, arg sqlcgen.ListSubscriptionVideosParams) ([]sqlcgen.ListSubscriptionVideosRow, error)
 	CountSubscriptionVideos(ctx context.Context, followerID uuid.UUID) (int64, error)
 	ListSavedVideos(ctx context.Context, arg sqlcgen.ListSavedVideosParams) ([]sqlcgen.ListSavedVideosRow, error)
@@ -3070,7 +3072,7 @@ func (s *Service) listPublicLocalAnonymous(ctx context.Context, sort string, hid
 		for i, r := range page {
 			rows[i] = sqlcgen.ListPublicVideosSortedRow(r)
 		}
-	} else if page, ok, err := s.listTrending(ctx, sort, pgtype.UUID{}, hideSensitive, limit, offset); err != nil {
+	} else if page, ok, err := s.listFeedSnapshot(ctx, sort, pgtype.UUID{}, hideSensitive, limit, offset); err != nil {
 		return nil, Total{}, err
 	} else if ok {
 		rows = page
@@ -3109,7 +3111,7 @@ func (s *Service) listPublicLocalViewer(ctx context.Context, sort string, viewer
 		for i, r := range page {
 			rows[i] = sqlcgen.ListPublicVideosSortedRow(r)
 		}
-	} else if page, ok, err := s.listTrending(ctx, sort, pgtype.UUID{Bytes: viewerID, Valid: true}, hideSensitive, limit, offset); err != nil {
+	} else if page, ok, err := s.listFeedSnapshot(ctx, sort, pgtype.UUID{Bytes: viewerID, Valid: true}, hideSensitive, limit, offset); err != nil {
 		return nil, Total{}, err
 	} else if ok {
 		rows = page

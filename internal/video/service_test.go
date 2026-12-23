@@ -2113,12 +2113,18 @@ func (f *fakeRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.CountP
 	})
 }
 
-// No precomputed trending order, as on a small instance: the feed ranks live.
+// No precomputed feed order, as on a small instance: the feed ranks live.
 func (f *fakeRepo) ListTrendingSnapshot(context.Context, sqlcgen.ListTrendingSnapshotParams) ([]sqlcgen.ListTrendingSnapshotRow, error) {
 	return nil, nil
 }
 
+func (f *fakeRepo) ListPopularSnapshot(context.Context, sqlcgen.ListPopularSnapshotParams) ([]sqlcgen.ListPopularSnapshotRow, error) {
+	return nil, nil
+}
+
 func (f *fakeRepo) RefreshTrendingSnapshot(context.Context, int32) (int64, error) { return 0, nil }
+
+func (f *fakeRepo) RefreshPopularSnapshot(context.Context, int32) (int64, error) { return 0, nil }
 
 func (f *fakeRepo) ListDownloadEnabledVideoIDs(context.Context, []uuid.UUID) ([]uuid.UUID, error) {
 	return nil, nil
