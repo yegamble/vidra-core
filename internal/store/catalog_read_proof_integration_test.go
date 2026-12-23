@@ -24,7 +24,12 @@ func TestCatalogReadProofIncludesStaticAndViewerObligationsInOneSnapshot(t *test
 		t.Fatal(err)
 	}
 	defer st.Close()
-	tx, err := st.Pool.Begin(ctx)
+	// Other packages' integration tests share this database and run at the same
+	// time. Any video they commit is a dirty hint, which makes the source unready
+	// by design. One snapshot hides those commits from every proof below, and the
+	// lock lets the DELETEs run without colliding with a writer. LOCK takes no
+	// snapshot, so it has to come first. Table order follows the writers'.
+	tx, err := st.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +55,7 @@ func TestCatalogReadProofIncludesStaticAndViewerObligationsInOneSnapshot(t *test
 			t.Fatalf("inexact source proof: %+v/%v", row, err)
 		}
 	}
+	exec(`LOCK TABLE search_catalog_dirty, search_outbox IN SHARE ROW EXCLUSIVE MODE`)
 	principal := pgtype.UUID{Bytes: viewer, Valid: true}
 	proof(principal, false, false)
 	for _, id := range []uuid.UUID{viewer, owner} {
