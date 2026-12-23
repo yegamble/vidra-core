@@ -26,6 +26,7 @@ import (
 // fakeRepo is an in-memory video.Repository. Each video remembers its channel's
 // owner so GetVideoByID can return the joined owner_id.
 type fakeRepo struct {
+	corpus int64 // see counted
 	// searchCalls records which search statements ran, in order.
 	searchCalls []string
 	// lastSearch is the argument of the most recent page search.
@@ -2033,13 +2034,23 @@ func (f *fakeRepo) CountQuarantinedVideos(ctx context.Context) (int64, error) {
 	return int64(len(rows)), err
 }
 
+// counted is a feed or search count over n fixture rows, or over a corpus of
+// f.corpus when set, stopping where the statement would.
+func (f *fakeRepo) counted(n int, stop *int64) int64 {
+	rows := max(int64(n), f.corpus)
+	if stop != nil && rows > *stop {
+		rows = *stop
+	}
+	return rows
+}
+
 func (f *fakeRepo) CountPublicVideosSorted(ctx context.Context, a sqlcgen.CountPublicVideosSortedParams) (int64, error) {
 	rows, err := f.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
 		IncludeRemote: a.IncludeRemote, ViewerID: a.ViewerID, Tag: a.Tag,
 		Category: a.Category, Language: a.Language, HideSensitive: a.HideSensitive,
 		Sort: "recent", ResultLimit: 1 << 30,
 	})
-	return int64(len(rows)), err
+	return f.counted(len(rows), a.StopAfter), err
 }
 
 // The anonymous-feed statements return the general statement's rows for the
@@ -2066,8 +2077,8 @@ func (f *fakeRepo) ListPublicVideosRanked(ctx context.Context, a sqlcgen.ListPub
 	return out, err
 }
 
-func (f *fakeRepo) CountPublicVideosLocal(ctx context.Context, hideSensitive bool) (int64, error) {
-	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{HideSensitive: hideSensitive})
+func (f *fakeRepo) CountPublicVideosLocal(ctx context.Context, a sqlcgen.CountPublicVideosLocalParams) (int64, error) {
+	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{HideSensitive: a.HideSensitive, StopAfter: a.StopAfter})
 }
 
 // The signed-in feed statements likewise: the general statement's rows for a
@@ -2098,7 +2109,7 @@ func (f *fakeRepo) ListPublicVideosRankedViewer(ctx context.Context, a sqlcgen.L
 
 func (f *fakeRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.CountPublicVideosViewerParams) (int64, error) {
 	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{
-		ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true}, HideSensitive: a.HideSensitive,
+		ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true}, HideSensitive: a.HideSensitive, StopAfter: a.StopAfter,
 	})
 }
 
@@ -2141,7 +2152,7 @@ func (f *fakeRepo) countSearch(ctx context.Context, a sqlcgen.CountSearchPublicV
 		Query: a.Query, ViewerID: a.ViewerID, Tag: a.Tag, Category: a.Category,
 		Language: a.Language, HideSensitive: a.HideSensitive, ResultLimit: 1 << 30,
 	})
-	return int64(len(rows)), err
+	return f.counted(len(rows), a.StopAfter), err
 }
 
 // TestAttachOriginalBillsOncePerStoredOriginal is the daily-quota ledger's

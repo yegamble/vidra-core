@@ -21207,7 +21207,11 @@ components:
             more" and can only render the page length — which is how the admin
             videos view came to report "100" on an instance with far more. A
             filtered request reports the size of its own filtered result set, not
-            the instance total.
+            the instance total. Exact, except on the public feed and video
+            search, which stop counting at 10,000 and say so with
+            `total_is_lower_bound`. Even then it is greater than offset + page
+            length while more rows remain, so that comparison still decides
+            whether to fetch another page.
           example: 4649
         limit:
           type: integer
@@ -25267,6 +25271,13 @@ components:
                 The feed scope actually applied (normalised from the request);
                 present on the public feed only. "all" mixes federated remote
                 videos (remote:true cards) into the feed.
+            total_is_lower_bound:
+              type: boolean
+              description: >-
+                True when more videos match than the feed counts (10,000, or just
+                past the requested page when that is deeper): `total` is then a
+                floor, to render as "10,000+". Public feed only, and omitted when
+                `total` is exact.
     VideoSearchResponse:
       allOf:
         - $ref: "#/components/schemas/PageMeta"
@@ -25310,13 +25321,15 @@ components:
             total_is_lower_bound:
               type: boolean
               description: >-
-                True when the search service stopped looking rather than
-                reaching the end: its ranker recalls a capped window, so on a
-                large corpus search_total is a FLOOR and paging will run out
-                before `total` is reached. Render the count as "top N" rather
-                than "N" when this is true. Omitted — meaning unknown, not false
-                — on the local SQL path and from a search service that predates
-                the field.
+                True when a count stopped early, so the number of results is to
+                be rendered "N+" rather than "N". Either the search service's
+                ranker reached its recall cap — search_total is then a FLOOR, and
+                paging can run out before `total` is reached — or `total` itself
+                stopped at 10,000 matches (or just past the requested page when
+                that is deeper), which can happen on the local SQL path too.
+                Omitted when neither is known to have happened: on the local SQL
+                path with an exact `total`, and from a search service that
+                predates the field.
             has_more:
               type: boolean
               description: >-

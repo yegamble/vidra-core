@@ -29,9 +29,9 @@ func (r *feedRouteRepo) ListPublicVideosRanked(ctx context.Context, a sqlcgen.Li
 	return r.fakeRepo.ListPublicVideosRanked(ctx, a)
 }
 
-func (r *feedRouteRepo) CountPublicVideosLocal(ctx context.Context, hide bool) (int64, error) {
-	r.calls, r.hide = append(r.calls, "count_local"), append(r.hide, hide)
-	return r.fakeRepo.CountPublicVideosLocal(ctx, hide)
+func (r *feedRouteRepo) CountPublicVideosLocal(ctx context.Context, a sqlcgen.CountPublicVideosLocalParams) (int64, error) {
+	r.calls, r.hide = append(r.calls, "count_local"), append(r.hide, a.HideSensitive)
+	return r.fakeRepo.CountPublicVideosLocal(ctx, a)
 }
 
 func (r *feedRouteRepo) ListPublicVideosRecentViewer(ctx context.Context, a sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error) {

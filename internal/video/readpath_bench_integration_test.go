@@ -29,8 +29,8 @@ func BenchmarkAnonymousReadPath(b *testing.B) {
 		b.Run("list_"+sort, func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				items, total, err := svc.ListPublic(ctx, sort, "local", video.FeedFilter{}, uuid.Nil, false, 20, 0)
-				if err != nil || len(items) != 20 || total < 10000 {
-					b.Fatalf("ListPublic(%s) = %d items, total %d, %v", sort, len(items), total, err)
+				if err != nil || len(items) != 20 || total.Rows < 10000 {
+					b.Fatalf("ListPublic(%s) = %d items, total %+v, %v", sort, len(items), total, err)
 				}
 			}
 		})
@@ -47,8 +47,8 @@ func BenchmarkAnonymousReadPath(b *testing.B) {
 	})
 	b.Run("search_count", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			if n, err := svc.CountSearchPublic(ctx, "coffee", video.SearchFilter{}, uuid.Nil, false); err != nil || n == 0 {
-				b.Fatalf("CountSearchPublic = %d, %v", n, err)
+			if n, err := svc.CountSearchPublic(ctx, "coffee", video.SearchFilter{}, uuid.Nil, false, 24, 0); err != nil || n.Rows == 0 {
+				b.Fatalf("CountSearchPublic = %+v, %v", n, err)
 			}
 		}
 	})

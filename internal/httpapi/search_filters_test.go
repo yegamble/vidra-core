@@ -11,6 +11,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/searchclient"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
+	"github.com/vidra/vidra-core/internal/video"
 )
 
 // Sort + filter coverage for GET /videos/search, and the routing rule that keeps
@@ -432,5 +433,65 @@ func assertPagingFieldsAbsent(t *testing.T, srv *Server, query string) {
 		if _, present := raw[k]; present {
 			t.Errorf("%s: %q is present with value %s; absent must mean unknown", query, k, raw[k])
 		}
+	}
+}
+
+// TestCappedTotalsSayTheyAreFloors covers a corpus larger than a feed or search
+// counts (video.CountCap): the total stops there and total_is_lower_bound says
+// so, on the feed, on the local search path, and on the service path even when
+// the service itself saw every match. A deeper page's total stays above it, so
+// a client comparing offset + page length against total keeps paging.
+func TestCappedTotalsSayTheyAreFloors(t *testing.T) {
+	type body struct {
+		Total             int64  `json:"total"`
+		TotalIsLowerBound *bool  `json:"total_is_lower_bound"`
+		SearchTotal       *int64 `json:"search_total"`
+	}
+	read := func(srv *Server, path string) body {
+		t.Helper()
+		rec := sendJSONAuth(srv, http.MethodGet, path, "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d; body=%s", path, rec.Code, rec.Body.String())
+		}
+		var b body
+		if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	floor := func(path string, got body, want int64) {
+		t.Helper()
+		if got.Total != want || got.TotalIsLowerBound == nil || !*got.TotalIsLowerBound {
+			t.Errorf("%s: total %d, total_is_lower_bound %v; want %d, true", path, got.Total, got.TotalIsLowerBound, want)
+		}
+	}
+
+	local := seedSearchCorpus(t)
+	if got := read(local.srv, "/api/v1/videos"); got.Total != 3 || got.TotalIsLowerBound != nil {
+		t.Errorf("an exact feed total reads %+v, want 3 with total_is_lower_bound absent", got)
+	}
+	local.repo.corpus = 100_000_000
+	for path, want := range map[string]int64{
+		"/api/v1/videos?sort=name":                            video.CountCap,
+		"/api/v1/videos?limit=20&offset=50000":                50_021,
+		"/api/v1/videos/search?q=alpha":                       video.CountCap,
+		"/api/v1/videos/search?q=alpha&limit=20&offset=50000": 50_021,
+	} {
+		floor(path, read(local.srv, path), want)
+	}
+
+	fake := &fakeSearchGateway{healthy: true}
+	served := seedSearchCorpus(t, WithSearchClient(fake))
+	served.repo.corpus = 100_000_000
+	total, sawAll := int64(4321), false
+	fake.searchResp = searchclient.SearchResponse{
+		IDs:               []searchclient.ScoredID{{VideoID: uuid.MustParse(served.ids["alpha long"]), Score: 1}},
+		Total:             &total,
+		TotalIsLowerBound: &sawAll,
+	}
+	got := read(served.srv, "/api/v1/videos/search?q=alpha")
+	floor("service search", got, video.CountCap)
+	if got.SearchTotal == nil || *got.SearchTotal != 4321 {
+		t.Errorf("search_total = %v, want the service's 4321 untouched", got.SearchTotal)
 	}
 }

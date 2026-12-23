@@ -13,40 +13,37 @@ import (
 )
 
 const countPublicVideosViewer = `-- name: CountPublicVideosViewer :one
-WITH hidden AS MATERIALIZED (
-    SELECT hc.id FROM muted_accounts m JOIN channels hc ON hc.owner_id = m.muted_id
-    WHERE m.muter_id = $2::uuid
-    UNION ALL
-    SELECT hc.id FROM user_blocks ub JOIN channels hc ON hc.owner_id = ub.blocked_id
-    WHERE ub.blocker_id = $2::uuid
-    UNION ALL
-    SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-    WHERE u.unlisted
-)
-SELECT (
-    (SELECT count(*) FROM videos v WHERE v.privacy = 'public' AND v.state = 'published')
-  + (SELECT count(*) FROM videos v WHERE v.privacy = 'internal' AND v.state = 'published')
-  - (SELECT count(*) FROM (
-        SELECT v.id FROM video_blocks b JOIN videos v ON v.id = b.video_id
-        WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
-        UNION
-        SELECT v.id FROM hidden h JOIN videos v ON v.channel_id = h.id
-        WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
-        UNION
-        SELECT v.id FROM videos v
-        WHERE v.is_sensitive AND v.state = 'published' AND v.privacy IN ('public', 'internal')
-          AND vidra_sensitive_hidden(true, v.sensitive_flags, $1::bool, $2::uuid)
-    ) excluded)
-)::bigint
+SELECT count(*)::bigint FROM (
+    SELECT 1
+    FROM videos v
+    WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
+      AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+      AND v.channel_id NOT IN (
+          SELECT hc.id FROM muted_accounts m JOIN channels hc ON hc.owner_id = m.muted_id
+          WHERE m.muter_id = $1::uuid
+          UNION ALL
+          SELECT hc.id FROM user_blocks ub JOIN channels hc ON hc.owner_id = ub.blocked_id
+          WHERE ub.blocker_id = $1::uuid
+          UNION ALL
+          SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
+          WHERE u.unlisted
+      )
+      AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $2::bool, $1::uuid))
+    LIMIT $3::bigint
+) AS counted
 `
 
 type CountPublicVideosViewerParams struct {
-	HideSensitive bool      `json:"hide_sensitive"`
 	ViewerID      uuid.UUID `json:"viewer_id"`
+	HideSensitive bool      `json:"hide_sensitive"`
+	StopAfter     *int64    `json:"stop_after"`
 }
 
+// The total that goes with ListPublicVideosRecentViewer and
+// ListPublicVideosRankedViewer: their predicates, stopping at stop_after rows
+// (NULL counts them all); see video.Total.
 func (q *Queries) CountPublicVideosViewer(ctx context.Context, arg CountPublicVideosViewerParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countPublicVideosViewer, arg.HideSensitive, arg.ViewerID)
+	row := q.db.QueryRow(ctx, countPublicVideosViewer, arg.ViewerID, arg.HideSensitive, arg.StopAfter)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

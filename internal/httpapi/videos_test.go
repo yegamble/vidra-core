@@ -58,6 +58,7 @@ import (
 // videoFakeRepo is an in-memory video.Repository. It resolves a new video's
 // owner from the shared channelFakeRepo so GetVideoByID can return owner_id.
 type videoFakeRepo struct {
+	corpus              int64 // see counted
 	listFilesErr        error // makes ListVideoFiles fail
 	identifierLookupErr error
 	videoDetailErr      error
@@ -3086,13 +3087,23 @@ func (f *videoFakeRepo) CountQuarantinedVideos(ctx context.Context) (int64, erro
 	return int64(len(rows)), err
 }
 
+// counted is a feed or search count over n fixture rows, or over a corpus of
+// f.corpus when set, stopping where the statement would.
+func (f *videoFakeRepo) counted(n int, stop *int64) int64 {
+	rows := max(int64(n), f.corpus)
+	if stop != nil && rows > *stop {
+		rows = *stop
+	}
+	return rows
+}
+
 func (f *videoFakeRepo) CountPublicVideosSorted(ctx context.Context, a sqlcgen.CountPublicVideosSortedParams) (int64, error) {
 	rows, err := f.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{
 		IncludeRemote: a.IncludeRemote, ViewerID: a.ViewerID, Tag: a.Tag,
 		Category: a.Category, Language: a.Language, HideSensitive: a.HideSensitive,
 		Sort: "recent", ResultLimit: 1 << 30,
 	})
-	return int64(len(rows)), err
+	return f.counted(len(rows), a.StopAfter), err
 }
 
 // The anonymous-feed statements return the general statement's rows for the
@@ -3119,8 +3130,8 @@ func (f *videoFakeRepo) ListPublicVideosRanked(ctx context.Context, a sqlcgen.Li
 	return out, err
 }
 
-func (f *videoFakeRepo) CountPublicVideosLocal(ctx context.Context, hideSensitive bool) (int64, error) {
-	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{HideSensitive: hideSensitive})
+func (f *videoFakeRepo) CountPublicVideosLocal(ctx context.Context, a sqlcgen.CountPublicVideosLocalParams) (int64, error) {
+	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{HideSensitive: a.HideSensitive, StopAfter: a.StopAfter})
 }
 
 // The signed-in feed statements likewise: the general statement's rows for a
@@ -3151,7 +3162,7 @@ func (f *videoFakeRepo) ListPublicVideosRankedViewer(ctx context.Context, a sqlc
 
 func (f *videoFakeRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.CountPublicVideosViewerParams) (int64, error) {
 	return f.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{
-		ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true}, HideSensitive: a.HideSensitive,
+		ViewerID: pgtype.UUID{Bytes: a.ViewerID, Valid: true}, HideSensitive: a.HideSensitive, StopAfter: a.StopAfter,
 	})
 }
 
@@ -3208,7 +3219,7 @@ func (f *videoFakeRepo) CountSearchPublicVideos(ctx context.Context, a sqlcgen.C
 		PublishedAfter: a.PublishedAfter, PublishedBefore: a.PublishedBefore,
 		ResultLimit: 1 << 30,
 	})
-	return int64(len(rows)), err
+	return f.counted(len(rows), a.StopAfter), err
 }
 
 // channelVideosPage is GET /channels/{handle}/videos, which now carries the

@@ -259,7 +259,8 @@ func (q *Queries) CountPublicVideosByOwnerVisible(ctx context.Context, arg Count
 }
 
 const countPublicVideosLocal = `-- name: CountPublicVideosLocal :one
-SELECT count(*)::bigint
+SELECT count(*)::bigint FROM (
+SELECT 1
 FROM videos v
 WHERE v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
@@ -268,19 +269,28 @@ WHERE v.privacy = 'public' AND v.state = 'published'
       WHERE uc.id = v.channel_id AND u.unlisted
   )
   AND NOT (v.is_sensitive AND $1::bool)
+LIMIT $2::bigint
+) AS counted
 `
+
+type CountPublicVideosLocalParams struct {
+	HideSensitive bool   `json:"hide_sensitive"`
+	StopAfter     *int64 `json:"stop_after"`
+}
 
 // CountPublicVideosSorted for the anonymous, local, unfiltered shape: the total
 // that goes with ListPublicVideosRecent and ListPublicVideosRanked.
-func (q *Queries) CountPublicVideosLocal(ctx context.Context, hideSensitive bool) (int64, error) {
-	row := q.db.QueryRow(ctx, countPublicVideosLocal, hideSensitive)
+// It stops at stop_after rows (NULL counts them all); see video.Total.
+func (q *Queries) CountPublicVideosLocal(ctx context.Context, arg CountPublicVideosLocalParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPublicVideosLocal, arg.HideSensitive, arg.StopAfter)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const countPublicVideosSorted = `-- name: CountPublicVideosSorted :one
-SELECT count(*)::bigint
+SELECT count(*)::bigint FROM (
+SELECT 1
 FROM (
     SELECT v.id,
            false AS remote,
@@ -378,6 +388,8 @@ FROM (
             AND rab.actor_url = rv.remote_actor_url
       )
 ) AS feed
+LIMIT $7::bigint
+) AS counted
 `
 
 type CountPublicVideosSortedParams struct {
@@ -387,6 +399,7 @@ type CountPublicVideosSortedParams struct {
 	Language      []string    `json:"language"`
 	HideSensitive bool        `json:"hide_sensitive"`
 	IncludeRemote bool        `json:"include_remote"`
+	StopAfter     *int64      `json:"stop_after"`
 }
 
 // How many rows ListPublicVideosSorted would return for the same filters,
@@ -395,6 +408,7 @@ type CountPublicVideosSortedParams struct {
 // blocks are per-VIEWER, and ?scope=local drops the remote arm entirely. A
 // total taken over anything wider would promise pages the feed cannot serve.
 // The sort mode is deliberately absent: ordering cannot change a count.
+// It stops at stop_after rows (NULL counts them all); see video.Total.
 func (q *Queries) CountPublicVideosSorted(ctx context.Context, arg CountPublicVideosSortedParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countPublicVideosSorted,
 		arg.ViewerID,
@@ -403,6 +417,7 @@ func (q *Queries) CountPublicVideosSorted(ctx context.Context, arg CountPublicVi
 		arg.Language,
 		arg.HideSensitive,
 		arg.IncludeRemote,
+		arg.StopAfter,
 	)
 	var column_1 int64
 	err := row.Scan(&column_1)
@@ -428,7 +443,8 @@ func (q *Queries) CountQuarantinedVideos(ctx context.Context) (int64, error) {
 }
 
 const countSearchPublicVideosScan = `-- name: CountSearchPublicVideosScan :one
-SELECT count(*)::bigint
+SELECT count(*)::bigint FROM (
+SELECT 1
 FROM (
     SELECT v.id,
            false AS remote,
@@ -567,6 +583,8 @@ WHERE ($10::int IS NULL OR feed.duration_seconds >= $10::int)
   AND ($11::int IS NULL OR feed.duration_seconds <= $11::int)
   AND ($12::timestamptz IS NULL OR feed.created_at >= $12::timestamptz)
   AND ($13::timestamptz IS NULL OR feed.created_at <= $13::timestamptz)
+LIMIT $14::bigint
+) AS counted
 `
 
 type CountSearchPublicVideosScanParams struct {
@@ -583,6 +601,7 @@ type CountSearchPublicVideosScanParams struct {
 	DurationMax     *int32             `json:"duration_max"`
 	PublishedAfter  pgtype.Timestamptz `json:"published_after"`
 	PublishedBefore pgtype.Timestamptz `json:"published_before"`
+	StopAfter       *int64             `json:"stop_after"`
 }
 
 // The corpus-scan form of CountSearchPublicVideos (videos_search.sql): the same rows in
@@ -596,7 +615,7 @@ type CountSearchPublicVideosScanParams struct {
 // How many rows SearchPublicVideos would return for the same query, filters
 // and viewer, ignoring pagination. The match predicates are repeated
 // verbatim; only the relevance ORDER BY is dropped, which cannot change a
-// count.
+// count. It stops at stop_after rows (NULL counts them all); see video.Total.
 func (q *Queries) CountSearchPublicVideosScan(ctx context.Context, arg CountSearchPublicVideosScanParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countSearchPublicVideosScan,
 		arg.Query,
@@ -612,6 +631,7 @@ func (q *Queries) CountSearchPublicVideosScan(ctx context.Context, arg CountSear
 		arg.DurationMax,
 		arg.PublishedAfter,
 		arg.PublishedBefore,
+		arg.StopAfter,
 	)
 	var column_1 int64
 	err := row.Scan(&column_1)

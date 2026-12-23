@@ -360,5 +360,10 @@ WITH visible AS (
       AND (sqlc.narg('duration_max')::int IS NULL OR rv.duration_seconds <= sqlc.narg('duration_max')::int)
       AND (sqlc.narg('published_after')::timestamptz IS NULL OR COALESCE(rv.published_at, rv.fetched_at)::timestamptz >= sqlc.narg('published_after')::timestamptz)
       AND (sqlc.narg('published_before')::timestamptz IS NULL OR COALESCE(rv.published_at, rv.fetched_at)::timestamptz <= sqlc.narg('published_before')::timestamptz)
+), counted AS (
+    -- It stops at stop_after rows (NULL counts them all); see video.Total.
+    -- A CTE rather than a subquery so sqlc numbers this parameter last, which
+    -- keeps the Params struct convertible to CountSearchPublicVideosScan's.
+    SELECT 1 FROM matched LIMIT sqlc.narg('stop_after')::bigint
 )
-SELECT count(*)::bigint FROM matched;
+SELECT count(*)::bigint FROM counted;
