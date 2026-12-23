@@ -957,6 +957,11 @@ type PlaylistItem struct {
 	AddedAt    time.Time `json:"added_at"`
 }
 
+type PopularVideo struct {
+	Position int32     `json:"position"`
+	VideoID  uuid.UUID `json:"video_id"`
+}
+
 type ProcessHeartbeat struct {
 	ProcessID                 string             `json:"process_id"`
 	Role                      string             `json:"role"`

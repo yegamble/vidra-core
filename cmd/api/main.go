@@ -2861,14 +2861,14 @@ func run() error {
 		logger.Info("scheduled publish worker started")
 	}
 
-	// Keep the trending order fresh for instances too large to rank it per
+	// Keep the trending and most-viewed orders fresh for instances too large to rank it per
 	// request. Always on: a small instance's pass reads its few thousand videos
 	// and writes nothing.
 	if runWorkers {
 		workerCtx, workerCancel := context.WithCancel(context.Background())
 		defer workerCancel()
-		go runTrendingRefreshWorker(workerCtx, logger, videosvc, cronLeader)
-		logger.Info("trending refresh worker started")
+		go runFeedSnapshotWorker(workerCtx, logger, videosvc, cronLeader)
+		logger.Info("feed snapshot worker started")
 	}
 
 	// Release publish-after-transcode holds stuck past the timeout (0098). Always
@@ -3843,12 +3843,12 @@ func runScheduledPublishWorker(ctx context.Context, logger *slog.Logger, svc *vi
 	}.Run(ctx, logger)
 }
 
-// runTrendingRefreshWorker recomputes the precomputed trending order (0212) on a
-// ticker until ctx is canceled. One pass reads and scores every listed video
-// (measured ~5 s for 2M), so it is leader-gated; ticks missed during a slow pass are
-// dropped, never queued. If it stops, the feed keeps serving the last order,
-// with visibility still checked on every read.
-func runTrendingRefreshWorker(ctx context.Context, logger *slog.Logger, svc *video.Service, leader *leaderlock.Elector) {
+// runFeedSnapshotWorker recomputes the precomputed trending and most-viewed
+// orders (0212, 0213) on a ticker until ctx is canceled. Each pass reads and
+// ranks every listed video (measured 2-5 s for 2M), so it is leader-gated; ticks
+// missed during a slow pass are dropped, never queued. If it stops, the feed
+// keeps serving the last order, with visibility still checked on every read.
+func runFeedSnapshotWorker(ctx context.Context, logger *slog.Logger, svc *video.Service, leader *leaderlock.Elector) {
 	const interval = 5 * time.Minute
 	jobloop.Loop{
 		Interval: interval,
@@ -3857,6 +3857,11 @@ func runTrendingRefreshWorker(ctx context.Context, logger *slog.Logger, svc *vid
 			FailMsg: "trending refresh failed",
 			Run: func(ctx context.Context, _ time.Time) (int, error) {
 				return svc.RefreshTrending(ctx)
+			},
+		}, {
+			FailMsg: "popular refresh failed",
+			Run: func(ctx context.Context, _ time.Time) (int, error) {
+				return svc.RefreshPopular(ctx)
 			},
 		}},
 	}.Run(ctx, logger)

@@ -13,13 +13,35 @@ import (
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
-// TestTrendingSnapshotMatchesTheLiveRanking holds the precomputed trending
-// order to the statement it replaces. Inside one transaction now() stands
+// TestFeedSnapshotMatchesTheLiveRanking holds the precomputed trending
+// and popular orders to the statement they replace. Inside one transaction now() stands
 // still, so a snapshot taken there must page exactly like the live ranking for
 // every viewer and policy. It then shows what a stale snapshot may and may not
 // do: keep an old order, but never show a video that has since been hidden.
 // The transaction rolls back, so no other test sees the snapshot.
-func TestTrendingSnapshotMatchesTheLiveRanking(t *testing.T) {
+func TestFeedSnapshotMatchesTheLiveRanking(t *testing.T) {
+	for sort, s := range map[string]struct {
+		table   string
+		refresh func(*sqlcgen.Queries, context.Context, int32) (int64, error)
+		list    listSnapshot
+	}{
+		"trending": {"trending_videos", (*sqlcgen.Queries).RefreshTrendingSnapshot, (*sqlcgen.Queries).ListTrendingSnapshot},
+		"popular": {"popular_videos", (*sqlcgen.Queries).RefreshPopularSnapshot, func(q *sqlcgen.Queries, ctx context.Context, arg sqlcgen.ListTrendingSnapshotParams) ([]sqlcgen.ListTrendingSnapshotRow, error) {
+			page, err := q.ListPopularSnapshot(ctx, sqlcgen.ListPopularSnapshotParams(arg))
+			rows := make([]sqlcgen.ListTrendingSnapshotRow, len(page))
+			for i, r := range page {
+				rows[i] = sqlcgen.ListTrendingSnapshotRow(r)
+			}
+			return rows, err
+		}},
+	} {
+		t.Run(sort, func(t *testing.T) { testFeedSnapshot(t, sort, s.table, s.refresh, s.list) })
+	}
+}
+
+type listSnapshot func(*sqlcgen.Queries, context.Context, sqlcgen.ListTrendingSnapshotParams) ([]sqlcgen.ListTrendingSnapshotRow, error)
+
+func testFeedSnapshot(t *testing.T, sort, table string, refreshStmt func(*sqlcgen.Queries, context.Context, int32) (int64, error), list listSnapshot) {
 	ctx := context.Background()
 	st := openStore(t)
 	sfx := seedReadPath(t, st, readPathShape{Owners: 40, Videos: 600, Flags: true})
@@ -46,11 +68,11 @@ func TestTrendingSnapshotMatchesTheLiveRanking(t *testing.T) {
 	ids := func(authed, hide bool, limit, offset int32) (snapshot, live []string) {
 		t.Helper()
 		who := pgtype.UUID{Bytes: viewer, Valid: authed}
-		got, err := q.ListTrendingSnapshot(ctx, sqlcgen.ListTrendingSnapshotParams{ViewerID: who, HideSensitive: hide, ResultLimit: limit, ResultOffset: offset})
+		got, err := list(q, ctx, sqlcgen.ListTrendingSnapshotParams{ViewerID: who, HideSensitive: hide, ResultLimit: limit, ResultOffset: offset})
 		if err != nil {
-			t.Fatalf("ListTrendingSnapshot: %v", err)
+			t.Fatalf("list snapshot: %v", err)
 		}
-		want, err := q.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{Sort: "trending", ViewerID: who, HideSensitive: hide, ResultLimit: limit, ResultOffset: offset})
+		want, err := q.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{Sort: sort, ViewerID: who, HideSensitive: hide, ResultLimit: limit, ResultOffset: offset})
 		if err != nil {
 			t.Fatalf("ListPublicVideosSorted: %v", err)
 		}
@@ -64,15 +86,15 @@ func TestTrendingSnapshotMatchesTheLiveRanking(t *testing.T) {
 	}
 	refresh := func(size int32) int64 {
 		t.Helper()
-		n, err := q.RefreshTrendingSnapshot(ctx, size)
+		n, err := refreshStmt(q, ctx, size)
 		if err != nil {
-			t.Fatalf("RefreshTrendingSnapshot(%d): %v", size, err)
+			t.Fatalf("refresh %s (%d): %v", sort, size, err)
 		}
 		return n
 	}
 	stored := func() (n int) {
 		t.Helper()
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM trending_videos`).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -99,14 +121,14 @@ func TestTrendingSnapshotMatchesTheLiveRanking(t *testing.T) {
 	// Stale order, live visibility.
 	var top [2]uuid.UUID
 	for i := range top {
-		row := tx.QueryRow(ctx, `SELECT t.video_id FROM trending_videos t JOIN videos v ON v.id = t.video_id
+		row := tx.QueryRow(ctx, `SELECT t.video_id FROM `+table+` t JOIN videos v ON v.id = t.video_id
 			WHERE v.privacy = 'public' AND NOT v.is_sensitive ORDER BY t.position OFFSET $1 LIMIT 1`, i)
 		if err := row.Scan(&top[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
 	listed := func(id uuid.UUID) bool {
-		rows, err := q.ListTrendingSnapshot(ctx, sqlcgen.ListTrendingSnapshotParams{ResultLimit: size})
+		rows, err := list(q, ctx, sqlcgen.ListTrendingSnapshotParams{ResultLimit: size})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +140,7 @@ func TestTrendingSnapshotMatchesTheLiveRanking(t *testing.T) {
 	exec("block", `INSERT INTO video_blocks (video_id) VALUES ($1)`, top[0])
 	exec("make private", `UPDATE videos SET privacy = 'private' WHERE id = $1`, top[1])
 	if listed(top[0]) || listed(top[1]) {
-		t.Error("a video hidden after the refresh is still on the trending feed")
+		t.Error("a video hidden after the refresh is still on the feed")
 	}
 	refresh(size)
 	if got, want := ids(false, false, 24, 0); !slices.Equal(got, want) {
