@@ -28,7 +28,9 @@ import (
 type fakeRepo struct {
 	// searchCalls records which search statements ran, in order.
 	searchCalls []string
-	videos      map[uuid.UUID]sqlcgen.GetVideoByIDRow
+	// lastSearch is the argument of the most recent page search.
+	lastSearch sqlcgen.SearchPublicVideosParams
+	videos     map[uuid.UUID]sqlcgen.GetVideoByIDRow
 	// peertubeUUIDs mirrors videos.peertube_uuid: video id -> imported source UUID.
 	peertubeUUIDs map[uuid.UUID]uuid.UUID
 	files         map[uuid.UUID][]sqlcgen.VideoFile
@@ -612,11 +614,13 @@ func (f *fakeRepo) ListAdminVideos(_ context.Context, a sqlcgen.ListAdminVideosP
 
 func (f *fakeRepo) SearchPublicVideos(ctx context.Context, a sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error) {
 	f.searchCalls = append(f.searchCalls, "search")
+	f.lastSearch = a
 	return f.searchRows(ctx, a)
 }
 
 func (f *fakeRepo) SearchPublicVideosScan(ctx context.Context, a sqlcgen.SearchPublicVideosScanParams) ([]sqlcgen.SearchPublicVideosScanRow, error) {
 	f.searchCalls = append(f.searchCalls, "search_scan")
+	f.lastSearch = sqlcgen.SearchPublicVideosParams(a)
 	rows, err := f.searchRows(ctx, sqlcgen.SearchPublicVideosParams(a))
 	out := make([]sqlcgen.SearchPublicVideosScanRow, len(rows))
 	for i, r := range rows {

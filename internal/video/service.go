@@ -3486,6 +3486,7 @@ func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchF
 		Tag:             countArgs.Tag,
 		Category:        countArgs.Category,
 		Language:        countArgs.Language,
+		License:         countArgs.License,
 		TagsAllOf:       countArgs.TagsAllOf,
 		TagsOneOf:       countArgs.TagsOneOf,
 		HideSensitive:   countArgs.HideSensitive,
