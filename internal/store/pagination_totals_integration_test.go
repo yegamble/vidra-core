@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -54,6 +55,16 @@ func TestListTotalsExecuteAgainstPostgres(t *testing.T) {
 	})
 
 	t.Run("admin inventory filters execute and the total matches the page", func(t *testing.T) {
+		// One snapshot for the page and its total: other packages seed and
+		// remove whole fixtures in this database while this runs, and a
+		// fixture vanishing between the two reads looks exactly like the
+		// predicate drift this subtest exists to catch.
+		tx, err := st.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		q := sqlcgen.New(tx)
 		yes, no := true, false
 		handle := "nobody"
 		after := time.Now().Add(-24 * time.Hour)
