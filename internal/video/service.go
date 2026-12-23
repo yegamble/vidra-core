@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -173,6 +174,8 @@ type Repository interface {
 	UnsaveVideo(ctx context.Context, arg sqlcgen.UnsaveVideoParams) error
 	SearchPublicVideos(ctx context.Context, arg sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error)
 	CountSearchPublicVideos(ctx context.Context, arg sqlcgen.CountSearchPublicVideosParams) (int64, error)
+	SearchPublicVideosScan(ctx context.Context, arg sqlcgen.SearchPublicVideosScanParams) ([]sqlcgen.SearchPublicVideosScanRow, error)
+	CountSearchPublicVideosScan(ctx context.Context, arg sqlcgen.CountSearchPublicVideosScanParams) (int64, error)
 	ListPublicVideosByIDs(ctx context.Context, arg sqlcgen.ListPublicVideosByIDsParams) ([]sqlcgen.ListPublicVideosByIDsRow, error)
 	ListRelatedVideosFallback(ctx context.Context, arg sqlcgen.ListRelatedVideosFallbackParams) ([]sqlcgen.ListRelatedVideosFallbackRow, error)
 	ListAdminVideos(ctx context.Context, arg sqlcgen.ListAdminVideosParams) ([]sqlcgen.ListAdminVideosRow, error)
@@ -3419,6 +3422,53 @@ func nullableTime(t *time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
 
+// searchHasTrigram reports whether a search query contains a run of three
+// letters or digits, the shortest text pg_trgm can turn into a trigram for an
+// unanchored ILIKE. The index-driven statements cost in proportion to what
+// they match only when it does; without one they walk the whole GIN index,
+// which measured slower than reading the corpus (a two-letter query's count:
+// ~530 ms against ~310 ms on 200k videos). % and _ are LIKE wildcards and \
+// the escape on this path, so they end a run like any other non-word byte.
+// Erring towards false only costs speed: both forms return the same rows.
+func searchHasTrigram(q string) bool {
+	run := 0
+	for _, r := range q {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			run = 0
+			continue
+		}
+		if run++; run == 3 {
+			return true
+		}
+	}
+	return false
+}
+
+// searchRows runs the local search page, choosing the index-driven statement
+// or the corpus scan by cost alone (searchHasTrigram); the rows are the same.
+func (s *Service) searchRows(ctx context.Context, arg sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error) {
+	if searchHasTrigram(arg.Query) {
+		return s.repo.SearchPublicVideos(ctx, arg)
+	}
+	scanned, err := s.repo.SearchPublicVideosScan(ctx, sqlcgen.SearchPublicVideosScanParams(arg))
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]sqlcgen.SearchPublicVideosRow, len(scanned))
+	for i, r := range scanned {
+		rows[i] = sqlcgen.SearchPublicVideosRow(r)
+	}
+	return rows, nil
+}
+
+// countSearchRows is searchRows' total, routed the same way.
+func (s *Service) countSearchRows(ctx context.Context, arg sqlcgen.CountSearchPublicVideosParams) (int64, error) {
+	if searchHasTrigram(arg.Query) {
+		return s.repo.CountSearchPublicVideos(ctx, arg)
+	}
+	return s.repo.CountSearchPublicVideosScan(ctx, sqlcgen.CountSearchPublicVideosScanParams(arg))
+}
+
 // SearchPublic returns public, published videos whose title matches query
 // (case-insensitive substring), paginated, with discovery-card data. Ingested
 // federated remote videos are UNIONed in by title match, flagged remote
@@ -3430,7 +3480,7 @@ func nullableTime(t *time.Time) pgtype.Timestamptz {
 func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchFilter, sort string, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, int64, error) {
 	viewer := pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed}
 	countArgs := filter.searchParams(query, viewer)
-	rows, err := s.repo.SearchPublicVideos(ctx, sqlcgen.SearchPublicVideosParams{
+	rows, err := s.searchRows(ctx, sqlcgen.SearchPublicVideosParams{
 		Query:           countArgs.Query,
 		ViewerID:        countArgs.ViewerID,
 		Tag:             countArgs.Tag,
@@ -3451,7 +3501,7 @@ func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchF
 	if err != nil {
 		return nil, 0, err
 	}
-	total, err := s.repo.CountSearchPublicVideos(ctx, countArgs)
+	total, err := s.countSearchRows(ctx, countArgs)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -3475,7 +3525,7 @@ func (s *Service) CountSearchPublic(ctx context.Context, query string, filter Se
 	if !viewerAuthed && s.anon != nil {
 		return s.countSearchPublicAnonymous(ctx, query, filter)
 	}
-	return s.repo.CountSearchPublicVideos(ctx, filter.searchParams(query, pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed}))
+	return s.countSearchRows(ctx, filter.searchParams(query, pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed}))
 }
 
 // HydrateByIDs resolves a ranked list of video ids to discovery cards under the

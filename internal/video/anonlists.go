@@ -103,6 +103,6 @@ func (s *Service) countSearchPublicAnonymous(ctx context.Context, query string, 
 		return 0, err
 	}
 	return anonCached(ctx, s.anon, "search_count|"+string(key), func(ctx context.Context) (int64, error) {
-		return s.repo.CountSearchPublicVideos(ctx, args)
+		return s.countSearchRows(ctx, args)
 	})
 }

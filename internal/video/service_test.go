@@ -26,7 +26,9 @@ import (
 // fakeRepo is an in-memory video.Repository. Each video remembers its channel's
 // owner so GetVideoByID can return the joined owner_id.
 type fakeRepo struct {
-	// lastSearch is the argument of the most recent page (not count) search.
+	// searchCalls records which search statements ran, in order.
+	searchCalls []string
+	// lastSearch is the argument of the most recent page search.
 	lastSearch sqlcgen.SearchPublicVideosParams
 	videos     map[uuid.UUID]sqlcgen.GetVideoByIDRow
 	// peertubeUUIDs mirrors videos.peertube_uuid: video id -> imported source UUID.
@@ -610,10 +612,24 @@ func (f *fakeRepo) ListAdminVideos(_ context.Context, a sqlcgen.ListAdminVideosP
 	return all, nil
 }
 
-func (f *fakeRepo) SearchPublicVideos(_ context.Context, a sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error) {
-	if a.ResultLimit != 1<<30 { // the count fake reuses this method with that limit
-		f.lastSearch = a
+func (f *fakeRepo) SearchPublicVideos(ctx context.Context, a sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error) {
+	f.searchCalls = append(f.searchCalls, "search")
+	f.lastSearch = a
+	return f.searchRows(ctx, a)
+}
+
+func (f *fakeRepo) SearchPublicVideosScan(ctx context.Context, a sqlcgen.SearchPublicVideosScanParams) ([]sqlcgen.SearchPublicVideosScanRow, error) {
+	f.searchCalls = append(f.searchCalls, "search_scan")
+	f.lastSearch = sqlcgen.SearchPublicVideosParams(a)
+	rows, err := f.searchRows(ctx, sqlcgen.SearchPublicVideosParams(a))
+	out := make([]sqlcgen.SearchPublicVideosScanRow, len(rows))
+	for i, r := range rows {
+		out[i] = sqlcgen.SearchPublicVideosScanRow(r)
 	}
+	return out, err
+}
+
+func (f *fakeRepo) searchRows(_ context.Context, a sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error) {
 	q := strings.ToLower(a.Query)
 	var all []sqlcgen.SearchPublicVideosRow
 	for _, r := range f.videos {
@@ -2110,8 +2126,18 @@ func (f *fakeRepo) CountWatchHistoryInProgress(ctx context.Context, userID uuid.
 	return int64(len(rows)), err
 }
 
+func (f *fakeRepo) CountSearchPublicVideosScan(ctx context.Context, a sqlcgen.CountSearchPublicVideosScanParams) (int64, error) {
+	f.searchCalls = append(f.searchCalls, "count_scan")
+	return f.countSearch(ctx, sqlcgen.CountSearchPublicVideosParams(a))
+}
+
 func (f *fakeRepo) CountSearchPublicVideos(ctx context.Context, a sqlcgen.CountSearchPublicVideosParams) (int64, error) {
-	rows, err := f.SearchPublicVideos(ctx, sqlcgen.SearchPublicVideosParams{
+	f.searchCalls = append(f.searchCalls, "count")
+	return f.countSearch(ctx, a)
+}
+
+func (f *fakeRepo) countSearch(ctx context.Context, a sqlcgen.CountSearchPublicVideosParams) (int64, error) {
+	rows, err := f.searchRows(ctx, sqlcgen.SearchPublicVideosParams{
 		Query: a.Query, ViewerID: a.ViewerID, Tag: a.Tag, Category: a.Category,
 		Language: a.Language, HideSensitive: a.HideSensitive, ResultLimit: 1 << 30,
 	})
