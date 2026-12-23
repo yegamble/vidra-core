@@ -54,7 +54,7 @@ func TestSearchRoutesShortQueriesToTheScanStatements(t *testing.T) {
 			t.Errorf("SearchPublic(%q) ran %v, want %v", tc.query, repo.searchCalls, tc.want)
 		}
 		repo.searchCalls = nil
-		if _, err := svc.CountSearchPublic(ctx, tc.query, SearchFilter{}, uuid.New(), true); err != nil {
+		if _, err := svc.CountSearchPublic(ctx, tc.query, SearchFilter{}, uuid.New(), true, 24, 0); err != nil {
 			t.Fatalf("CountSearchPublic(%q): %v", tc.query, err)
 		}
 		if !slices.Equal(repo.searchCalls, tc.want[1:]) {

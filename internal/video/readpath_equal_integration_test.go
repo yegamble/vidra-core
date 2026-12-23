@@ -113,8 +113,8 @@ func TestListPublicMatchesTheGeneralStatement(t *testing.T) {
 							for _, r := range rows {
 								want = append(want, card(r.ID, r.Title, r.ChannelHandle, r.AuthorDisplayName, r.Views, r.HasThumbnail, r.IsSensitive, r.DurationSeconds))
 							}
-							if total != wantTotal {
-								t.Errorf("%s: total = %d, want %d", label, total, wantTotal)
+							if total != (video.Total{Rows: wantTotal}) {
+								t.Errorf("%s: total = %+v, want exactly %d", label, total, wantTotal)
 							}
 							if !slices.Equal(got, want) {
 								t.Errorf("%s: rows differ\n got %v\nwant %v", label, got, want)

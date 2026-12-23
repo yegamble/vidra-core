@@ -767,6 +767,9 @@ type videoFeedResponse struct {
 	Sort   string      `json:"sort"`
 	Scope  string      `json:"scope,omitempty"`
 	pageMeta
+	// TotalIsLowerBound marks a total that stopped at video.CountCap. Public
+	// feed only: the other lists that reuse this shape count every row.
+	TotalIsLowerBound bool `json:"total_is_lower_bound,omitempty"`
 }
 
 const (
@@ -872,7 +875,7 @@ func (s *Server) handleListPublicVideos(c *echo.Context) error {
 		}
 		s.attachIPFSPinned(ctx, views)
 		s.gateCards(ctx, !authed, views)
-		return videoFeedResponse{Videos: views, Sort: sort, Scope: scope, pageMeta: page.meta(total)}, nil
+		return videoFeedResponse{Videos: views, Sort: sort, Scope: scope, pageMeta: page.meta(total.Rows), TotalIsLowerBound: total.LowerBound}, nil
 	}
 	if authed {
 		resp, err := build(c.Request().Context())
@@ -956,7 +959,7 @@ type videoSearchResponse struct {
 	// SearchTotal / TotalIsLowerBound / HasMore are vidra-search's own view of
 	// the result set, passed through when it served the request. All three are
 	// POINTERS and omitted when absent, because absent has to mean "unknown":
-	// they are omitted on the local SQL path, and they are omitted by a deployed
+	// they are omitted on the local SQL path (but see TotalIsLowerBound), and they are omitted by a deployed
 	// search service released before it grew the fields. A bare `false` for
 	// has_more would tell a client it had reached the end of a list it had
 	// barely started.
@@ -964,10 +967,10 @@ type videoSearchResponse struct {
 	// SearchTotal is NOT the top-level `total`. `total` stays core's own
 	// per-viewer count — the number of matches this caller could actually be
 	// shown, which is what a "N results" label means. SearchTotal is the size of
-	// the set the RANKER worked over, and TotalIsLowerBound says whether the
-	// ranker saw all of it: true means the service stopped looking, so paging
-	// will run out before `total` is reached and the count should be rendered
-	// "top N" rather than "N". HasMore is the direct answer to "is there another
+	// the set the RANKER worked over. TotalIsLowerBound is true when either count
+	// stopped early: the ranker at its recall cap (so paging can run out before
+	// `total`), or core's own at video.CountCap, which is the one case where it
+	// is set on the local SQL path. Either way render "N+", not "N". HasMore is the direct answer to "is there another
 	// page" and is exact whenever present.
 	SearchTotal       *int64 `json:"search_total,omitempty"`
 	TotalIsLowerBound *bool  `json:"total_is_lower_bound,omitempty"`
@@ -1069,7 +1072,7 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 	// healthy still falls back (ok == false) as the last-resort safety. The public
 	// response contract is identical on every path.
 	var views []videoView
-	var total int64
+	var total video.Total
 	var svcPaging searchServicePaging
 	source := "local"
 	if s.useSearchService() && searchServiceCanRank(filter, sortKey) {
@@ -1092,7 +1095,7 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 			// now that the service reports one: the service's number is not
 			// per-viewer (see CountSearchPublic). The service's view of the set
 			// rides along separately, in search_total/total_is_lower_bound.
-			if n, cerr := s.videosvc.CountSearchPublic(c.Request().Context(), q, filter, viewerID, authed); cerr == nil {
+			if n, cerr := s.videosvc.CountSearchPublic(c.Request().Context(), q, filter, viewerID, authed, page.Limit32(), page.Offset32()); cerr == nil {
 				total = n
 			}
 		}
@@ -1112,8 +1115,14 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 	s.gateCards(c.Request().Context(), anonymousCaller(c), views)
 	// Additive: record the search as a behavioural event (async via the outbox).
 	s.emitSearchSubmitted(c, q, len(views), source)
+	if total.LowerBound {
+		// The flag is about the count a client prints, which is total: a
+		// service that ranked everything must not make a floor look exact.
+		floor := true
+		svcPaging.TotalIsLowerBound = &floor
+	}
 	resp := videoSearchResponse{
-		Query: q, Videos: views, pageMeta: page.meta(total),
+		Query: q, Videos: views, pageMeta: page.meta(total.Rows),
 		SearchTotal:       svcPaging.Total,
 		TotalIsLowerBound: svcPaging.TotalIsLowerBound,
 		HasMore:           svcPaging.HasMore,

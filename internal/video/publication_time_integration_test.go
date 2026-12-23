@@ -49,8 +49,8 @@ func TestNewestFeedUsesPublicationTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	filtered, total, err := svc.SearchPublic(ctx, "uniquepubfixture", video.SearchFilter{PublishedAfter: &after}, video.SearchSortNewest, uuid.Nil, false, 1, 0)
-	if err != nil || total != 1 || len(filtered) != 1 || filtered[0].Video.ID != id {
-		t.Fatalf("date-filtered search returned %d rows, total %d, error %v", len(filtered), total, err)
+	if err != nil || total.Rows != 1 || len(filtered) != 1 || filtered[0].Video.ID != id {
+		t.Fatalf("date-filtered search returned %d rows, total %+v, error %v", len(filtered), total, err)
 	}
 
 }

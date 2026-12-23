@@ -60,11 +60,11 @@ func TestTakedownLeavesTheCachedAnonymousListsAtOnce(t *testing.T) {
 	}
 	matches := func() int64 {
 		t.Helper()
-		n, err := svc.CountSearchPublic(ctx, "coffee routine", video.SearchFilter{}, uuid.Nil, false)
+		n, err := svc.CountSearchPublic(ctx, "coffee routine", video.SearchFilter{}, uuid.Nil, false, 24, 0)
 		if err != nil {
 			t.Fatalf("CountSearchPublic: %v", err)
 		}
-		return n
+		return n.Rows
 	}
 	for _, sort := range []string{"recent", "trending"} {
 		for _, id := range ids {

@@ -658,7 +658,9 @@ ORDER BY p.by_views DESC, p.by_score DESC, p.by_date DESC, p.by_name ASC, p.crea
 -- name: CountPublicVideosLocal :one
 -- CountPublicVideosSorted for the anonymous, local, unfiltered shape: the total
 -- that goes with ListPublicVideosRecent and ListPublicVideosRanked.
-SELECT count(*)::bigint
+-- It stops at stop_after rows (NULL counts them all); see video.Total.
+SELECT count(*)::bigint FROM (
+SELECT 1
 FROM videos v
 WHERE v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
@@ -666,7 +668,9 @@ WHERE v.privacy = 'public' AND v.state = 'published'
       SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
       WHERE uc.id = v.channel_id AND u.unlisted
   )
-  AND NOT (v.is_sensitive AND sqlc.arg('hide_sensitive')::bool);
+  AND NOT (v.is_sensitive AND sqlc.arg('hide_sensitive')::bool)
+LIMIT sqlc.narg('stop_after')::bigint
+) AS counted;
 
 -- name: CountPublicVideosSorted :one
 -- How many rows ListPublicVideosSorted would return for the same filters,
@@ -675,7 +679,9 @@ WHERE v.privacy = 'public' AND v.state = 'published'
 -- blocks are per-VIEWER, and ?scope=local drops the remote arm entirely. A
 -- total taken over anything wider would promise pages the feed cannot serve.
 -- The sort mode is deliberately absent: ordering cannot change a count.
-SELECT count(*)::bigint
+-- It stops at stop_after rows (NULL counts them all); see video.Total.
+SELECT count(*)::bigint FROM (
+SELECT 1
 FROM (
     SELECT v.id,
            false AS remote,
@@ -772,7 +778,9 @@ FROM (
           WHERE (rab.blocker_id = sqlc.narg('viewer_id') OR rab.blocker_id IS NULL)
             AND rab.actor_url = rv.remote_actor_url
       )
-) AS feed;
+) AS feed
+LIMIT sqlc.narg('stop_after')::bigint
+) AS counted;
 
 -- name: ListSubscriptionVideos :many
 -- The "subscriptions" feed (remote-content §3): a UNION of public (and, the
@@ -1184,8 +1192,9 @@ LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 -- How many rows SearchPublicVideos would return for the same query, filters
 -- and viewer, ignoring pagination. The match predicates are repeated
 -- verbatim; only the relevance ORDER BY is dropped, which cannot change a
--- count.
-SELECT count(*)::bigint
+-- count. It stops at stop_after rows (NULL counts them all); see video.Total.
+SELECT count(*)::bigint FROM (
+SELECT 1
 FROM (
     SELECT v.id,
            false AS remote,
@@ -1323,7 +1332,9 @@ FROM (
 WHERE (sqlc.narg('duration_min')::int IS NULL OR feed.duration_seconds >= sqlc.narg('duration_min')::int)
   AND (sqlc.narg('duration_max')::int IS NULL OR feed.duration_seconds <= sqlc.narg('duration_max')::int)
   AND (sqlc.narg('published_after')::timestamptz IS NULL OR feed.created_at >= sqlc.narg('published_after')::timestamptz)
-  AND (sqlc.narg('published_before')::timestamptz IS NULL OR feed.created_at <= sqlc.narg('published_before')::timestamptz);
+  AND (sqlc.narg('published_before')::timestamptz IS NULL OR feed.created_at <= sqlc.narg('published_before')::timestamptz)
+LIMIT sqlc.narg('stop_after')::bigint
+) AS counted;
 
 -- name: ListPublicVideosByIDs :many
 -- Hydrate a set of ranked video ids to discovery cards under the FULL canonical

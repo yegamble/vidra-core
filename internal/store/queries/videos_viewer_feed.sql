@@ -131,28 +131,24 @@ CROSS JOIN LATERAL (
 ORDER BY p.by_views DESC, p.by_score DESC, p.by_date DESC, p.by_name ASC, p.created_at DESC, p.id DESC;
 
 -- name: CountPublicVideosViewer :one
-WITH hidden AS MATERIALIZED (
-    SELECT hc.id FROM muted_accounts m JOIN channels hc ON hc.owner_id = m.muted_id
-    WHERE m.muter_id = sqlc.arg('viewer_id')::uuid
-    UNION ALL
-    SELECT hc.id FROM user_blocks ub JOIN channels hc ON hc.owner_id = ub.blocked_id
-    WHERE ub.blocker_id = sqlc.arg('viewer_id')::uuid
-    UNION ALL
-    SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-    WHERE u.unlisted
-)
-SELECT (
-    (SELECT count(*) FROM videos v WHERE v.privacy = 'public' AND v.state = 'published')
-  + (SELECT count(*) FROM videos v WHERE v.privacy = 'internal' AND v.state = 'published')
-  - (SELECT count(*) FROM (
-        SELECT v.id FROM video_blocks b JOIN videos v ON v.id = b.video_id
-        WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
-        UNION
-        SELECT v.id FROM hidden h JOIN videos v ON v.channel_id = h.id
-        WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
-        UNION
-        SELECT v.id FROM videos v
-        WHERE v.is_sensitive AND v.state = 'published' AND v.privacy IN ('public', 'internal')
-          AND vidra_sensitive_hidden(true, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.arg('viewer_id')::uuid)
-    ) excluded)
-)::bigint;
+-- The total that goes with ListPublicVideosRecentViewer and
+-- ListPublicVideosRankedViewer: their predicates, stopping at stop_after rows
+-- (NULL counts them all); see video.Total.
+SELECT count(*)::bigint FROM (
+    SELECT 1
+    FROM videos v
+    WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
+      AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+      AND v.channel_id NOT IN (
+          SELECT hc.id FROM muted_accounts m JOIN channels hc ON hc.owner_id = m.muted_id
+          WHERE m.muter_id = sqlc.arg('viewer_id')::uuid
+          UNION ALL
+          SELECT hc.id FROM user_blocks ub JOIN channels hc ON hc.owner_id = ub.blocked_id
+          WHERE ub.blocker_id = sqlc.arg('viewer_id')::uuid
+          UNION ALL
+          SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
+          WHERE u.unlisted
+      )
+      AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.arg('viewer_id')::uuid))
+    LIMIT sqlc.narg('stop_after')::bigint
+) AS counted;

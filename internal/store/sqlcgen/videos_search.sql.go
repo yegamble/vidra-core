@@ -132,8 +132,13 @@ WITH visible AS (
       AND ($11::int IS NULL OR rv.duration_seconds <= $11::int)
       AND ($12::timestamptz IS NULL OR COALESCE(rv.published_at, rv.fetched_at)::timestamptz >= $12::timestamptz)
       AND ($13::timestamptz IS NULL OR COALESCE(rv.published_at, rv.fetched_at)::timestamptz <= $13::timestamptz)
+), counted AS (
+    -- It stops at stop_after rows (NULL counts them all); see video.Total.
+    -- A CTE rather than a subquery so sqlc numbers this parameter last, which
+    -- keeps the Params struct convertible to CountSearchPublicVideosScan's.
+    SELECT 1 FROM matched LIMIT $14::bigint
 )
-SELECT count(*)::bigint FROM matched
+SELECT count(*)::bigint FROM counted
 `
 
 type CountSearchPublicVideosParams struct {
@@ -150,6 +155,7 @@ type CountSearchPublicVideosParams struct {
 	DurationMax     *int32             `json:"duration_max"`
 	PublishedAfter  pgtype.Timestamptz `json:"published_after"`
 	PublishedBefore pgtype.Timestamptz `json:"published_before"`
+	StopAfter       *int64             `json:"stop_after"`
 }
 
 // How many rows SearchPublicVideos would return for the same query, filters
@@ -171,6 +177,7 @@ func (q *Queries) CountSearchPublicVideos(ctx context.Context, arg CountSearchPu
 		arg.DurationMax,
 		arg.PublishedAfter,
 		arg.PublishedBefore,
+		arg.StopAfter,
 	)
 	var column_1 int64
 	err := row.Scan(&column_1)

@@ -162,7 +162,7 @@ type Repository interface {
 	CountPublicVideosSorted(ctx context.Context, arg sqlcgen.CountPublicVideosSortedParams) (int64, error)
 	ListPublicVideosRecent(ctx context.Context, arg sqlcgen.ListPublicVideosRecentParams) ([]sqlcgen.ListPublicVideosRecentRow, error)
 	ListPublicVideosRanked(ctx context.Context, arg sqlcgen.ListPublicVideosRankedParams) ([]sqlcgen.ListPublicVideosRankedRow, error)
-	CountPublicVideosLocal(ctx context.Context, hideSensitive bool) (int64, error)
+	CountPublicVideosLocal(ctx context.Context, arg sqlcgen.CountPublicVideosLocalParams) (int64, error)
 	ListPublicVideosRecentViewer(ctx context.Context, arg sqlcgen.ListPublicVideosRecentViewerParams) ([]sqlcgen.ListPublicVideosRecentViewerRow, error)
 	ListPublicVideosRankedViewer(ctx context.Context, arg sqlcgen.ListPublicVideosRankedViewerParams) ([]sqlcgen.ListPublicVideosRankedViewerRow, error)
 	CountPublicVideosViewer(ctx context.Context, arg sqlcgen.CountPublicVideosViewerParams) (int64, error)
@@ -2983,14 +2983,14 @@ type FeedFilter struct {
 // tag/category/language filter is active — remote videos carry no local
 // taxonomy); the default local scope never includes them. The caller clamps
 // limit/offset.
-func (s *Service) ListPublic(ctx context.Context, sort, scope string, filter FeedFilter, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, int64, error) {
+func (s *Service) ListPublic(ctx context.Context, sort, scope string, filter FeedFilter, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, Total, error) {
 	if !viewerAuthed && s.anon != nil {
 		return s.listPublicAnonymous(ctx, sort, scope, filter, limit, offset)
 	}
 	return s.listPublic(ctx, sort, scope, filter, viewerID, viewerAuthed, limit, offset)
 }
 
-func (s *Service) listPublic(ctx context.Context, sort, scope string, filter FeedFilter, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, int64, error) {
+func (s *Service) listPublic(ctx context.Context, sort, scope string, filter FeedFilter, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, Total, error) {
 	viewer := pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed}
 	includeRemote := NormalizeFeedScope(scope) == FeedScopeAll
 	tag, category, language := nilIfEmpty(strings.ToLower(filter.Tag)), nilIfEmpty(filter.Category), filter.Languages
@@ -3000,7 +3000,7 @@ func (s *Service) listPublic(ctx context.Context, sort, scope string, filter Fee
 	sort = NormalizeFeedSort(sort)
 	var (
 		rows  []sqlcgen.ListPublicVideosSortedRow
-		total int64
+		total Total
 		err   error
 	)
 	plain := !includeRemote && tag == nil && category == nil && language == nil
@@ -3024,18 +3024,22 @@ func (s *Service) listPublic(ctx context.Context, sort, scope string, filter Fee
 		if err == nil {
 			// Same filters, same viewer, same scope — only the ordering and
 			// the page bounds are dropped.
-			total, err = s.repo.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{
+			var n int64
+			stop := countStop(limit, offset)
+			n, err = s.repo.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{
 				IncludeRemote: includeRemote,
 				ViewerID:      viewer,
 				Tag:           tag,
 				Category:      category,
 				Language:      language,
 				HideSensitive: filter.HideSensitive,
+				StopAfter:     stop,
 			})
+			total = totalFrom(n, stop)
 		}
 	}
 	if err != nil {
-		return nil, 0, err
+		return nil, Total{}, err
 	}
 	items := make([]FeedItem, 0, len(rows))
 	for _, r := range rows {
@@ -3050,14 +3054,14 @@ func (s *Service) listPublic(ctx context.Context, sort, scope string, filter Fee
 // viewer, local scope, no filter) from the statements written for it. They
 // return ListPublicVideosSorted's columns, rows and order without building
 // every public row to keep twenty.
-func (s *Service) listPublicLocalAnonymous(ctx context.Context, sort string, hideSensitive bool, limit, offset int32) ([]sqlcgen.ListPublicVideosSortedRow, int64, error) {
+func (s *Service) listPublicLocalAnonymous(ctx context.Context, sort string, hideSensitive bool, limit, offset int32) ([]sqlcgen.ListPublicVideosSortedRow, Total, error) {
 	var rows []sqlcgen.ListPublicVideosSortedRow
 	if sort == "recent" {
 		page, err := s.repo.ListPublicVideosRecent(ctx, sqlcgen.ListPublicVideosRecentParams{
 			HideSensitive: hideSensitive, ResultLimit: limit, ResultOffset: offset,
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, Total{}, err
 		}
 		rows = make([]sqlcgen.ListPublicVideosSortedRow, len(page))
 		for i, r := range page {
@@ -3068,28 +3072,31 @@ func (s *Service) listPublicLocalAnonymous(ctx context.Context, sort string, hid
 			Sort: sort, HideSensitive: hideSensitive, ResultLimit: limit, ResultOffset: offset,
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, Total{}, err
 		}
 		rows = make([]sqlcgen.ListPublicVideosSortedRow, len(page))
 		for i, r := range page {
 			rows[i] = sqlcgen.ListPublicVideosSortedRow(r)
 		}
 	}
-	total, err := s.repo.CountPublicVideosLocal(ctx, hideSensitive)
-	return rows, total, err
+	stop := countStop(limit, offset)
+	n, err := s.repo.CountPublicVideosLocal(ctx, sqlcgen.CountPublicVideosLocalParams{
+		HideSensitive: hideSensitive, StopAfter: stop,
+	})
+	return rows, totalFrom(n, stop), err
 }
 
 // listPublicLocalViewer is listPublicLocalAnonymous for a signed-in viewer: the
 // same shape (local scope, no filter) with the viewer's internal videos, mutes,
 // blocks and per-flag sensitive policy applied by statements written for it.
-func (s *Service) listPublicLocalViewer(ctx context.Context, sort string, viewerID uuid.UUID, hideSensitive bool, limit, offset int32) ([]sqlcgen.ListPublicVideosSortedRow, int64, error) {
+func (s *Service) listPublicLocalViewer(ctx context.Context, sort string, viewerID uuid.UUID, hideSensitive bool, limit, offset int32) ([]sqlcgen.ListPublicVideosSortedRow, Total, error) {
 	var rows []sqlcgen.ListPublicVideosSortedRow
 	if sort == "recent" {
 		page, err := s.repo.ListPublicVideosRecentViewer(ctx, sqlcgen.ListPublicVideosRecentViewerParams{
 			ViewerID: viewerID, HideSensitive: hideSensitive, ResultLimit: limit, ResultOffset: offset,
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, Total{}, err
 		}
 		rows = make([]sqlcgen.ListPublicVideosSortedRow, len(page))
 		for i, r := range page {
@@ -3100,17 +3107,18 @@ func (s *Service) listPublicLocalViewer(ctx context.Context, sort string, viewer
 			Sort: sort, ViewerID: viewerID, HideSensitive: hideSensitive, ResultLimit: limit, ResultOffset: offset,
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, Total{}, err
 		}
 		rows = make([]sqlcgen.ListPublicVideosSortedRow, len(page))
 		for i, r := range page {
 			rows[i] = sqlcgen.ListPublicVideosSortedRow(r)
 		}
 	}
-	total, err := s.repo.CountPublicVideosViewer(ctx, sqlcgen.CountPublicVideosViewerParams{
-		ViewerID: viewerID, HideSensitive: hideSensitive,
+	stop := countStop(limit, offset)
+	n, err := s.repo.CountPublicVideosViewer(ctx, sqlcgen.CountPublicVideosViewerParams{
+		ViewerID: viewerID, HideSensitive: hideSensitive, StopAfter: stop,
 	})
-	return rows, total, err
+	return rows, totalFrom(n, stop), err
 }
 
 // ListSubscriptions returns the user's subscriptions feed (remote-content §3):
@@ -3461,12 +3469,20 @@ func (s *Service) searchRows(ctx context.Context, arg sqlcgen.SearchPublicVideos
 	return rows, nil
 }
 
-// countSearchRows is searchRows' total, routed the same way.
-func (s *Service) countSearchRows(ctx context.Context, arg sqlcgen.CountSearchPublicVideosParams) (int64, error) {
+// countSearchRows is searchRows' total, routed the same way. arg.StopAfter is
+// set (countStop).
+func (s *Service) countSearchRows(ctx context.Context, arg sqlcgen.CountSearchPublicVideosParams) (Total, error) {
+	var n int64
+	var err error
 	if searchHasTrigram(arg.Query) {
-		return s.repo.CountSearchPublicVideos(ctx, arg)
+		n, err = s.repo.CountSearchPublicVideos(ctx, arg)
+	} else {
+		n, err = s.repo.CountSearchPublicVideosScan(ctx, sqlcgen.CountSearchPublicVideosScanParams(arg))
 	}
-	return s.repo.CountSearchPublicVideosScan(ctx, sqlcgen.CountSearchPublicVideosScanParams(arg))
+	if err != nil {
+		return Total{}, err
+	}
+	return totalFrom(n, arg.StopAfter), nil
 }
 
 // SearchPublic returns public, published videos whose title matches query
@@ -3477,9 +3493,10 @@ func (s *Service) countSearchRows(ctx context.Context, arg sqlcgen.CountSearchPu
 // videos (they carry no local taxonomy), while the duration and publish-window
 // filters apply to both arms. sort must be one of SearchSorts() — the caller
 // validates it, along with query, limit, and offset.
-func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchFilter, sort string, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, int64, error) {
+func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchFilter, sort string, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) ([]FeedItem, Total, error) {
 	viewer := pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed}
 	countArgs := filter.searchParams(query, viewer)
+	countArgs.StopAfter = countStop(limit, offset)
 	rows, err := s.searchRows(ctx, sqlcgen.SearchPublicVideosParams{
 		Query:           countArgs.Query,
 		ViewerID:        countArgs.ViewerID,
@@ -3499,11 +3516,11 @@ func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchF
 		ResultOffset:    offset,
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, Total{}, err
 	}
 	total, err := s.countSearchRows(ctx, countArgs)
 	if err != nil {
-		return nil, 0, err
+		return nil, Total{}, err
 	}
 	items := make([]FeedItem, 0, len(rows))
 	for _, r := range rows {
@@ -3520,12 +3537,15 @@ func (s *Service) SearchPublic(ctx context.Context, query string, filter SearchF
 // index holds static eligibility and knows nothing about this caller's mutes,
 // blocks, or the unlisted owners it cannot see. This count is the number of
 // rows the caller could actually be shown, which is what a "N results" label
-// has to mean.
-func (s *Service) CountSearchPublic(ctx context.Context, query string, filter SearchFilter, viewerID uuid.UUID, viewerAuthed bool) (int64, error) {
+// has to mean. limit and offset are the page it goes with (see Total).
+func (s *Service) CountSearchPublic(ctx context.Context, query string, filter SearchFilter, viewerID uuid.UUID, viewerAuthed bool, limit, offset int32) (Total, error) {
+	args := filter.searchParams(query, pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed})
+	args.StopAfter = countStop(limit, offset)
 	if !viewerAuthed && s.anon != nil {
-		return s.countSearchPublicAnonymous(ctx, query, filter)
+		args.ViewerID = pgtype.UUID{} // one cache key for every caller without an account
+		return s.countSearchPublicAnonymous(ctx, args)
 	}
-	return s.countSearchRows(ctx, filter.searchParams(query, pgtype.UUID{Bytes: viewerID, Valid: viewerAuthed}))
+	return s.countSearchRows(ctx, args)
 }
 
 // HydrateByIDs resolves a ranked list of video ids to discovery cards under the

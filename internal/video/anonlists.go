@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -72,19 +71,19 @@ func (r invalidatingRepo) DeleteVideo(ctx context.Context, id uuid.UUID) error {
 
 type feedPage struct {
 	items []FeedItem
-	total int64
+	total Total
 }
 
 // listPublicAnonymous is ListPublic for a caller without an account, through
 // the cache. The key is the whole request; a signed-in caller never gets here.
-func (s *Service) listPublicAnonymous(ctx context.Context, sort, scope string, filter FeedFilter, limit, offset int32) ([]FeedItem, int64, error) {
+func (s *Service) listPublicAnonymous(ctx context.Context, sort, scope string, filter FeedFilter, limit, offset int32) ([]FeedItem, Total, error) {
 	key, err := json.Marshal(struct {
 		Sort, Scope   string
 		Filter        FeedFilter
 		Limit, Offset int32
 	}{NormalizeFeedSort(sort), NormalizeFeedScope(scope), filter, limit, offset})
 	if err != nil {
-		return nil, 0, err
+		return nil, Total{}, err
 	}
 	page, err := anonCached(ctx, s.anon, "feed|"+string(key), func(ctx context.Context) (feedPage, error) {
 		items, total, err := s.listPublic(ctx, sort, scope, filter, uuid.Nil, false, limit, offset)
@@ -95,14 +94,13 @@ func (s *Service) listPublicAnonymous(ctx context.Context, sort, scope string, f
 }
 
 // countSearchPublicAnonymous is CountSearchPublic's cached form, keyed by the
-// statement's whole argument (query, facets, hide policy).
-func (s *Service) countSearchPublicAnonymous(ctx context.Context, query string, filter SearchFilter) (int64, error) {
-	args := filter.searchParams(query, pgtype.UUID{})
+// statement's whole argument (query, facets, hide policy, where it stops).
+func (s *Service) countSearchPublicAnonymous(ctx context.Context, args sqlcgen.CountSearchPublicVideosParams) (Total, error) {
 	key, err := json.Marshal(args)
 	if err != nil {
-		return 0, err
+		return Total{}, err
 	}
-	return anonCached(ctx, s.anon, "search_count|"+string(key), func(ctx context.Context) (int64, error) {
+	return anonCached(ctx, s.anon, "search_count|"+string(key), func(ctx context.Context) (Total, error) {
 		return s.countSearchRows(ctx, args)
 	})
 }

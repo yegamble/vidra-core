@@ -25,8 +25,8 @@ func TestAnonymousListIsReadOnceAndSignedInListsNever(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		items, total, err := svc.ListPublic(ctx, "recent", "local", FeedFilter{}, uuid.Nil, false, 20, 0)
-		if err != nil || total != 1 || len(items) != 1 || items[0].Video.ID != v.ID {
-			t.Fatalf("call %d: %v, total %d, %v", i, feedIDs(items), total, err)
+		if err != nil || total != (Total{Rows: 1}) || len(items) != 1 || items[0].Video.ID != v.ID {
+			t.Fatalf("call %d: %v, total %+v, %v", i, feedIDs(items), total, err)
 		}
 		items[0] = FeedItem{} // a caller scribbling on its page must not reach the next caller's
 	}
@@ -57,12 +57,12 @@ func TestAnonymousListKeyIsTheWholeRequest(t *testing.T) {
 	repo.calls = nil
 
 	shown, total, _ := svc.ListPublic(ctx, "recent", "local", FeedFilter{}, uuid.Nil, false, 20, 0)
-	if len(shown) != 2 || total != 2 {
-		t.Fatalf("policy off: %v, total %d", feedIDs(shown), total)
+	if len(shown) != 2 || total != (Total{Rows: 2}) {
+		t.Fatalf("policy off: %v, total %+v", feedIDs(shown), total)
 	}
 	hidden, total, _ := svc.ListPublic(ctx, "recent", "local", FeedFilter{HideSensitive: true}, uuid.Nil, false, 20, 0)
-	if len(hidden) != 1 || hidden[0].Video.ID != plain.ID || total != 1 {
-		t.Fatalf("policy hide: %v, total %d — the policy-off page was served", feedIDs(hidden), total)
+	if len(hidden) != 1 || hidden[0].Video.ID != plain.ID || total != (Total{Rows: 1}) {
+		t.Fatalf("policy hide: %v, total %+v — the policy-off page was served", feedIDs(hidden), total)
 	}
 	if page2, _, _ := svc.ListPublic(ctx, "recent", "local", FeedFilter{}, uuid.Nil, false, 20, 20); len(page2) != 0 {
 		t.Fatalf("offset 20 = %v, want an empty page of its own", feedIDs(page2))
@@ -83,8 +83,8 @@ func TestVideoWritesInvalidateAnonymousLists(t *testing.T) {
 	list := func() []uuid.UUID {
 		t.Helper()
 		items, total, err := svc.ListPublic(ctx, "recent", "local", FeedFilter{}, uuid.Nil, false, 20, 0)
-		if err != nil || int(total) != len(items) {
-			t.Fatalf("list: %d items, total %d, %v", len(items), total, err)
+		if err != nil || int(total.Rows) != len(items) {
+			t.Fatalf("list: %d items, total %+v, %v", len(items), total, err)
 		}
 		ids := feedIDs(items)
 		slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
@@ -132,11 +132,11 @@ func TestAnonymousSearchCountIsReadOnce(t *testing.T) {
 	publishDraft(t, svc, ctx, ch, CreateInput{Title: "gopher one", Privacy: "public"})
 	count := func(authed bool) int64 {
 		t.Helper()
-		n, err := svc.CountSearchPublic(ctx, "gopher", SearchFilter{}, uuid.New(), authed)
+		n, err := svc.CountSearchPublic(ctx, "gopher", SearchFilter{}, uuid.New(), authed, 24, 0)
 		if err != nil {
 			t.Fatalf("CountSearchPublic: %v", err)
 		}
-		return n
+		return n.Rows
 	}
 	if count(false) != 1 {
 		t.Fatal("first count")
