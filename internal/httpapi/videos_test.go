@@ -3166,6 +3166,13 @@ func (f *videoFakeRepo) CountPublicVideosViewer(ctx context.Context, a sqlcgen.C
 	})
 }
 
+// No precomputed trending order, as on a small instance: the feed ranks live.
+func (f *videoFakeRepo) ListTrendingSnapshot(context.Context, sqlcgen.ListTrendingSnapshotParams) ([]sqlcgen.ListTrendingSnapshotRow, error) {
+	return nil, nil
+}
+
+func (f *videoFakeRepo) RefreshTrendingSnapshot(context.Context, int32) (int64, error) { return 0, nil }
+
 func (f *videoFakeRepo) ListDownloadEnabledVideoIDs(_ context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
 	f.downloadLookups++
 	var out []uuid.UUID
