@@ -58,6 +58,9 @@ import (
 // videoFakeRepo is an in-memory video.Repository. It resolves a new video's
 // owner from the shared channelFakeRepo so GetVideoByID can return owner_id.
 type videoFakeRepo struct {
+	// searchCountHook, when set, runs first in CountSearchPublicVideos.
+	searchCountHook func(context.Context) error
+
 	corpus              int64 // see counted
 	listFilesErr        error // makes ListVideoFiles fail
 	identifierLookupErr error
@@ -3224,6 +3227,11 @@ func (f *videoFakeRepo) CountSearchPublicVideosScan(ctx context.Context, a sqlcg
 }
 
 func (f *videoFakeRepo) CountSearchPublicVideos(ctx context.Context, a sqlcgen.CountSearchPublicVideosParams) (int64, error) {
+	if f.searchCountHook != nil {
+		if err := f.searchCountHook(ctx); err != nil {
+			return 0, err
+		}
+	}
 	rows, err := f.SearchPublicVideos(ctx, sqlcgen.SearchPublicVideosParams{
 		Query: a.Query, ViewerID: a.ViewerID, Tag: a.Tag, Category: a.Category,
 		Language: a.Language, TagsAllOf: a.TagsAllOf, TagsOneOf: a.TagsOneOf,

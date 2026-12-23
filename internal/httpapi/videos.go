@@ -1076,6 +1076,16 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 	var svcPaging searchServicePaging
 	source := "local"
 	if s.useSearchService() && searchServiceCanRank(filter, sortKey) {
+		// Core's own count (below) runs while the service ranks. It is cancelled
+		// if the service does not answer and SQL has to: that counts for itself.
+		ctx, cancel := context.WithCancel(c.Request().Context())
+		defer cancel()
+		counted := make(chan video.Total, 1) // buffered: nobody may be left to receive
+		go func() {
+			// A failed count is an unknown total, not a failed search.
+			n, _ := s.videosvc.CountSearchPublic(ctx, q, filter, viewerID, authed, page.Limit32(), page.Offset32())
+			counted <- n
+		}()
 		svcViews, paging, ok := s.searchViaService(c, q, filter, page.Limit, page.Offset, viewerID, authed)
 		if ok && serviceAnsweredNothingOnPageOne(svcViews, page.Offset) {
 			// A healthy service that returned NOTHING for the first page is the
@@ -1095,9 +1105,10 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 			// now that the service reports one: the service's number is not
 			// per-viewer (see CountSearchPublic). The service's view of the set
 			// rides along separately, in search_total/total_is_lower_bound.
-			if n, cerr := s.videosvc.CountSearchPublic(c.Request().Context(), q, filter, viewerID, authed, page.Limit32(), page.Offset32()); cerr == nil {
-				total = n
-			}
+			total = <-counted
+		} else {
+			cancel()
+			<-counted // so it does not outlive the request
 		}
 	}
 	if source == "local" {
