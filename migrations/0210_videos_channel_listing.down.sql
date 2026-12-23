@@ -1,0 +1,1 @@
+DROP INDEX videos_channel_listing_idx;

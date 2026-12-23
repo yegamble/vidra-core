@@ -1568,6 +1568,51 @@ func (q *Queries) ListOwnerVideos(ctx context.Context, arg ListOwnerVideosParams
 }
 
 const listPublicVideosByChannel = `-- name: ListPublicVideosByChannel :many
+WITH page AS MATERIALIZED (
+    (SELECT v.id, COALESCE(v.peertube_published_at, v.created_at) AS asc_key, NULL::timestamptz AS desc_key
+     FROM videos v
+     WHERE v.channel_id = $1 AND (v.privacy = 'public' OR (v.privacy = 'internal' AND $2::uuid IS NOT NULL))
+       AND v.state = 'published'
+       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+       AND EXISTS (
+           SELECT 1 FROM channels c
+           WHERE c.id = $1
+             AND NOT EXISTS (
+                 SELECT 1 FROM muted_accounts m
+                 WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM user_blocks ub
+                 WHERE ub.blocker_id = $2 AND ub.blocked_id = c.owner_id
+             )
+       )
+       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $3::bool, $2::uuid))
+       AND $4::text = 'published_at'
+     ORDER BY COALESCE(v.peertube_published_at, v.created_at) ASC, v.id DESC
+     LIMIT $6 OFFSET $5)
+    UNION ALL
+    (SELECT v.id, NULL::timestamptz AS asc_key, COALESCE(v.peertube_published_at, v.created_at) AS desc_key
+     FROM videos v
+     WHERE v.channel_id = $1 AND (v.privacy = 'public' OR (v.privacy = 'internal' AND $2::uuid IS NOT NULL))
+       AND v.state = 'published'
+       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+       AND EXISTS (
+           SELECT 1 FROM channels c
+           WHERE c.id = $1
+             AND NOT EXISTS (
+                 SELECT 1 FROM muted_accounts m
+                 WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM user_blocks ub
+                 WHERE ub.blocker_id = $2 AND ub.blocked_id = c.owner_id
+             )
+       )
+       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $3::bool, $2::uuid))
+       AND $4::text <> 'published_at'
+     ORDER BY COALESCE(v.peertube_published_at, v.created_at) DESC, v.id DESC
+     LIMIT $6 OFFSET $5)
+)
 SELECT v.id, v.channel_id, v.title, v.description, v.privacy, v.state,
        v.created_at, v.updated_at,
        COALESCE(vc.views, 0)::bigint AS views,
@@ -1578,37 +1623,13 @@ SELECT v.id, v.channel_id, v.title, v.description, v.privacy, v.state,
        c.handle AS channel_handle, c.display_name AS channel_display_name,
        au.display_name AS author_display_name,
        vm.duration_seconds, v.is_sensitive, v.sensitive_flags, v.sensitive_reason, COALESCE(v.peertube_published_at, v.created_at)::timestamptz AS listed_at, v.short_code
-FROM videos v
+FROM page p
+JOIN videos v ON v.id = p.id
 JOIN channels c ON c.id = v.channel_id
 JOIN users au ON au.id = c.owner_id
 LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 LEFT JOIN video_metadata vm ON vm.video_id = v.id
-WHERE v.channel_id = $1 AND (v.privacy = 'public' OR (v.privacy = 'internal' AND $2::uuid IS NOT NULL))
-  AND v.state = 'published'
-  AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
-  -- A16 ruling: the per-viewer mute/block clause, verbatim from
-  -- ListPublicVideosSorted. It was missing here alone, so a muted account's own
-  -- channel page kept listing everything the mute hid everywhere else, and an
-  -- autosuggest channel hit linked straight to it. viewer_id is NULL for an
-  -- anonymous caller, which makes both NOT EXISTS trivially true.
-  AND NOT EXISTS (
-      SELECT 1 FROM muted_accounts m
-      WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM user_blocks ub
-      WHERE ub.blocker_id = $2 AND ub.blocked_id = c.owner_id
-  )
-  -- Sensitive-content "hide" moved INTO the query (it used to be a Go-side skip
-  -- over the whole result set). With a LIMIT that filter has to be in SQL or a
-  -- page would silently return fewer rows than asked for and the total would
-  -- count rows the caller can never see.
-  AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $3::bool, $2::uuid))
-ORDER BY
-    CASE WHEN $4::text = 'published_at' THEN COALESCE(v.peertube_published_at, v.created_at) END ASC,
-    CASE WHEN $4::text <> 'published_at' THEN COALESCE(v.peertube_published_at, v.created_at) END DESC,
-    v.id DESC
-LIMIT $6 OFFSET $5
+ORDER BY p.asc_key ASC, p.desc_key DESC, v.id DESC
 `
 
 type ListPublicVideosByChannelParams struct {
@@ -1645,6 +1666,12 @@ type ListPublicVideosByChannelRow struct {
 // A channel's public, published videos with discovery-card data — plus its
 // 'internal' ones when the viewer is signed in (viewer_id non-NULL; 0160: the
 // tier is visible to any signed-in account of this instance, never anonymous).
+// Shape: one branch per sort direction, each a plain ORDER BY that
+// videos_channel_listing_idx (0210) serves, so the scan stops at the page; the
+// branch for the other direction is switched off by its sort test before it
+// reads anything. The owner mute/block check is evaluated once, and card data
+// is joined for the page only. TestChannelAndRelatedListsMatchTheReferenceStatements
+// holds the rows and their order to the previous single-sort form.
 func (q *Queries) ListPublicVideosByChannel(ctx context.Context, arg ListPublicVideosByChannelParams) ([]ListPublicVideosByChannelRow, error) {
 	rows, err := q.db.Query(ctx, listPublicVideosByChannel,
 		arg.ChannelID,
@@ -2475,6 +2502,56 @@ func (q *Queries) ListQuarantinedVideos(ctx context.Context, arg ListQuarantined
 }
 
 const listRelatedVideosFallback = `-- name: ListRelatedVideosFallback :many
+WITH cat_candidates AS NOT MATERIALIZED (
+    SELECT v.id, COALESCE(vc.views, 0)::bigint AS views, v.created_at
+    FROM videos v
+    JOIN channels c ON c.id = v.channel_id
+    LEFT JOIN video_view_counts vc ON vc.video_id = v.id
+    WHERE v.channel_id <> $1
+      AND v.privacy = 'public' AND v.state = 'published'
+      AND v.id <> $2
+      AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+      AND NOT EXISTS (
+          SELECT 1 FROM muted_accounts m
+          WHERE m.muter_id = $3 AND m.muted_id = c.owner_id
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE ub.blocker_id = $3 AND ub.blocked_id = c.owner_id
+      )
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $4::bool, $3::uuid))
+      AND $5::text IS NOT NULL AND v.category = $5
+), ch AS MATERIALIZED (
+    SELECT v.id
+    FROM videos v
+    LEFT JOIN video_view_counts vc ON vc.video_id = v.id
+    WHERE v.channel_id = $1
+      AND v.privacy = 'public' AND v.state = 'published'
+      AND v.id <> $2
+      AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+      AND EXISTS (
+          SELECT 1 FROM channels c
+          WHERE c.id = $1
+            AND NOT EXISTS (
+                SELECT 1 FROM muted_accounts m
+                WHERE m.muter_id = $3 AND m.muted_id = c.owner_id
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM user_blocks ub
+                WHERE ub.blocker_id = $3 AND ub.blocked_id = c.owner_id
+            )
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      )
+      AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $4::bool, $3::uuid))
+    ORDER BY COALESCE(vc.views, 0) DESC, v.created_at DESC, v.id DESC
+    LIMIT $6
+), cat AS MATERIALIZED (
+    SELECT cc.id
+    FROM cat_candidates cc
+    ORDER BY cc.views DESC, cc.created_at DESC, cc.id DESC
+    LIMIT GREATEST($6 - (SELECT count(*) FROM ch), 0)
+)
 SELECT v.id, v.channel_id, v.title, v.description, v.privacy, v.state,
        v.created_at, v.updated_at,
        COALESCE(vc.views, 0)::bigint AS views,
@@ -2491,25 +2568,8 @@ JOIN channels c ON c.id = v.channel_id
 JOIN users au ON au.id = c.owner_id
 LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 LEFT JOIN video_metadata vm ON vm.video_id = v.id
-WHERE v.privacy = 'public' AND v.state = 'published'
-  AND v.id <> $2
-  AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
-  AND NOT EXISTS (
-      SELECT 1 FROM muted_accounts m
-      WHERE m.muter_id = $3 AND m.muted_id = c.owner_id
-  )
-  AND NOT EXISTS (
-      SELECT 1 FROM user_blocks ub
-      WHERE ub.blocker_id = $3 AND ub.blocked_id = c.owner_id
-  )
-  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
-  AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $4::bool, $3::uuid))
-  AND (
-      v.channel_id = $1
-      OR ($5::text IS NOT NULL AND v.category = $5)
-  )
+WHERE v.id = ANY (ARRAY(SELECT ch.id FROM ch UNION ALL SELECT cat.id FROM cat))
 ORDER BY same_channel DESC, views DESC, v.created_at DESC, v.id DESC
-LIMIT $6
 `
 
 type ListRelatedVideosFallbackParams struct {
@@ -2550,6 +2610,15 @@ type ListRelatedVideosFallbackRow struct {
 // blocked, owner not unlisted, per-viewer mutes/blocks, hide_sensitive). Ordered
 // same-channel first, then by all-time views, then newest — the server-side
 // version of the frontend's current related heuristic.
+// Shape: same_channel is the leading sort key, so the answer is the top N of
+// the channel followed, only when the channel has fewer than N, by the top of
+// the category outside it. Those two sets are computed apart and the category
+// one gets LIMIT 0 when the channel fills the rail, instead of ranking every
+// public video of both. The final join goes through ANY(ARRAY(...)) so the
+// planner sees a handful of rows and probes card data per row.
+// cat_candidates is declared first only to keep the parameter order.
+// TestChannelAndRelatedListsMatchTheReferenceStatements holds the result to
+// the previous form.
 func (q *Queries) ListRelatedVideosFallback(ctx context.Context, arg ListRelatedVideosFallbackParams) ([]ListRelatedVideosFallbackRow, error) {
 	rows, err := q.db.Query(ctx, listRelatedVideosFallback,
 		arg.ChannelID,
