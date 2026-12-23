@@ -18,6 +18,9 @@ import (
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
+// everyBackfillRow is a limit above anything the shared test database holds.
+const everyBackfillRow = 1 << 30
+
 func TestListVideosNeedingStoryboardEligibility(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -118,9 +121,12 @@ func TestListVideosNeedingStoryboardEligibility(t *testing.T) {
 		t.Fatalf("record failure: %v", err)
 	}
 
-	// A big limit: this query is global, so scope the assertions to this
-	// fixture's ids rather than to the row count.
-	rows, err := q.ListVideosNeedingStoryboard(ctx, 500)
+	// No effective limit: this query is global, and other packages keep
+	// 600-video fixtures (published, with an original, no sheet) in the same
+	// database while this runs. With a limit of 500 those can fill the page
+	// and push this fixture's rows off it. Assertions are scoped to this
+	// fixture's ids, never to the row count.
+	rows, err := q.ListVideosNeedingStoryboard(ctx, everyBackfillRow)
 	if err != nil {
 		t.Fatalf("ListVideosNeedingStoryboard: %v", err)
 	}
@@ -160,7 +166,7 @@ func TestListVideosNeedingStoryboardEligibility(t *testing.T) {
 	); err != nil {
 		t.Fatalf("expire the backoff: %v", err)
 	}
-	rows, err = q.ListVideosNeedingStoryboard(ctx, 500)
+	rows, err = q.ListVideosNeedingStoryboard(ctx, everyBackfillRow)
 	if err != nil {
 		t.Fatalf("ListVideosNeedingStoryboard after the backoff: %v", err)
 	}
@@ -206,7 +212,7 @@ func TestListVideosNeedingStoryboardEligibility(t *testing.T) {
 			); err != nil {
 				t.Fatalf("set import state: %v", err)
 			}
-			rows, err := q.ListVideosNeedingStoryboard(ctx, 500)
+			rows, err := q.ListVideosNeedingStoryboard(ctx, everyBackfillRow)
 			if err != nil {
 				t.Fatalf("list while import is %s/%s: %v", tc.mode, tc.state, err)
 			}
