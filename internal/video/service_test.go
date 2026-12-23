@@ -26,7 +26,9 @@ import (
 // fakeRepo is an in-memory video.Repository. Each video remembers its channel's
 // owner so GetVideoByID can return the joined owner_id.
 type fakeRepo struct {
-	videos map[uuid.UUID]sqlcgen.GetVideoByIDRow
+	// lastSearch is the argument of the most recent page (not count) search.
+	lastSearch sqlcgen.SearchPublicVideosParams
+	videos     map[uuid.UUID]sqlcgen.GetVideoByIDRow
 	// peertubeUUIDs mirrors videos.peertube_uuid: video id -> imported source UUID.
 	peertubeUUIDs map[uuid.UUID]uuid.UUID
 	files         map[uuid.UUID][]sqlcgen.VideoFile
@@ -609,6 +611,9 @@ func (f *fakeRepo) ListAdminVideos(_ context.Context, a sqlcgen.ListAdminVideosP
 }
 
 func (f *fakeRepo) SearchPublicVideos(_ context.Context, a sqlcgen.SearchPublicVideosParams) ([]sqlcgen.SearchPublicVideosRow, error) {
+	if a.ResultLimit != 1<<30 { // the count fake reuses this method with that limit
+		f.lastSearch = a
+	}
 	q := strings.ToLower(a.Query)
 	var all []sqlcgen.SearchPublicVideosRow
 	for _, r := range f.videos {
