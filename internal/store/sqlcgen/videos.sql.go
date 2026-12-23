@@ -427,7 +427,7 @@ func (q *Queries) CountQuarantinedVideos(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
-const countSearchPublicVideos = `-- name: CountSearchPublicVideos :one
+const countSearchPublicVideosScan = `-- name: CountSearchPublicVideosScan :one
 SELECT count(*)::bigint
 FROM (
     SELECT v.id,
@@ -569,7 +569,7 @@ WHERE ($10::int IS NULL OR feed.duration_seconds >= $10::int)
   AND ($13::timestamptz IS NULL OR feed.created_at <= $13::timestamptz)
 `
 
-type CountSearchPublicVideosParams struct {
+type CountSearchPublicVideosScanParams struct {
 	Query           string             `json:"query"`
 	ViewerID        pgtype.UUID        `json:"viewer_id"`
 	Tag             *string            `json:"tag"`
@@ -585,12 +585,20 @@ type CountSearchPublicVideosParams struct {
 	PublishedBefore pgtype.Timestamptz `json:"published_before"`
 }
 
+// The corpus-scan form of CountSearchPublicVideos (videos_search.sql): the same rows in
+// the same order for every input — TestLocalSearchMatchesTheScanStatements
+// asserts it — reading every public video and filtering. It is the cheaper
+// of the two only when the query yields no trigram (no run of three letters
+// or digits), where the index-driven form has to walk the whole GIN index;
+// video.SearchPublic routes on exactly that, so this is a cost choice, never
+// a behaviour one. Keep the two in step.
+//
 // How many rows SearchPublicVideos would return for the same query, filters
 // and viewer, ignoring pagination. The match predicates are repeated
 // verbatim; only the relevance ORDER BY is dropped, which cannot change a
 // count.
-func (q *Queries) CountSearchPublicVideos(ctx context.Context, arg CountSearchPublicVideosParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countSearchPublicVideos,
+func (q *Queries) CountSearchPublicVideosScan(ctx context.Context, arg CountSearchPublicVideosScanParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countSearchPublicVideosScan,
 		arg.Query,
 		arg.ViewerID,
 		arg.Tag,
@@ -3032,7 +3040,7 @@ func (q *Queries) PublishTranscodingVideo(ctx context.Context, id uuid.UUID) (in
 	return result.RowsAffected(), nil
 }
 
-const searchPublicVideos = `-- name: SearchPublicVideos :many
+const searchPublicVideosScan = `-- name: SearchPublicVideosScan :many
 SELECT feed.id, feed.remote, feed.channel_id, feed.title, feed.description,
        feed.privacy, feed.state, feed.created_at, feed.updated_at, feed.views,
        feed.has_thumbnail, feed.channel_handle, feed.channel_display_name,
@@ -3189,7 +3197,7 @@ ORDER BY
 LIMIT $16 OFFSET $15
 `
 
-type SearchPublicVideosParams struct {
+type SearchPublicVideosScanParams struct {
 	Query           string             `json:"query"`
 	ViewerID        pgtype.UUID        `json:"viewer_id"`
 	Tag             *string            `json:"tag"`
@@ -3208,7 +3216,7 @@ type SearchPublicVideosParams struct {
 	ResultLimit     int32              `json:"result_limit"`
 }
 
-type SearchPublicVideosRow struct {
+type SearchPublicVideosScanRow struct {
 	ID                 uuid.UUID `json:"id"`
 	Remote             bool      `json:"remote"`
 	ChannelID          uuid.UUID `json:"channel_id"`
@@ -3234,6 +3242,14 @@ type SearchPublicVideosRow struct {
 	ShortCode          string    `json:"short_code"`
 }
 
+// The corpus-scan form of SearchPublicVideos (videos_search.sql): the same rows in
+// the same order for every input — TestLocalSearchMatchesTheScanStatements
+// asserts it — reading every public video and filtering. It is the cheaper
+// of the two only when the query yields no trigram (no run of three letters
+// or digits), where the index-driven form has to walk the whole GIN index;
+// video.SearchPublic routes on exactly that, so this is a cost choice, never
+// a behaviour one. Keep the two in step.
+//
 // Public, published title search with discovery-card data. A local video also
 // matches when one of its (lowercased) tags contains the query substring;
 // ranking stays title-similarity first, so tag-only matches sort later.
@@ -3257,8 +3273,8 @@ type SearchPublicVideosRow struct {
 // filter answers "provably within the range", and an unknown length cannot be
 // proven to be. The tag-set filters are local-only, like the single ?tag: remote
 // rows carry no local taxonomy, so any active tag set excludes them outright.
-func (q *Queries) SearchPublicVideos(ctx context.Context, arg SearchPublicVideosParams) ([]SearchPublicVideosRow, error) {
-	rows, err := q.db.Query(ctx, searchPublicVideos,
+func (q *Queries) SearchPublicVideosScan(ctx context.Context, arg SearchPublicVideosScanParams) ([]SearchPublicVideosScanRow, error) {
+	rows, err := q.db.Query(ctx, searchPublicVideosScan,
 		arg.Query,
 		arg.ViewerID,
 		arg.Tag,
@@ -3280,9 +3296,9 @@ func (q *Queries) SearchPublicVideos(ctx context.Context, arg SearchPublicVideos
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SearchPublicVideosRow
+	var items []SearchPublicVideosScanRow
 	for rows.Next() {
-		var i SearchPublicVideosRow
+		var i SearchPublicVideosScanRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Remote,

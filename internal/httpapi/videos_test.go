@@ -3186,6 +3186,19 @@ func (f *videoFakeRepo) CountWatchHistoryInProgress(ctx context.Context, userID 
 	return int64(len(rows)), err
 }
 
+func (f *videoFakeRepo) SearchPublicVideosScan(ctx context.Context, a sqlcgen.SearchPublicVideosScanParams) ([]sqlcgen.SearchPublicVideosScanRow, error) {
+	rows, err := f.SearchPublicVideos(ctx, sqlcgen.SearchPublicVideosParams(a))
+	out := make([]sqlcgen.SearchPublicVideosScanRow, len(rows))
+	for i, r := range rows {
+		out[i] = sqlcgen.SearchPublicVideosScanRow(r)
+	}
+	return out, err
+}
+
+func (f *videoFakeRepo) CountSearchPublicVideosScan(ctx context.Context, a sqlcgen.CountSearchPublicVideosScanParams) (int64, error) {
+	return f.CountSearchPublicVideos(ctx, sqlcgen.CountSearchPublicVideosParams(a))
+}
+
 func (f *videoFakeRepo) CountSearchPublicVideos(ctx context.Context, a sqlcgen.CountSearchPublicVideosParams) (int64, error) {
 	rows, err := f.SearchPublicVideos(ctx, sqlcgen.SearchPublicVideosParams{
 		Query: a.Query, ViewerID: a.ViewerID, Tag: a.Tag, Category: a.Category,

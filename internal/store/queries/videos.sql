@@ -958,7 +958,15 @@ FROM (
       )
 ) AS feed;
 
--- name: SearchPublicVideos :many
+-- name: SearchPublicVideosScan :many
+-- The corpus-scan form of SearchPublicVideos (videos_search.sql): the same rows in
+-- the same order for every input — TestLocalSearchMatchesTheScanStatements
+-- asserts it — reading every public video and filtering. It is the cheaper
+-- of the two only when the query yields no trigram (no run of three letters
+-- or digits), where the index-driven form has to walk the whole GIN index;
+-- video.SearchPublic routes on exactly that, so this is a cost choice, never
+-- a behaviour one. Keep the two in step.
+--
 -- Public, published title search with discovery-card data. A local video also
 -- matches when one of its (lowercased) tags contains the query substring;
 -- ranking stays title-similarity first, so tag-only matches sort later.
@@ -1137,7 +1145,15 @@ ORDER BY
     feed.created_at DESC, feed.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 
--- name: CountSearchPublicVideos :one
+-- name: CountSearchPublicVideosScan :one
+-- The corpus-scan form of CountSearchPublicVideos (videos_search.sql): the same rows in
+-- the same order for every input — TestLocalSearchMatchesTheScanStatements
+-- asserts it — reading every public video and filtering. It is the cheaper
+-- of the two only when the query yields no trigram (no run of three letters
+-- or digits), where the index-driven form has to walk the whole GIN index;
+-- video.SearchPublic routes on exactly that, so this is a cost choice, never
+-- a behaviour one. Keep the two in step.
+--
 -- How many rows SearchPublicVideos would return for the same query, filters
 -- and viewer, ignoring pagination. The match predicates are repeated
 -- verbatim; only the relevance ORDER BY is dropped, which cannot change a
