@@ -1394,6 +1394,11 @@ type TranscodeStep struct {
 	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 }
 
+type TrendingVideo struct {
+	Position int32     `json:"position"`
+	VideoID  uuid.UUID `json:"video_id"`
+}
+
 type UploadChunk struct {
 	UploadID  uuid.UUID `json:"upload_id"`
 	N         int32     `json:"n"`
