@@ -64,6 +64,16 @@ type conversationSummaryView struct {
 	UnreadCount      int64     `json:"unread_count"`
 }
 
+func newConversationSummaryView(it messaging.Summary) conversationSummaryView {
+	return conversationSummaryView{
+		ID: it.ID.String(), UpdatedAt: it.UpdatedAt, Encrypted: it.Encrypted, OtherUserID: it.OtherUserID.String(),
+		OtherUsername: it.OtherUsername, OtherDisplayName: it.OtherDisplayName,
+		OtherHasAvatar:  it.OtherHasAvatar,
+		LastMessageBody: it.LastMessageBody, LastMessageAt: it.LastMessageAt,
+		UnreadCount: it.UnreadCount,
+	}
+}
+
 type conversationListResponse struct {
 	Conversations []conversationSummaryView `json:"conversations"`
 	pageMeta
@@ -303,15 +313,32 @@ func (s *Server) handleListConversations(c *echo.Context) error {
 	}
 	views := make([]conversationSummaryView, 0, len(items))
 	for _, it := range items {
-		views = append(views, conversationSummaryView{
-			ID: it.ID.String(), UpdatedAt: it.UpdatedAt, Encrypted: it.Encrypted, OtherUserID: it.OtherUserID.String(),
-			OtherUsername: it.OtherUsername, OtherDisplayName: it.OtherDisplayName,
-			OtherHasAvatar:  it.OtherHasAvatar,
-			LastMessageBody: it.LastMessageBody, LastMessageAt: it.LastMessageAt,
-			UnreadCount: it.UnreadCount,
-		})
+		views = append(views, newConversationSummaryView(it))
 	}
 	return c.JSON(http.StatusOK, conversationListResponse{Conversations: views, pageMeta: page.meta(total)})
+}
+
+// handleGetConversation returns one conversation in the inbox projection, so a
+// thread opened by id alone can name its other participant. Behind requireAuth.
+// A non-participant (or unknown conversation) is 404 so a conversation's
+// existence is not leaked.
+func (s *Server) handleGetConversation(c *echo.Context) error {
+	userID, _, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	convID, err := pathUUID(c, "id", "conversation not found")
+	if err != nil {
+		return err
+	}
+	it, err := s.messagingsvc.GetConversation(c.Request().Context(), userID, convID)
+	if err != nil {
+		if errors.Is(err, messaging.ErrNotParticipant) {
+			return echo.NewHTTPError(http.StatusNotFound, "conversation not found")
+		}
+		return err
+	}
+	return c.JSON(http.StatusOK, newConversationSummaryView(it))
 }
 
 // handleListMessages returns a conversation's messages, newest first. Behind

@@ -2647,6 +2647,7 @@ func (s *Server) routes() {
 	if s.messagingsvc != nil {
 		api.POST("/conversations", s.handleStartConversation, s.requireAuth, s.requireMessaging)
 		api.GET("/me/conversations", s.handleListConversations, s.requireAuth, s.requireMessaging)
+		api.GET("/conversations/:id", s.handleGetConversation, s.requireAuth, s.requireMessaging)
 		api.GET("/conversations/:id/messages", s.handleListMessages, s.requireAuth, s.requireMessaging)
 		api.POST("/conversations/:id/messages", s.handleSendMessage, s.requireAuth, s.requireMessaging)
 		// DM completeness (product-decisions.md §14): read receipts, per-message
