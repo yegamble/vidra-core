@@ -344,6 +344,22 @@ UPDATE notifications
 SET read_at = now()
 WHERE user_id = $1 AND read_at IS NULL;
 
+-- name: BumpUnreadMessageNotification :execrows
+-- A conversation has at most one unread `message` notification per recipient.
+-- While one is unread, a further message moves it to the top of the list and
+-- names the newest sender instead of adding another row: twenty messages in a
+-- busy group are one entry, not twenty. Returns 0 when there is none to move,
+-- and the caller then creates it. (Two messages arriving at the same instant
+-- can each find none and each create one; reading the thread clears both.)
+UPDATE notifications
+SET created_at = now(), actor_id = sqlc.arg('actor_id')
+WHERE id = (
+    SELECT n.id FROM notifications n
+    WHERE n.user_id = sqlc.arg('user_id') AND n.conversation_id = sqlc.arg('conversation_id')
+      AND n.type = 'message' AND n.read_at IS NULL
+    ORDER BY n.created_at DESC
+    LIMIT 1);
+
 -- name: MarkConversationNotificationsRead :exec
 -- Reading a thread reads the notifications that announced its messages, so the
 -- bell stops counting messages the user has already seen. Scoped to the

@@ -131,6 +131,7 @@ var (
 // satisfies it directly; tests substitute an in-memory fake.
 type Repository interface {
 	CreateNotification(ctx context.Context, arg sqlcgen.CreateNotificationParams) (sqlcgen.CreateNotificationRow, error)
+	BumpUnreadMessageNotification(ctx context.Context, arg sqlcgen.BumpUnreadMessageNotificationParams) (int64, error)
 	ListNotifications(ctx context.Context, arg sqlcgen.ListNotificationsParams) ([]sqlcgen.ListNotificationsRow, error)
 	CountNotifications(ctx context.Context, arg sqlcgen.CountNotificationsParams) (int64, error)
 	CountUnreadNotifications(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -360,14 +361,25 @@ func (s *Service) NotifyCommentMentions(ctx context.Context, commentID uuid.UUID
 
 // NotifyMessage records that actorID sent recipientID a direct message in a
 // conversation. Notifying yourself is a no-op, as is a recipient who disabled
-// message notifications. Best-effort. The message body is deliberately NOT
+// message notifications. A conversation holds at most one unread notification. Best-effort. The message body is deliberately NOT
 // stored on the notification (no message plaintext leaks into the notification
 // surface).
 func (s *Service) NotifyMessage(ctx context.Context, recipientID, actorID, conversationID uuid.UUID) error {
 	if recipientID == actorID || !s.typeEnabled(ctx, recipientID, TypeMessage) {
 		return nil
 	}
-	_, err := s.repo.CreateNotification(ctx, sqlcgen.CreateNotificationParams{
+	// One unread notification per conversation: while the recipient has not
+	// read the last one, a further message moves it up and names the newest
+	// sender. A busy group is one entry in the list, not one per message.
+	moved, err := s.repo.BumpUnreadMessageNotification(ctx, sqlcgen.BumpUnreadMessageNotificationParams{
+		UserID:         recipientID,
+		ActorID:        pgconv.UUID(actorID),
+		ConversationID: pgconv.UUID(conversationID),
+	})
+	if err != nil || moved > 0 {
+		return err
+	}
+	_, err = s.repo.CreateNotification(ctx, sqlcgen.CreateNotificationParams{
 		UserID:         recipientID,
 		Type:           TypeMessage,
 		ActorID:        pgconv.UUID(actorID),

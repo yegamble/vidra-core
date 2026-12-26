@@ -26,11 +26,12 @@ func TestReadingAConversationClearsItsMessageNotifications(t *testing.T) {
 	send(fromAda, adaTok)
 	send(fromAda, adaTok)
 	send(fromCarol, carolTok)
-	if n := unreadCount(t, srv, bobTok); n != 3 {
-		t.Fatalf("bob unread notifications = %d, want 3", n)
+	// Two messages in one thread are one unread notification; Carol's thread has its own.
+	if n := unreadCount(t, srv, bobTok); n != 2 {
+		t.Fatalf("bob unread notifications = %d, want 2 (one per conversation)", n)
 	}
 
-	// Bob reads Ada's thread: her two notifications clear, Carol's stays.
+	// Bob reads Ada's thread: its notification clears, Carol's stays.
 	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/conversations/"+fromAda+"/read", "", bobTok); rec.Code != http.StatusNoContent {
 		t.Fatalf("mark read = %d, want 204; body=%s", rec.Code, rec.Body.String())
 	}

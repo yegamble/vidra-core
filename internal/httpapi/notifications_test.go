@@ -460,6 +460,17 @@ func (f *notifFakeRepo) MarkAllNotificationsRead(_ context.Context, userID uuid.
 	return nil
 }
 
+func (f *notifFakeRepo) BumpUnreadMessageNotification(_ context.Context, a sqlcgen.BumpUnreadMessageNotificationParams) (int64, error) {
+	for i := len(f.notifs) - 1; i >= 0; i-- {
+		n := &f.notifs[i]
+		if n.UserID == a.UserID && n.ConversationID == a.ConversationID && n.Type == "message" && !n.ReadAt.Valid {
+			n.ActorID, n.CreatedAt = a.ActorID, time.Now()
+			return 1, nil
+		}
+	}
+	return 0, nil
+}
+
 func (f *notifFakeRepo) MarkConversationNotificationsRead(_ context.Context, a sqlcgen.MarkConversationNotificationsReadParams) error {
 	for i := range f.notifs {
 		n := &f.notifs[i]
