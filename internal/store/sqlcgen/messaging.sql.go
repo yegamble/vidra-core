@@ -35,19 +35,28 @@ const countConversations = `-- name: CountConversations :one
 SELECT count(*)::bigint
 FROM conversations c
 JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
-JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> $1
-JOIN users ou ON ou.id = other.user_id
-WHERE (c.updated_at <> c.created_at
+LEFT JOIN LATERAL (
+    SELECT op.user_id FROM conversation_participants op
+    WHERE op.conversation_id = c.id AND op.user_id <> me.user_id
+    LIMIT 1
+) other ON TRUE
+WHERE ((c.kind = 'direct' AND other.user_id IS NOT NULL)
+       OR (c.kind = 'group' AND $2::bool))
+  AND (c.updated_at <> c.created_at
        OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
-       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
-  AND c.kind = 'direct'
+       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id)
+       OR (c.kind = 'group' AND c.created_by = me.user_id))
 `
 
-// How many rows ListConversations would return, ignoring pagination. The
-// participant JOINs are the predicate: only 1:1 conversations the caller is in.
-// The same "somebody has written in it" rule as ListConversations.
-func (q *Queries) CountConversations(ctx context.Context, userID uuid.UUID) (int64, error) {
-	row := q.db.QueryRow(ctx, countConversations, userID)
+type CountConversationsParams struct {
+	UserID        uuid.UUID `json:"user_id"`
+	IncludeGroups bool      `json:"include_groups"`
+}
+
+// How many rows ListConversations would return, ignoring pagination.
+// The same rule as ListConversations; see it for the reasons.
+func (q *Queries) CountConversations(ctx context.Context, arg CountConversationsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countConversations, arg.UserID, arg.IncludeGroups)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -193,9 +202,12 @@ const getConversationSummary = `-- name: GetConversationSummary :one
 SELECT c.id,
        (CASE WHEN c.updated_at = c.created_at THEN now() ELSE c.updated_at END)::timestamptz AS updated_at,
        c.encrypted,
-       other.user_id AS other_user_id,
-       ou.username AS other_username,
-       ou.display_name AS other_display_name,
+       c.kind, COALESCE(c.title, '')::text AS title,
+       COALESCE(other.user_id, '00000000-0000-0000-0000-000000000000')::uuid AS other_user_id,
+       COALESCE(ou.username, '')::text AS other_username,
+       COALESCE(ou.display_name, '')::text AS other_display_name,
+       -- Whether that participant has an avatar set, so clients skip a
+       -- guaranteed-404 avatar probe for avatar-less users.
        EXISTS (SELECT 1 FROM user_images ui
                WHERE ui.user_id = other.user_id AND ui.kind = 'avatar')::bool AS other_has_avatar,
        COALESCE(lm.body, '') AS last_message_body,
@@ -218,14 +230,20 @@ SELECT c.id,
              AND (me.last_read_at IS NULL OR em.created_at > me.last_read_at)))::bigint AS unread_count
 FROM conversations c
 JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
-JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> $1
-JOIN users ou ON ou.id = other.user_id
+LEFT JOIN LATERAL (
+    SELECT op.user_id FROM conversation_participants op
+    WHERE op.conversation_id = c.id AND op.user_id <> me.user_id
+    ORDER BY op.joined_at, op.user_id
+    LIMIT 1
+) other ON TRUE
+LEFT JOIN users ou ON ou.id = other.user_id
 LEFT JOIN LATERAL (
     SELECT body, created_at FROM messages m
     WHERE m.conversation_id = c.id
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
-WHERE c.id = $2 AND c.kind = 'direct'
+WHERE c.id = $2
+  AND (c.kind = 'group' OR other.user_id IS NOT NULL)
 LIMIT 1
 `
 
@@ -238,6 +256,8 @@ type GetConversationSummaryRow struct {
 	ID               uuid.UUID `json:"id"`
 	UpdatedAt        time.Time `json:"updated_at"`
 	Encrypted        bool      `json:"encrypted"`
+	Kind             string    `json:"kind"`
+	Title            string    `json:"title"`
 	OtherUserID      uuid.UUID `json:"other_user_id"`
 	OtherUsername    string    `json:"other_username"`
 	OtherDisplayName string    `json:"other_display_name"`
@@ -254,12 +274,13 @@ type GetConversationSummaryRow struct {
 // instead of depending on which inbox pages the client happens to have loaded.
 // Deliberately NOT subject to any "has a message" rule: a conversation that
 // was opened but never written to must still be nameable by the person
-// drafting in it.
+// drafting in it. A group is returned without being asked for: whoever holds
+// its id was sent there by this server.
 // Until somebody writes in it, a conversation's times read as now(): the real
 // created_at would tell the other participant when it was opened and left
 // unwritten. (created_at = updated_at is "never written in"; see ListConversations.)
-// Pairs only, for the same reason as ListConversations: with LIMIT 1 a group
-// would answer with one arbitrary member as "the other participant".
+// The other participant of a pair; for a group, its longest-standing other
+// member, so the other_* fields always name a real member where one exists.
 func (q *Queries) GetConversationSummary(ctx context.Context, arg GetConversationSummaryParams) (GetConversationSummaryRow, error) {
 	row := q.db.QueryRow(ctx, getConversationSummary, arg.UserID, arg.ConversationID)
 	var i GetConversationSummaryRow
@@ -267,6 +288,8 @@ func (q *Queries) GetConversationSummary(ctx context.Context, arg GetConversatio
 		&i.ID,
 		&i.UpdatedAt,
 		&i.Encrypted,
+		&i.Kind,
+		&i.Title,
 		&i.OtherUserID,
 		&i.OtherUsername,
 		&i.OtherDisplayName,
@@ -547,12 +570,59 @@ func (q *Queries) ListAttachmentsForMessages(ctx context.Context, messageIds []u
 	return items, nil
 }
 
+const listConversationMembers = `-- name: ListConversationMembers :many
+SELECT cp.conversation_id, cp.user_id, u.username, u.display_name,
+       EXISTS (SELECT 1 FROM user_images ui
+               WHERE ui.user_id = cp.user_id AND ui.kind = 'avatar')::bool AS has_avatar
+FROM conversation_participants cp
+JOIN users u ON u.id = cp.user_id
+WHERE cp.conversation_id = ANY($1::uuid[])
+ORDER BY cp.conversation_id, cp.joined_at, cp.user_id
+`
+
+type ListConversationMembersRow struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	HasAvatar      bool      `json:"has_avatar"`
+}
+
+// The members of the given conversations, longest-standing first within each.
+// The inbox attaches them to its group rows in one query for the whole page.
+func (q *Queries) ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]ListConversationMembersRow, error) {
+	rows, err := q.db.Query(ctx, listConversationMembers, conversationIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConversationMembersRow
+	for rows.Next() {
+		var i ListConversationMembersRow
+		if err := rows.Scan(
+			&i.ConversationID,
+			&i.UserID,
+			&i.Username,
+			&i.DisplayName,
+			&i.HasAvatar,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConversations = `-- name: ListConversations :many
 SELECT c.id, c.updated_at, c.encrypted,
-       other.user_id AS other_user_id,
-       ou.username AS other_username,
-       ou.display_name AS other_display_name,
-       -- Whether the other participant has an avatar set, so clients skip a
+       c.kind, COALESCE(c.title, '')::text AS title,
+       COALESCE(other.user_id, '00000000-0000-0000-0000-000000000000')::uuid AS other_user_id,
+       COALESCE(ou.username, '')::text AS other_username,
+       COALESCE(ou.display_name, '')::text AS other_display_name,
+       -- Whether that participant has an avatar set, so clients skip a
        -- guaranteed-404 avatar probe for avatar-less users.
        EXISTS (SELECT 1 FROM user_images ui
                WHERE ui.user_id = other.user_id AND ui.kind = 'avatar')::bool AS other_has_avatar,
@@ -561,7 +631,7 @@ SELECT c.id, c.updated_at, c.encrypted,
        -- empty). This also matches sqlc's non-null inference for the LATERAL join.
        COALESCE(lm.body, '') AS last_message_body,
        COALESCE(lm.created_at, c.updated_at) AS last_message_at,
-       -- Unread = the peer's messages newer than the caller's read watermark
+       -- Unread = other people's messages newer than the caller's read watermark
        -- (all of them when the caller has never read). The caller's own messages
        -- never count as unread.
        ((SELECT count(*) FROM messages um
@@ -581,33 +651,41 @@ SELECT c.id, c.updated_at, c.encrypted,
              AND (me.last_read_at IS NULL OR em.created_at > me.last_read_at)))::bigint AS unread_count
 FROM conversations c
 JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
-JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> $1
-JOIN users ou ON ou.id = other.user_id
+LEFT JOIN LATERAL (
+    SELECT op.user_id FROM conversation_participants op
+    WHERE op.conversation_id = c.id AND op.user_id <> me.user_id
+    ORDER BY op.joined_at, op.user_id
+    LIMIT 1
+) other ON TRUE
+LEFT JOIN users ou ON ou.id = other.user_id
 LEFT JOIN LATERAL (
     SELECT body, created_at FROM messages m
     WHERE m.conversation_id = c.id
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
-WHERE (c.updated_at <> c.created_at
+WHERE ((c.kind = 'direct' AND other.user_id IS NOT NULL)
+       OR (c.kind = 'group' AND $2::bool))
+  AND (c.updated_at <> c.created_at
        OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
-       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
-  -- Pairs only. This projection names ONE other participant, so a group would
-  -- come back once per other member. Keep CountConversations in step.
-  AND c.kind = 'direct'
+       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id)
+       OR (c.kind = 'group' AND c.created_by = me.user_id))
 ORDER BY c.updated_at DESC, c.id DESC
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type ListConversationsParams struct {
-	UserID       uuid.UUID `json:"user_id"`
-	ResultOffset int32     `json:"result_offset"`
-	ResultLimit  int32     `json:"result_limit"`
+	UserID        uuid.UUID `json:"user_id"`
+	IncludeGroups bool      `json:"include_groups"`
+	ResultOffset  int32     `json:"result_offset"`
+	ResultLimit   int32     `json:"result_limit"`
 }
 
 type ListConversationsRow struct {
 	ID               uuid.UUID `json:"id"`
 	UpdatedAt        time.Time `json:"updated_at"`
 	Encrypted        bool      `json:"encrypted"`
+	Kind             string    `json:"kind"`
+	Title            string    `json:"title"`
 	OtherUserID      uuid.UUID `json:"other_user_id"`
 	OtherUsername    string    `json:"other_username"`
 	OtherDisplayName string    `json:"other_display_name"`
@@ -617,20 +695,35 @@ type ListConversationsRow struct {
 	UnreadCount      int64     `json:"unread_count"`
 }
 
-// The caller's 1:1 conversations, most-recently-active first, with the other
+// The caller's conversations, most-recently-active first, with the other
 // participant's identity and the last message preview. Encrypted conversations
-// appear too (flagged); their preview is empty — envelopes are opaque. A
-// conversation nobody has written in is not listed for either participant.
-// Only conversations somebody has written in. Starting a conversation creates
-// the row and both participants at once, so without this the other person's
-// inbox gained an entry for a message nobody sent. created_at and updated_at
-// are set by the same INSERT and only a send (TouchConversation) moves
-// updated_at, so "they differ" means "has been written in" — and stays true
-// after every message has expired and been swept, or the sending device was
-// removed, which an EXISTS alone would get wrong. The EXISTS arms cover a send
-// whose best-effort touch failed. Keep CountConversations in step.
+// appear too (flagged); their preview is empty — envelopes are opaque.
+// The other participant of a pair; for a group, its longest-standing other
+// member, so the other_* fields always name a real member where one exists.
+// Which conversations are in the inbox.
+//
+// A PAIR is listed once somebody has written in it. Starting a conversation
+// creates the row and both participants at once, so without this the other
+// person's inbox gained an entry for a message nobody sent. created_at and
+// updated_at are set by the same INSERT and only a send (TouchConversation)
+// moves updated_at, so "they differ" means "has been written in" — and stays
+// true after every message has expired and been swept, or the sending device
+// was removed, which an EXISTS alone would get wrong. The EXISTS arms cover a
+// send whose best-effort touch failed.
+//
+// A GROUP is listed only when the caller asks for groups: a client that
+// predates them reads other_* as "the" other participant. Its creator sees it
+// from the start (they made it on purpose and must be able to find it again);
+// everyone else sees it once somebody has written in it, like a pair.
+//
+// Keep ListConversations and CountConversations in step.
 func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]ListConversationsRow, error) {
-	rows, err := q.db.Query(ctx, listConversations, arg.UserID, arg.ResultOffset, arg.ResultLimit)
+	rows, err := q.db.Query(ctx, listConversations,
+		arg.UserID,
+		arg.IncludeGroups,
+		arg.ResultOffset,
+		arg.ResultLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -642,6 +735,8 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 			&i.ID,
 			&i.UpdatedAt,
 			&i.Encrypted,
+			&i.Kind,
+			&i.Title,
 			&i.OtherUserID,
 			&i.OtherUsername,
 			&i.OtherDisplayName,

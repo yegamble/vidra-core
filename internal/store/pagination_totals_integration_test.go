@@ -141,9 +141,12 @@ func TestListTotalsExecuteAgainstPostgres(t *testing.T) {
 			"CountBlockedUsers":   func() error { _, e := q.CountBlockedUsers(ctx, someID); return e },
 			"CountMutedAccounts":  func() error { _, e := q.CountMutedAccounts(ctx, someID); return e },
 			"CountMutedInstances": func() error { _, e := q.CountMutedInstances(ctx, someID); return e },
-			"CountConversations":  func() error { _, e := q.CountConversations(ctx, someID); return e },
-			"CountSavedVideos":    func() error { _, e := q.CountSavedVideos(ctx, someID); return e },
-			"CountWatchHistory":   func() error { _, e := q.CountWatchHistory(ctx, someID); return e },
+			"CountConversations": func() error {
+				_, e := q.CountConversations(ctx, sqlcgen.CountConversationsParams{UserID: someID, IncludeGroups: true})
+				return e
+			},
+			"CountSavedVideos":  func() error { _, e := q.CountSavedVideos(ctx, someID); return e },
+			"CountWatchHistory": func() error { _, e := q.CountWatchHistory(ctx, someID); return e },
 			"CountFollowedChannels": func() error {
 				_, e := q.CountFollowedChannels(ctx, someID)
 				return e

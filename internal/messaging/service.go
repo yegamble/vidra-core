@@ -193,7 +193,8 @@ type Repository interface {
 	ListMessages(ctx context.Context, arg sqlcgen.ListMessagesParams) ([]sqlcgen.ListMessagesRow, error)
 	ListMessagesBefore(ctx context.Context, arg sqlcgen.ListMessagesBeforeParams) ([]sqlcgen.ListMessagesBeforeRow, error)
 	ListConversations(ctx context.Context, arg sqlcgen.ListConversationsParams) ([]sqlcgen.ListConversationsRow, error)
-	CountConversations(ctx context.Context, userID uuid.UUID) (int64, error)
+	CountConversations(ctx context.Context, arg sqlcgen.CountConversationsParams) (int64, error)
+	ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error)
 	GetConversationSummary(ctx context.Context, arg sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, error)
 	GetUserByUsername(ctx context.Context, lower string) (sqlcgen.User, error)
@@ -312,9 +313,14 @@ type Conversation struct {
 // participant and the last message preview. Encrypted conversations appear
 // too (Encrypted true) with an empty preview — envelopes are opaque.
 type Summary struct {
-	ID               uuid.UUID
-	UpdatedAt        time.Time
-	Encrypted        bool
+	ID        uuid.UUID
+	UpdatedAt time.Time
+	Encrypted bool
+	Kind      string   // KindDirect or KindGroup
+	Title     string   // a group's name; "" when it has none, and for a pair
+	Members   []Member // a group's members, longest-standing first; nil for a pair
+	// The other participant of a pair. For a group: its longest-standing other
+	// member (uuid.Nil when the caller is the only one left).
 	OtherUserID      uuid.UUID
 	OtherUsername    string
 	OtherDisplayName string
@@ -322,6 +328,14 @@ type Summary struct {
 	LastMessageBody  string // "" when there are no messages yet
 	LastMessageAt    time.Time
 	UnreadCount      int64 // caller's unread messages (peer messages past their watermark)
+}
+
+// Member is one participant of a group, as shown in its member list.
+type Member struct {
+	UserID      uuid.UUID
+	Username    string
+	DisplayName string
+	HasAvatar   bool
 }
 
 // Attachment is a DM attachment as shown on a message: coarse kind + metadata.
@@ -475,31 +489,68 @@ func (s *Service) ResolveRecipientUsername(ctx context.Context, username string)
 }
 
 // ListConversations returns the caller's conversations, most-recently-active
-// first. The caller clamps limit/offset.
-func (s *Service) ListConversations(ctx context.Context, meID uuid.UUID, limit, offset int32) ([]Summary, int64, error) {
+// first. Groups are included only when includeGroups is set: a client that
+// predates them reads every row as a pair. The caller clamps limit/offset.
+func (s *Service) ListConversations(ctx context.Context, meID uuid.UUID, includeGroups bool, limit, offset int32) ([]Summary, int64, error) {
 	rows, err := s.repo.ListConversations(ctx, sqlcgen.ListConversationsParams{
-		UserID:       meID,
-		ResultLimit:  limit,
-		ResultOffset: offset,
+		UserID:        meID,
+		IncludeGroups: includeGroups,
+		ResultLimit:   limit,
+		ResultOffset:  offset,
 	})
 	if err != nil {
 		return nil, 0, err
 	}
-	total, err := s.repo.CountConversations(ctx, meID)
+	total, err := s.repo.CountConversations(ctx, sqlcgen.CountConversationsParams{UserID: meID, IncludeGroups: includeGroups})
 	if err != nil {
 		return nil, 0, err
 	}
 	out := make([]Summary, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, Summary{
-			ID: r.ID, UpdatedAt: r.UpdatedAt, Encrypted: r.Encrypted, OtherUserID: r.OtherUserID,
-			OtherUsername: r.OtherUsername, OtherDisplayName: r.OtherDisplayName,
-			OtherHasAvatar:  r.OtherHasAvatar,
-			LastMessageBody: r.LastMessageBody, LastMessageAt: r.LastMessageAt,
-			UnreadCount: r.UnreadCount,
-		})
+		out = append(out, summaryFromRow(r))
+	}
+	if err := s.attachMembers(ctx, out); err != nil {
+		return nil, 0, err
 	}
 	return out, total, nil
+}
+
+func summaryFromRow(r sqlcgen.ListConversationsRow) Summary {
+	return Summary{
+		ID: r.ID, UpdatedAt: r.UpdatedAt, Encrypted: r.Encrypted, Kind: r.Kind, Title: r.Title,
+		OtherUserID: r.OtherUserID, OtherUsername: r.OtherUsername, OtherDisplayName: r.OtherDisplayName,
+		OtherHasAvatar:  r.OtherHasAvatar,
+		LastMessageBody: r.LastMessageBody, LastMessageAt: r.LastMessageAt,
+		UnreadCount: r.UnreadCount,
+	}
+}
+
+// attachMembers fills in the member list of every group in the page, with one
+// query for the whole page.
+func (s *Service) attachMembers(ctx context.Context, page []Summary) error {
+	var groups []uuid.UUID
+	for _, c := range page {
+		if c.Kind == KindGroup {
+			groups = append(groups, c.ID)
+		}
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	rows, err := s.repo.ListConversationMembers(ctx, groups)
+	if err != nil {
+		return err
+	}
+	members := map[uuid.UUID][]Member{}
+	for _, r := range rows {
+		members[r.ConversationID] = append(members[r.ConversationID], Member{
+			UserID: r.UserID, Username: r.Username, DisplayName: r.DisplayName, HasAvatar: r.HasAvatar,
+		})
+	}
+	for i := range page {
+		page[i].Members = members[page[i].ID]
+	}
+	return nil
 }
 
 // GetConversation returns one conversation as the caller's inbox would show
@@ -515,13 +566,11 @@ func (s *Service) GetConversation(ctx context.Context, meID, conversationID uuid
 		}
 		return Summary{}, err
 	}
-	return Summary{
-		ID: r.ID, UpdatedAt: r.UpdatedAt, Encrypted: r.Encrypted, OtherUserID: r.OtherUserID,
-		OtherUsername: r.OtherUsername, OtherDisplayName: r.OtherDisplayName,
-		OtherHasAvatar:  r.OtherHasAvatar,
-		LastMessageBody: r.LastMessageBody, LastMessageAt: r.LastMessageAt,
-		UnreadCount: r.UnreadCount,
-	}, nil
+	out := []Summary{summaryFromRow(sqlcgen.ListConversationsRow(r))}
+	if err := s.attachMembers(ctx, out); err != nil {
+		return Summary{}, err
+	}
+	return out[0], nil
 }
 
 // SendMessage posts a message to a conversation. The caller must be a
