@@ -45,7 +45,7 @@ type receivedPart struct{ name, abspath, body string }
 
 var allowedCommands = map[string]bool{
 	"/api/v0/add": true, "/api/v0/pin/add": true, "/api/v0/pin/ls": true, "/api/v0/pin/rm": true,
-	"/api/v0/refs": true, "/api/v0/block/get": true, "/api/v0/block/rm": true, "/api/v0/filestore/ls": true,
+	"/api/v0/block/get": true, "/api/v0/block/rm": true, "/api/v0/filestore/ls": true,
 }
 
 func newFake(t *testing.T, reply func(w http.ResponseWriter, r *http.Request)) (*fakeKubo, *Client) {

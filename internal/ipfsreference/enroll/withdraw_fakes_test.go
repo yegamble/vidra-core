@@ -6,6 +6,7 @@ import (
 	"encoding/base32"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -78,10 +79,10 @@ type fakeKubo struct {
 	links  map[string][]string // dag-pb node -> its links
 	pins   map[string]bool     // recursive pins
 	broken map[string]bool     // block/rm fails for these (a transient error)
-	// refsErr fails Refs on a node; viaOverride, when set, replaces the root a
+	// refsErr fails Links on a node; viaOverride, when set, replaces the root a
 	// "pinned via" refusal names.
 	refsErr     map[string]error
-	stall       map[string]bool // Refs on these waits for the context to end
+	stall       map[string]bool // Links on these waits for the context to end
 	viaOverride string
 	refsOn      []string
 }
@@ -139,20 +140,20 @@ func (k *fakeKubo) PinRm(_ context.Context, root string) error {
 	return nil
 }
 
-func (k *fakeKubo) Refs(ctx context.Context, node string) ([]string, error) {
+func (k *fakeKubo) Links(ctx context.Context, node string) ([]string, error) {
 	if k.stall[node] {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	if !kubo.IsDagPB(node) {
-		k.t.Errorf("Refs on %s, which is not a dag-pb node: opening a raw leaf reads the bucket", node)
+		k.t.Errorf("Links on %s, which is not a dag-pb node: opening a raw leaf reads the bucket", node)
 	}
 	k.refsOn = append(k.refsOn, node)
 	if err := k.refsErr[node]; err != nil {
 		return nil, err
 	}
 	if _, ok := k.blocks[node]; !ok {
-		return nil, errors.New("kubo: refs: block was not found locally (offline): ipld: could not find " + node)
+		return nil, fmt.Errorf("%w: %s", kubo.ErrBlockNotFound, node)
 	}
 	return k.links[node], nil
 }
