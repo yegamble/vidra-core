@@ -945,6 +945,7 @@ func (s *Service) ListMessages(ctx context.Context, meID, conversationID uuid.UU
 	}
 	rows, err := s.repo.ListMessages(ctx, sqlcgen.ListMessagesParams{
 		ConversationID: conversationID,
+		ViewerID:       meID, // the query hides what this reader has blocked, in a group
 		ResultLimit:    limit,
 		ResultOffset:   offset,
 	})
@@ -989,6 +990,7 @@ func (s *Service) ListMessagesBefore(ctx context.Context, meID, conversationID, 
 		ConversationID:  conversationID,
 		BeforeCreatedAt: cursor.CreatedAt,
 		BeforeID:        cursor.ID,
+		ViewerID:        meID,
 		ResultLimit:     limit,
 	})
 	if err != nil {
