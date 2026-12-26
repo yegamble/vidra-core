@@ -6,6 +6,13 @@ VALUES ($1)
 ON CONFLICT (dm_key) DO NOTHING
 RETURNING id, created_at, updated_at;
 
+-- name: CreateGroupConversation :one
+-- A group has no pair key, so nothing matches it to an existing one: the same
+-- people can have as many as they make.
+INSERT INTO conversations (kind, title, created_by)
+VALUES ('group', sqlc.narg('title'), sqlc.arg('created_by')::uuid)
+RETURNING id, created_at, updated_at;
+
 -- name: GetConversationByDMKey :one
 SELECT id, created_at, updated_at FROM conversations WHERE dm_key = $1;
 

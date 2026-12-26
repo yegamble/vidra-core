@@ -80,6 +80,9 @@ const (
 	ActionGroupLeave        = "messaging.group.leave"
 	ActionGroupMemberRemove = "messaging.group.member_remove"
 	ActionGroupMemberAdd    = "messaging.group.member_add"
+	// ActionGroupCreate: someone made a group. count is how many people it
+	// started with; who they are is in no audit row, and nor is its title.
+	ActionGroupCreate = "messaging.group.create"
 	// ActionSecurityPrefsUpdate: an account holder changed the new-device email
 	// switch (a stolen session turning the alert off must leave a trace).
 	ActionSecurityPrefsUpdate = "auth.security_prefs.update"

@@ -3,6 +3,8 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -170,4 +172,58 @@ func (s *Server) handleRemoveConversationMember(c *echo.Context) error {
 		Metadata: []audit.MetadataField{{Key: "member_id", Value: targetID.String()}},
 	})
 	return c.NoContent(http.StatusNoContent)
+}
+
+// distinctOthers parses the ids named for a new conversation and returns them
+// once each, in the order given, without the caller.
+func distinctOthers(me uuid.UUID, raw []string) ([]uuid.UUID, error) {
+	others := make([]uuid.UUID, 0, len(raw))
+	for _, r := range raw {
+		id, err := uuid.Parse(strings.TrimSpace(r))
+		if err != nil {
+			return nil, &ValidationError{Fields: []FieldError{{Field: "recipient_ids", Message: "every entry must be a valid id"}}}
+		}
+		if id != me && !slices.Contains(others, id) {
+			others = append(others, id)
+		}
+	}
+	return others, nil
+}
+
+// createGroup makes a new group of the caller and the people named. It sends
+// nothing and notifies nobody: the group is in the caller's inbox at once and
+// in the others' when someone writes in it. Audited: who made which
+// conversation and how many people it holds, never who they are or its title.
+func (s *Server) createGroup(c *echo.Context, userID uuid.UUID, others []uuid.UUID, title string) error {
+	ctx := c.Request().Context()
+	conv, err := s.messagingsvc.CreateGroup(ctx, userID, others, title)
+	if err != nil {
+		switch {
+		case errors.Is(err, messaging.ErrRecipientNotFound):
+			return echo.NewHTTPError(http.StatusNotFound, "recipient not found")
+		case errors.Is(err, messaging.ErrBlocked):
+			return echo.NewHTTPError(http.StatusForbidden, "cannot message this user")
+		case errors.Is(err, messaging.ErrGroupFull):
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "a group holds at most 20 people, you included")
+		case errors.Is(err, messaging.ErrTitleTooLong):
+			return &ValidationError{Fields: []FieldError{{Field: "title", Message: "must be at most 80 characters"}}}
+		case errors.Is(err, messaging.ErrGroupTooSmall):
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "a group needs at least two other people")
+		}
+		return err
+	}
+	s.auditEvent(c, audit.Event{
+		Action: observability.ActionGroupCreate, Result: observability.ResultSuccess, ActorID: userID.String(),
+		ResourceType: "conversation", ResourceID: conv.ID.String(),
+		Metadata: []audit.MetadataField{{Key: "count", Value: strconv.Itoa(len(others) + 1)}},
+	})
+	it, err := s.messagingsvc.GetConversation(ctx, userID, conv.ID)
+	if err != nil {
+		return err
+	}
+	created, updated := unwrittenTimesMasked(conv.CreatedAt, conv.UpdatedAt)
+	return c.JSON(http.StatusCreated, conversationView{
+		ID: conv.ID.String(), Kind: messaging.KindGroup, Title: it.Title, OtherUserID: it.OtherUserID.String(),
+		CreatedAt: created, UpdatedAt: updated,
+	})
 }

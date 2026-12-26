@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,11 @@ var (
 	ErrMemberLeft = errors.New("messaging: this person left the group")
 	// ErrGroupFull means the group already has MaxGroupMembers members.
 	ErrGroupFull = errors.New("messaging: the group is full")
+	// ErrGroupTooSmall means fewer than two other people were named: that is
+	// a pair, which StartConversation finds or makes.
+	ErrGroupTooSmall = errors.New("messaging: a group needs at least two other people")
+	// ErrTitleTooLong means the group's title is over MaxGroupTitleLength.
+	ErrTitleTooLong = errors.New("messaging: the group's title is too long")
 	// ErrBlocked means a block exists between the two users (in either
 	// direction), so they cannot message each other.
 	ErrBlocked = errors.New("messaging: blocked")
@@ -211,6 +217,7 @@ type Repository interface {
 	ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error)
 	LeaveConversation(ctx context.Context, arg sqlcgen.LeaveConversationParams) (int64, error)
 	memberWriter
+	groupWriter
 	RemoveConversationParticipant(ctx context.Context, arg sqlcgen.RemoveConversationParticipantParams) (int64, error)
 	GetConversationSummary(ctx context.Context, arg sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, error)
@@ -415,6 +422,16 @@ func (s *Service) isBlocked(ctx context.Context, a, b uuid.UUID) (bool, error) {
 // lowering it would mean putting people out of groups they are in.
 const MaxGroupMembers = 20
 
+// MaxGroupTitleLength is the longest title a group can carry, in characters
+// (the conversations.title check).
+const MaxGroupTitleLength = 80
+
+// groupWriter is the part of the repository creating a group writes through.
+type groupWriter interface {
+	CreateGroupConversation(ctx context.Context, arg sqlcgen.CreateGroupConversationParams) (sqlcgen.CreateGroupConversationRow, error)
+	AddConversationParticipant(ctx context.Context, arg sqlcgen.AddConversationParticipantParams) error
+}
+
 // memberWriter is the part of the repository an add writes through.
 type memberWriter interface {
 	LockGroupConversation(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
@@ -611,6 +628,74 @@ func groupOwner(members []sqlcgen.ListConversationMembersRow) uuid.UUID {
 		}
 	}
 	return members[0].UserID
+}
+
+// CreateGroup makes a new group of the creator and the people named, who must
+// be at least two once the creator and repeats are taken out, and at most
+// MaxGroupMembers with the creator. It is always a new conversation: the same
+// people can have several. An empty title is allowed (the client then names the
+// group by its members). It is refused if anyone named does not exist, or has a
+// block with the creator in either direction, or if that cannot be checked.
+// The group and its members are written together or not at all.
+func (s *Service) CreateGroup(ctx context.Context, creatorID uuid.UUID, memberIDs []uuid.UUID, title string) (Conversation, error) {
+	others := make([]uuid.UUID, 0, len(memberIDs))
+	for _, id := range memberIDs {
+		if id != creatorID && !slices.Contains(others, id) {
+			others = append(others, id)
+		}
+	}
+	if len(others) < 2 {
+		return Conversation{}, ErrGroupTooSmall
+	}
+	if len(others)+1 > MaxGroupMembers {
+		return Conversation{}, ErrGroupFull
+	}
+	var named *string
+	if title = strings.TrimSpace(title); title != "" {
+		if utf8.RuneCountInString(title) > MaxGroupTitleLength {
+			return Conversation{}, ErrTitleTooLong
+		}
+		named = &title
+	}
+	for _, id := range others {
+		if _, err := s.repo.GetUserByID(ctx, id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return Conversation{}, ErrRecipientNotFound
+			}
+			return Conversation{}, err
+		}
+		if blocked, err := s.isBlocked(ctx, creatorID, id); err != nil {
+			return Conversation{}, err
+		} else if blocked {
+			return Conversation{}, ErrBlocked
+		}
+	}
+	var conv Conversation
+	write := func(repo groupWriter) error {
+		row, err := repo.CreateGroupConversation(ctx, sqlcgen.CreateGroupConversationParams{Title: named, CreatedBy: creatorID})
+		if err != nil {
+			return err
+		}
+		conv = Conversation{ID: row.ID, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+		for _, id := range append([]uuid.UUID{creatorID}, others...) {
+			if err := repo.AddConversationParticipant(ctx, sqlcgen.AddConversationParticipantParams{
+				ConversationID: row.ID, UserID: id,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var err error
+	if tx, ok := s.repo.(transactor); ok {
+		err = tx.InTx(ctx, func(q *sqlcgen.Queries) error { return write(q) })
+	} else {
+		err = write(s.repo)
+	}
+	if err != nil {
+		return Conversation{}, err
+	}
+	return conv, nil
 }
 
 // AddMember puts targetID into a group. Any member may add someone, and the
