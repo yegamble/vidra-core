@@ -13,6 +13,37 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bumpUnreadMessageNotification = `-- name: BumpUnreadMessageNotification :execrows
+UPDATE notifications
+SET created_at = now(), actor_id = $1
+WHERE id = (
+    SELECT n.id FROM notifications n
+    WHERE n.user_id = $2 AND n.conversation_id = $3
+      AND n.type = 'message' AND n.read_at IS NULL
+    ORDER BY n.created_at DESC
+    LIMIT 1)
+`
+
+type BumpUnreadMessageNotificationParams struct {
+	ActorID        pgtype.UUID `json:"actor_id"`
+	UserID         uuid.UUID   `json:"user_id"`
+	ConversationID pgtype.UUID `json:"conversation_id"`
+}
+
+// A conversation has at most one unread `message` notification per recipient.
+// While one is unread, a further message moves it to the top of the list and
+// names the newest sender instead of adding another row: twenty messages in a
+// busy group are one entry, not twenty. Returns 0 when there is none to move,
+// and the caller then creates it. (Two messages arriving at the same instant
+// can each find none and each create one; reading the thread clears both.)
+func (q *Queries) BumpUnreadMessageNotification(ctx context.Context, arg BumpUnreadMessageNotificationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bumpUnreadMessageNotification, arg.ActorID, arg.UserID, arg.ConversationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const commentReplyRecipient = `-- name: CommentReplyRecipient :one
 SELECT p.user_id AS recipient_id, r.video_id AS video_id
 FROM comments r
