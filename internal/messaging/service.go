@@ -188,7 +188,7 @@ type Repository interface {
 	AddConversationParticipant(ctx context.Context, arg sqlcgen.AddConversationParticipantParams) error
 	IsConversationParticipant(ctx context.Context, arg sqlcgen.IsConversationParticipantParams) (bool, error)
 	CreateMessage(ctx context.Context, arg sqlcgen.CreateMessageParams) (sqlcgen.CreateMessageRow, error)
-	GetOtherParticipant(ctx context.Context, arg sqlcgen.GetOtherParticipantParams) (uuid.UUID, error)
+	ListOtherParticipants(ctx context.Context, arg sqlcgen.ListOtherParticipantsParams) ([]sqlcgen.ListOtherParticipantsRow, error)
 	TouchConversation(ctx context.Context, id uuid.UUID) error
 	ListMessages(ctx context.Context, arg sqlcgen.ListMessagesParams) ([]sqlcgen.ListMessagesRow, error)
 	ListMessagesBefore(ctx context.Context, arg sqlcgen.ListMessagesBeforeParams) ([]sqlcgen.ListMessagesBeforeRow, error)
@@ -377,6 +377,30 @@ func (s *Service) isBlocked(ctx context.Context, a, b uuid.UUID) (bool, error) {
 	return s.blocker.IsBlockedBetween(ctx, a, b)
 }
 
+// The kinds of conversation (conversations.kind). A pair is two people found
+// by their pair key; a group is three or more and is never de-duplicated.
+const (
+	KindDirect = "direct"
+	KindGroup  = "group"
+)
+
+// others returns every member of the conversation except meID, and whether it
+// is a group.
+func (s *Service) others(ctx context.Context, conversationID, meID uuid.UUID) ([]uuid.UUID, bool, error) {
+	rows, err := s.repo.ListOtherParticipants(ctx, sqlcgen.ListOtherParticipantsParams{
+		ConversationID: conversationID, UserID: meID,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	ids, group := make([]uuid.UUID, 0, len(rows)), false
+	for _, r := range rows {
+		ids = append(ids, r.UserID)
+		group = r.Kind == KindGroup
+	}
+	return ids, group, nil
+}
+
 // dmKey is the canonical, order-independent key for a 1:1 conversation.
 func dmKey(a, b uuid.UUID) string {
 	x, y := a.String(), b.String()
@@ -517,13 +541,20 @@ func (s *Service) SendMessage(ctx context.Context, meID, conversationID uuid.UUI
 	if !member {
 		return Message{}, ErrNotParticipant
 	}
-	// Refuse to send if a block exists between the sender and the other
-	// participant (in either direction).
+	// A pair refuses the send when a block stands between the two, in either
+	// direction, and also when that cannot be found out: a failed lookup used
+	// to skip the check. A group does not refuse. Refusing over one member's
+	// block would tell the sender that block exists and silence them for
+	// everyone else; Recipients keeps the two from notifying each other.
 	if s.blocker != nil {
-		if other, oerr := s.repo.GetOtherParticipant(ctx, sqlcgen.GetOtherParticipantParams{
-			ConversationID: conversationID,
-			UserID:         meID,
-		}); oerr == nil {
+		others, group, oerr := s.others(ctx, conversationID, meID)
+		if oerr != nil {
+			return Message{}, oerr
+		}
+		for _, other := range others {
+			if group {
+				break
+			}
 			if blocked, berr := s.blocker.IsBlockedBetween(ctx, meID, other); berr != nil {
 				return Message{}, berr
 			} else if blocked {
@@ -577,14 +608,27 @@ func (s *Service) SendMessage(ctx context.Context, meID, conversationID uuid.UUI
 	return msg, nil
 }
 
-// OtherParticipant returns the other member of a 1:1 conversation (whoever isn't
-// meID). Used to address a new-message notification to the recipient. Returns
-// pgx.ErrNoRows if there is no other participant.
-func (s *Service) OtherParticipant(ctx context.Context, conversationID, meID uuid.UUID) (uuid.UUID, error) {
-	return s.repo.GetOtherParticipant(ctx, sqlcgen.GetOtherParticipantParams{
-		ConversationID: conversationID,
-		UserID:         meID,
-	})
+// Recipients returns who a message from senderID should be announced to: every
+// other member, less anyone with a block between them and the sender in either
+// direction. A member whose block cannot be checked is left out; a missing
+// notification is the smaller harm.
+func (s *Service) Recipients(ctx context.Context, conversationID, senderID uuid.UUID) ([]uuid.UUID, error) {
+	others, _, err := s.others(ctx, conversationID, senderID)
+	if err != nil || s.blocker == nil {
+		return others, err
+	}
+	out := make([]uuid.UUID, 0, len(others))
+	for _, other := range others {
+		blocked, berr := s.blocker.IsBlockedBetween(ctx, senderID, other)
+		if berr != nil {
+			s.logger.WarnContext(ctx, "recipient block check failed", "error", berr, "conversation_id", conversationID)
+			continue
+		}
+		if !blocked {
+			out = append(out, other)
+		}
+	}
+	return out, nil
 }
 
 // ListMessages returns a conversation's messages, newest first, offset-paged. The
@@ -963,15 +1007,15 @@ func (s *Service) MarkRead(ctx context.Context, meID, conversationID uuid.UUID, 
 // nothing OR has disabled read receipts. The caller must have already confirmed
 // participation (this method does not re-check).
 func (s *Service) PeerReadWatermark(ctx context.Context, meID, conversationID uuid.UUID) (uuid.UUID, bool, error) {
-	peer, err := s.repo.GetOtherParticipant(ctx, sqlcgen.GetOtherParticipantParams{
-		ConversationID: conversationID, UserID: meID,
-	})
+	others, group, err := s.others(ctx, conversationID, meID)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, false, nil
-		}
 		return uuid.Nil, false, err
 	}
+	// A receipt names one reader. A group has several, so it shows none.
+	if group || len(others) == 0 {
+		return uuid.Nil, false, nil
+	}
+	peer := others[0]
 	// The peer's privacy toggle: if they disabled read receipts, hide their
 	// watermark from everyone.
 	enabled, err := s.ReadReceiptsEnabled(ctx, peer)

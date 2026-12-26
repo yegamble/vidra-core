@@ -826,6 +826,48 @@ func (q *Queries) ListMessagesBefore(ctx context.Context, arg ListMessagesBefore
 	return items, nil
 }
 
+const listOtherParticipants = `-- name: ListOtherParticipants :many
+SELECT cp.user_id, c.kind
+FROM conversation_participants cp
+JOIN conversations c ON c.id = cp.conversation_id
+WHERE cp.conversation_id = $1 AND cp.user_id <> $2
+ORDER BY cp.joined_at, cp.user_id
+`
+
+type ListOtherParticipantsParams struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+type ListOtherParticipantsRow struct {
+	UserID uuid.UUID `json:"user_id"`
+	Kind   string    `json:"kind"`
+}
+
+// Every member of a conversation except the given user, longest-standing
+// first, each with the conversation's kind: one row for a pair, one per other
+// member for a group. A send uses it to decide who is told about the message
+// and whether a block refuses it.
+func (q *Queries) ListOtherParticipants(ctx context.Context, arg ListOtherParticipantsParams) ([]ListOtherParticipantsRow, error) {
+	rows, err := q.db.Query(ctx, listOtherParticipants, arg.ConversationID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOtherParticipantsRow
+	for rows.Next() {
+		var i ListOtherParticipantsRow
+		if err := rows.Scan(&i.UserID, &i.Kind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnedUnlinkedAttachments = `-- name: ListOwnedUnlinkedAttachments :many
 SELECT id, storage_key
 FROM message_attachments
