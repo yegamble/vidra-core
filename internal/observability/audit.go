@@ -73,6 +73,11 @@ const (
 	ActionAdminMFAReset = "admin.user.mfa_reset"
 	// ActionDeviceForget: an account holder removed a recognised device.
 	ActionDeviceForget = "auth.device.forget"
+	// ActionGroupLeave: a member left a group conversation. ActionGroupMemberRemove:
+	// the group's owner took another member out (member_id says whom). The
+	// resource is the conversation; nothing about its content is recorded.
+	ActionGroupLeave        = "messaging.group.leave"
+	ActionGroupMemberRemove = "messaging.group.member_remove"
 	// ActionSecurityPrefsUpdate: an account holder changed the new-device email
 	// switch (a stolen session turning the alert off must leave a trace).
 	ActionSecurityPrefsUpdate = "auth.security_prefs.update"

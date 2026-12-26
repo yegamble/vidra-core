@@ -674,7 +674,22 @@ func (f *messagingFakeRepo) CountConversations(ctx context.Context, a sqlcgen.Co
 	return int64(len(rows)), err
 }
 
-// The fake holds pairs only, so no page ever asks for a group's members.
-func (f *messagingFakeRepo) ListConversationMembers(context.Context, []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error) {
-	return nil, nil
+// The fake holds pairs only: a page never asks for a group's members, and a
+// membership change finds a pair.
+func (f *messagingFakeRepo) ListConversationMembers(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error) {
+	var rows []sqlcgen.ListConversationMembersRow
+	for _, id := range ids {
+		for uid := range f.participants[id] {
+			rows = append(rows, sqlcgen.ListConversationMembersRow{ConversationID: id, UserID: uid, Kind: "direct"})
+		}
+	}
+	return rows, nil
+}
+
+func (f *messagingFakeRepo) LeaveConversation(context.Context, sqlcgen.LeaveConversationParams) (int64, error) {
+	return 0, nil
+}
+
+func (f *messagingFakeRepo) RemoveConversationParticipant(context.Context, sqlcgen.RemoveConversationParticipantParams) (int64, error) {
+	return 0, nil
 }

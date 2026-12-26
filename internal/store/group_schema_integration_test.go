@@ -157,6 +157,48 @@ func TestGroupsInTheInbox(t *testing.T) {
 		t.Fatalf("joined_at = %v, %v; want the time the member was added", joined, err)
 	}
 
+	// Leaving deletes the participant row and records the departure in one
+	// statement; being removed deletes the row and records nothing.
+	departed := func(user uuid.UUID) bool {
+		t.Helper()
+		var gone bool
+		if err := st.Pool.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM conversation_departures WHERE conversation_id = $1 AND user_id = $2)`, group, user,
+		).Scan(&gone); err != nil {
+			t.Fatalf("departures lookup: %v", err)
+		}
+		return gone
+	}
+	member := func(user uuid.UUID) bool {
+		t.Helper()
+		in, err := q.IsConversationParticipant(ctx, sqlcgen.IsConversationParticipantParams{ConversationID: group, UserID: user})
+		if err != nil {
+			t.Fatalf("IsConversationParticipant: %v", err)
+		}
+		return in
+	}
+	if n, err := q.LeaveConversation(ctx, sqlcgen.LeaveConversationParams{ConversationID: group, UserID: cy}); err != nil || n != 1 {
+		t.Fatalf("LeaveConversation = %d, %v; want 1", n, err)
+	}
+	if member(cy) || !departed(cy) {
+		t.Fatalf("after leaving: member=%v departed=%v; want out and recorded", member(cy), departed(cy))
+	}
+	if n, err := q.LeaveConversation(ctx, sqlcgen.LeaveConversationParams{ConversationID: group, UserID: cy}); err != nil || n != 0 {
+		t.Fatalf("leaving twice = %d, %v; want 0", n, err)
+	}
+	if n, err := q.RemoveConversationParticipant(ctx, sqlcgen.RemoveConversationParticipantParams{ConversationID: group, UserID: bob}); err != nil || n != 1 {
+		t.Fatalf("RemoveConversationParticipant = %d, %v; want 1", n, err)
+	}
+	if member(bob) || departed(bob) {
+		t.Fatalf("after removal: member=%v departed=%v; want out and not recorded", member(bob), departed(bob))
+	}
+	if _, err := q.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{ConversationID: group, UserID: cy}); err == nil {
+		t.Fatal("a group was readable by someone who had left it")
+	}
+	if rows, err := q.ListConversationMembers(ctx, []uuid.UUID{group}); err != nil || len(rows) != 1 || rows[0].UserID != ada || rows[0].Kind != "group" || !rows[0].CreatedBy.Valid {
+		t.Fatalf("members after both went = %+v, %v; want ada alone, with the group's creator", rows, err)
+	}
+
 	for name, stmt := range map[string]string{
 		"encrypted group":     `INSERT INTO conversations (kind, encrypted) VALUES ('group', TRUE)`,
 		"group with pair key": `INSERT INTO conversations (kind, dm_key) VALUES ('group', 'group-schema:refused')`,

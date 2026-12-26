@@ -71,12 +71,17 @@ var (
 	// a value, a length or a prefix. The changed non-secret field names ride in
 	// changed_keys beside it and the transport in provider, so the row describes
 	// the whole edit without holding any part of the credential.
+	//
+	// member_id is the account a group-membership event is about (who was added
+	// to or taken out of a conversation). The conversation is the resource and
+	// the actor is whoever did it, so without this the row could not say whom.
+	// A user UUID, exactly like the actor id; never a name or a handle.
 	allowedMetadataKeys = stringSet(
 		"added", "attempt", "attempts", "auth_method", "breaker_tripped", "changed_key",
 		"changed_keys", "count", "dry_run", "failed", "ipfs_rearmed",
 		"catalog_scope", "catalog_source_predecessor", "catalog_receiver_predecessor",
 		"catalog_expected_generation", "catalog_required_after_generation", "coalesced",
-		"ipfs_unpinned", "mode", "network",
+		"ipfs_unpinned", "member_id", "mode", "network",
 		"outcome", "policy", "provider", "purged", "reason_code", "removed",
 		"reason_provided", "resolver", "secret_changed", "source_version",
 		"stage", "url_count",

@@ -256,13 +256,36 @@ LIMIT 1;
 -- name: ListConversationMembers :many
 -- The members of the given conversations, longest-standing first within each.
 -- The inbox attaches them to its group rows in one query for the whole page.
+-- created_by rides along so the caller can tell who owns the group: its
+-- creator while they are a member, otherwise the longest-standing member.
 SELECT cp.conversation_id, cp.user_id, u.username, u.display_name,
        EXISTS (SELECT 1 FROM user_images ui
-               WHERE ui.user_id = cp.user_id AND ui.kind = 'avatar')::bool AS has_avatar
+               WHERE ui.user_id = cp.user_id AND ui.kind = 'avatar')::bool AS has_avatar,
+       c.kind, c.created_by
 FROM conversation_participants cp
+JOIN conversations c ON c.id = cp.conversation_id
 JOIN users u ON u.id = cp.user_id
 WHERE cp.conversation_id = ANY(sqlc.arg('conversation_ids')::uuid[])
 ORDER BY cp.conversation_id, cp.joined_at, cp.user_id;
+
+-- name: LeaveConversation :execrows
+-- A member takes themselves out, and the departure is recorded, in one
+-- statement: there is no moment where they are gone but could be added back.
+-- Returns 0 when they were not a member.
+WITH gone AS (
+    DELETE FROM conversation_participants cp
+    WHERE cp.conversation_id = sqlc.arg('conversation_id') AND cp.user_id = sqlc.arg('user_id')
+    RETURNING cp.conversation_id, cp.user_id
+)
+INSERT INTO conversation_departures (conversation_id, user_id)
+SELECT gone.conversation_id, gone.user_id FROM gone
+ON CONFLICT (conversation_id, user_id) DO UPDATE SET left_at = now();
+
+-- name: RemoveConversationParticipant :execrows
+-- The group's owner takes a member out. No departure is recorded: someone who
+-- was removed can be added again. Returns 0 when they were not a member.
+DELETE FROM conversation_participants
+WHERE conversation_id = sqlc.arg('conversation_id') AND user_id = sqlc.arg('user_id');
 
 -- ============================================================================
 -- DM completeness (product-decisions.md §14): read receipts, attachments,

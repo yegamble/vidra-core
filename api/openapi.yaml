@@ -16159,6 +16159,66 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/conversations/{id}/members/{userId}:
+    delete:
+      operationId: removeConversationMember
+      summary: Leave a group, or remove a member from it
+      description: >-
+        Takes a member out of a group conversation. Behind auth. With the
+        caller's own id it is "leave", open to every member; with anyone else's
+        it is "remove", which only the group's owner may do (owner_id on the
+        conversation). The member stops being a participant at once: every
+        read and write on the conversation then answers 404 for them, as it
+        would for a stranger. Someone who left cannot be added back by the
+        others; someone who was removed can. Audited as `messaging.group.leave`
+        or `messaging.group.member_remove`.
+      tags: [messaging]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: userId
+          in: path
+          required: true
+          description: The member to take out. The caller's own id to leave.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The member is no longer in the group.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >-
+            The caller is in the group but does not own it, so cannot remove
+            another member. Also returned when direct messaging is disabled on
+            this instance (stable code `feature_disabled`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such conversation for this caller, or that person is not in it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The conversation is a direct conversation, which has no members to remove.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/conversations/{id}/read:
     post:
       operationId: markConversationRead
@@ -28081,6 +28141,13 @@ components:
           description: A group's members, the caller included, longest-standing first. Omitted for a direct conversation.
           items:
             $ref: "#/components/schemas/ConversationMember"
+        owner_id:
+          type: string
+          format: uuid
+          description: >-
+            Who can remove members from a group: its creator while they are a
+            member, otherwise its longest-standing member. Omitted for a direct
+            conversation.
         other_user_id:
           type: string
           format: uuid
