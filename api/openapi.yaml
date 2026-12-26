@@ -25287,6 +25287,15 @@ components:
             query:
               type: string
               example: go concurrency
+            corrected_query:
+              type: string
+              description: >-
+                What was searched for instead, when `query` matched nothing and
+                has misspelt words: each is replaced by the closest word used in
+                video titles. `videos` and the totals are then about it, so tell
+                the viewer ("Showing results for ..."). Omitted otherwise, and
+                always on the local SQL path.
+              example: go concurrency
             videos:
               type: array
               items:

@@ -82,10 +82,13 @@ type ScoredID struct {
 // (advanced mode recalls a capped window, so a hit ceiling makes the count a
 // floor); HasMore is exact and is the field to drive "fetch another page".
 type SearchResponse struct {
-	Query        string     `json:"query"`
-	IDs          []ScoredID `json:"ids"`
-	ModelVersion string     `json:"model_version"`
-	Experiment   string     `json:"experiment,omitempty"`
+	Query string `json:"query"`
+	// CorrectedQuery is what the service searched for instead when Query matched
+	// nothing and has misspelt words; the rest is then about it. Empty otherwise.
+	CorrectedQuery string     `json:"corrected_query,omitempty"`
+	IDs            []ScoredID `json:"ids"`
+	ModelVersion   string     `json:"model_version"`
+	Experiment     string     `json:"experiment,omitempty"`
 	// Total is the service's hit count; nil when it was not reported.
 	Total *int64 `json:"total,omitempty"`
 	// TotalIsLowerBound qualifies Total as a floor rather than an exact count.
