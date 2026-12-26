@@ -219,10 +219,28 @@ func (f *fakeRepo) ListMessagesBefore(_ context.Context, a sqlcgen.ListMessagesB
 	return rows, nil
 }
 
+// ListConversations is the inbox: only conversations somebody has written in
+// (a send moved updated_at off created_at, or a message row exists).
 func (f *fakeRepo) ListConversations(_ context.Context, a sqlcgen.ListConversationsParams) ([]sqlcgen.ListConversationsRow, error) {
+	return f.conversationRows(a, false)
+}
+
+func (f *fakeRepo) hasBeenWrittenIn(c *fakeConv) bool {
+	if !c.updatedAt.Equal(c.createdAt) {
+		return true
+	}
+	for _, m := range f.messages {
+		if m.convID == c.id {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeRepo) conversationRows(a sqlcgen.ListConversationsParams, includeUnwritten bool) ([]sqlcgen.ListConversationsRow, error) {
 	var rows []sqlcgen.ListConversationsRow
 	for id, c := range f.convs {
-		if !f.participants[id][a.UserID] {
+		if !f.participants[id][a.UserID] || (!includeUnwritten && !f.hasBeenWrittenIn(c)) {
 			continue
 		}
 		var other uuid.UUID
@@ -611,12 +629,15 @@ func TestSendAndListMessages(t *testing.T) {
 // GetConversationSummary reuses the list fake so the two projections cannot
 // drift apart in tests.
 func (f *fakeRepo) GetConversationSummary(ctx context.Context, a sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error) {
-	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30})
+	rows, err := f.conversationRows(sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30}, true)
 	if err != nil {
 		return sqlcgen.GetConversationSummaryRow{}, err
 	}
 	for _, r := range rows {
 		if r.ID == a.ConversationID {
+			if !f.hasBeenWrittenIn(f.convs[r.ID]) { // the SQL reads an unwritten conversation's times as now()
+				r.UpdatedAt, r.LastMessageAt = time.Now(), time.Now()
+			}
 			return sqlcgen.GetConversationSummaryRow(r), nil
 		}
 	}
