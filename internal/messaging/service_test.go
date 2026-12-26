@@ -3,6 +3,7 @@ package messaging
 import (
 	"bytes"
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ type fakeConv struct {
 	createdAt time.Time
 	updatedAt time.Time
 	group     bool
+	createdBy uuid.UUID
 }
 
 type fakeMsg struct {
@@ -56,6 +58,8 @@ type fakeRepo struct {
 	prefs        map[uuid.UUID]map[string]bool         // user -> type -> enabled
 	avatars      map[uuid.UUID]bool                    // user -> has avatar (D3 flag source)
 	othersErr    error                                 // ListOtherParticipants fails with this
+	joined       map[uuid.UUID][]uuid.UUID             // conv -> members, longest-standing first
+	departed     map[uuid.UUID]map[uuid.UUID]bool      // conv -> user -> left on their own
 }
 
 func newFakeRepo(users ...uuid.UUID) *fakeRepo {
@@ -69,11 +73,38 @@ func newFakeRepo(users ...uuid.UUID) *fakeRepo {
 		readAt:       map[uuid.UUID]map[uuid.UUID]int{},
 		prefs:        map[uuid.UUID]map[string]bool{},
 		avatars:      map[uuid.UUID]bool{},
+		joined:       map[uuid.UUID][]uuid.UUID{},
+		departed:     map[uuid.UUID]map[uuid.UUID]bool{},
 	}
 	for _, u := range users {
 		f.users[u] = true
 	}
 	return f
+}
+
+// dropParticipant removes a member; it reports whether they were one.
+func (f *fakeRepo) dropParticipant(conv, user uuid.UUID) int64 {
+	if !f.participants[conv][user] {
+		return 0
+	}
+	delete(f.participants[conv], user)
+	f.joined[conv] = slices.DeleteFunc(f.joined[conv], func(id uuid.UUID) bool { return id == user })
+	return 1
+}
+
+func (f *fakeRepo) LeaveConversation(_ context.Context, a sqlcgen.LeaveConversationParams) (int64, error) {
+	n := f.dropParticipant(a.ConversationID, a.UserID)
+	if n == 1 {
+		if f.departed[a.ConversationID] == nil {
+			f.departed[a.ConversationID] = map[uuid.UUID]bool{}
+		}
+		f.departed[a.ConversationID][a.UserID] = true
+	}
+	return n, nil
+}
+
+func (f *fakeRepo) RemoveConversationParticipant(_ context.Context, a sqlcgen.RemoveConversationParticipantParams) (int64, error) {
+	return f.dropParticipant(a.ConversationID, a.UserID), nil
 }
 
 func (f *fakeRepo) GetUserByID(_ context.Context, id uuid.UUID) (sqlcgen.User, error) {
@@ -117,6 +148,9 @@ func (f *fakeRepo) GetConversationByDMKey(_ context.Context, dmKey *string) (sql
 func (f *fakeRepo) AddConversationParticipant(_ context.Context, a sqlcgen.AddConversationParticipantParams) error {
 	if f.participants[a.ConversationID] == nil {
 		f.participants[a.ConversationID] = map[uuid.UUID]bool{}
+	}
+	if !f.participants[a.ConversationID][a.UserID] {
+		f.joined[a.ConversationID] = append(f.joined[a.ConversationID], a.UserID)
 	}
 	f.participants[a.ConversationID][a.UserID] = true
 	return nil
@@ -679,8 +713,15 @@ func (f *fakeRepo) CountConversations(ctx context.Context, a sqlcgen.CountConver
 func (f *fakeRepo) ListConversationMembers(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error) {
 	var rows []sqlcgen.ListConversationMembersRow
 	for _, id := range ids {
-		for uid := range f.participants[id] {
-			rows = append(rows, sqlcgen.ListConversationMembersRow{ConversationID: id, UserID: uid, Username: "u-" + uid.String()[:8]})
+		c := f.convs[id]
+		kind, creator := KindDirect, pgtype.UUID{}
+		if c != nil && c.group {
+			kind, creator = KindGroup, pgtype.UUID{Bytes: c.createdBy, Valid: c.createdBy != uuid.Nil}
+		}
+		for _, uid := range f.joined[id] {
+			rows = append(rows, sqlcgen.ListConversationMembersRow{
+				ConversationID: id, UserID: uid, Username: "u-" + uid.String()[:8], Kind: kind, CreatedBy: creator,
+			})
 		}
 	}
 	return rows, nil

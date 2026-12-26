@@ -22,13 +22,15 @@ func (b pairBlocker) IsBlockedBetween(_ context.Context, x, y uuid.UUID) (bool, 
 	return slices.Contains(b.pairs, [2]uuid.UUID{x, y}) || slices.Contains(b.pairs, [2]uuid.UUID{y, x}), nil
 }
 
-// fakeGroup puts a group of the given members into the fake.
+// fakeGroup puts a group into the fake: the first member made it, and the
+// rest joined in the order given.
 func fakeGroup(f *fakeRepo, members ...uuid.UUID) uuid.UUID {
 	id := uuid.New()
-	f.convs[id] = &fakeConv{id: id, group: true}
+	f.convs[id] = &fakeConv{id: id, group: true, createdBy: members[0]}
 	f.participants[id] = map[uuid.UUID]bool{}
 	for _, m := range members {
 		f.participants[id][m] = true
+		f.joined[id] = append(f.joined[id], m)
 	}
 	return id
 }

@@ -462,6 +462,33 @@ func (q *Queries) IsConversationParticipant(ctx context.Context, arg IsConversat
 	return exists, err
 }
 
+const leaveConversation = `-- name: LeaveConversation :execrows
+WITH gone AS (
+    DELETE FROM conversation_participants cp
+    WHERE cp.conversation_id = $1 AND cp.user_id = $2
+    RETURNING cp.conversation_id, cp.user_id
+)
+INSERT INTO conversation_departures (conversation_id, user_id)
+SELECT gone.conversation_id, gone.user_id FROM gone
+ON CONFLICT (conversation_id, user_id) DO UPDATE SET left_at = now()
+`
+
+type LeaveConversationParams struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+// A member takes themselves out, and the departure is recorded, in one
+// statement: there is no moment where they are gone but could be added back.
+// Returns 0 when they were not a member.
+func (q *Queries) LeaveConversation(ctx context.Context, arg LeaveConversationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, leaveConversation, arg.ConversationID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const linkAttachmentsToMessage = `-- name: LinkAttachmentsToMessage :exec
 UPDATE message_attachments
 SET message_id = $1
@@ -573,23 +600,29 @@ func (q *Queries) ListAttachmentsForMessages(ctx context.Context, messageIds []u
 const listConversationMembers = `-- name: ListConversationMembers :many
 SELECT cp.conversation_id, cp.user_id, u.username, u.display_name,
        EXISTS (SELECT 1 FROM user_images ui
-               WHERE ui.user_id = cp.user_id AND ui.kind = 'avatar')::bool AS has_avatar
+               WHERE ui.user_id = cp.user_id AND ui.kind = 'avatar')::bool AS has_avatar,
+       c.kind, c.created_by
 FROM conversation_participants cp
+JOIN conversations c ON c.id = cp.conversation_id
 JOIN users u ON u.id = cp.user_id
 WHERE cp.conversation_id = ANY($1::uuid[])
 ORDER BY cp.conversation_id, cp.joined_at, cp.user_id
 `
 
 type ListConversationMembersRow struct {
-	ConversationID uuid.UUID `json:"conversation_id"`
-	UserID         uuid.UUID `json:"user_id"`
-	Username       string    `json:"username"`
-	DisplayName    string    `json:"display_name"`
-	HasAvatar      bool      `json:"has_avatar"`
+	ConversationID uuid.UUID   `json:"conversation_id"`
+	UserID         uuid.UUID   `json:"user_id"`
+	Username       string      `json:"username"`
+	DisplayName    string      `json:"display_name"`
+	HasAvatar      bool        `json:"has_avatar"`
+	Kind           string      `json:"kind"`
+	CreatedBy      pgtype.UUID `json:"created_by"`
 }
 
 // The members of the given conversations, longest-standing first within each.
 // The inbox attaches them to its group rows in one query for the whole page.
+// created_by rides along so the caller can tell who owns the group: its
+// creator while they are a member, otherwise the longest-standing member.
 func (q *Queries) ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]ListConversationMembersRow, error) {
 	rows, err := q.db.Query(ctx, listConversationMembers, conversationIds)
 	if err != nil {
@@ -605,6 +638,8 @@ func (q *Queries) ListConversationMembers(ctx context.Context, conversationIds [
 			&i.Username,
 			&i.DisplayName,
 			&i.HasAvatar,
+			&i.Kind,
+			&i.CreatedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1004,6 +1039,26 @@ func (q *Queries) ListOwnedUnlinkedAttachments(ctx context.Context, arg ListOwne
 		return nil, err
 	}
 	return items, nil
+}
+
+const removeConversationParticipant = `-- name: RemoveConversationParticipant :execrows
+DELETE FROM conversation_participants
+WHERE conversation_id = $1 AND user_id = $2
+`
+
+type RemoveConversationParticipantParams struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+// The group's owner takes a member out. No departure is recorded: someone who
+// was removed can be added again. Returns 0 when they were not a member.
+func (q *Queries) RemoveConversationParticipant(ctx context.Context, arg RemoveConversationParticipantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeConversationParticipant, arg.ConversationID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resolveLinkPreview = `-- name: ResolveLinkPreview :exec

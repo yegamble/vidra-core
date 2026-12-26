@@ -301,6 +301,12 @@ type Conversation struct {
 	CreatedBy pgtype.UUID `json:"created_by"`
 }
 
+type ConversationDeparture struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+	LeftAt         time.Time `json:"left_at"`
+}
+
 type ConversationParticipant struct {
 	ConversationID    uuid.UUID          `json:"conversation_id"`
 	UserID            uuid.UUID          `json:"user_id"`

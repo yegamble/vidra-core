@@ -41,6 +41,14 @@ var (
 	ErrRecipientNotFound = errors.New("messaging: recipient not found")
 	// ErrNotParticipant means the caller is not a member of the conversation.
 	ErrNotParticipant = errors.New("messaging: not a participant")
+	// ErrNotGroup means the conversation is a pair, which has no membership
+	// to change: nobody leaves it and nobody is added to it.
+	ErrNotGroup = errors.New("messaging: not a group conversation")
+	// ErrNotGroupOwner means the caller is in the group but does not own it,
+	// so cannot remove another member.
+	ErrNotGroupOwner = errors.New("messaging: only the group's owner can remove a member")
+	// ErrMemberNotFound means the person to remove is not in the group.
+	ErrMemberNotFound = errors.New("messaging: not a member of this group")
 	// ErrBlocked means a block exists between the two users (in either
 	// direction), so they cannot message each other.
 	ErrBlocked = errors.New("messaging: blocked")
@@ -195,6 +203,8 @@ type Repository interface {
 	ListConversations(ctx context.Context, arg sqlcgen.ListConversationsParams) ([]sqlcgen.ListConversationsRow, error)
 	CountConversations(ctx context.Context, arg sqlcgen.CountConversationsParams) (int64, error)
 	ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error)
+	LeaveConversation(ctx context.Context, arg sqlcgen.LeaveConversationParams) (int64, error)
+	RemoveConversationParticipant(ctx context.Context, arg sqlcgen.RemoveConversationParticipantParams) (int64, error)
 	GetConversationSummary(ctx context.Context, arg sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, error)
 	GetUserByUsername(ctx context.Context, lower string) (sqlcgen.User, error)
@@ -319,6 +329,9 @@ type Summary struct {
 	Kind      string   // KindDirect or KindGroup
 	Title     string   // a group's name; "" when it has none, and for a pair
 	Members   []Member // a group's members, longest-standing first; nil for a pair
+	// Who can remove members from a group: its creator while they are a
+	// member, otherwise its longest-standing member. uuid.Nil for a pair.
+	OwnerID uuid.UUID
 	// The other participant of a pair. For a group: its longest-standing other
 	// member (uuid.Nil when the caller is the only one left).
 	OtherUserID      uuid.UUID
@@ -542,13 +555,79 @@ func (s *Service) attachMembers(ctx context.Context, page []Summary) error {
 		return err
 	}
 	members := map[uuid.UUID][]Member{}
+	byGroup := map[uuid.UUID][]sqlcgen.ListConversationMembersRow{}
 	for _, r := range rows {
 		members[r.ConversationID] = append(members[r.ConversationID], Member{
 			UserID: r.UserID, Username: r.Username, DisplayName: r.DisplayName, HasAvatar: r.HasAvatar,
 		})
+		byGroup[r.ConversationID] = append(byGroup[r.ConversationID], r)
 	}
 	for i := range page {
 		page[i].Members = members[page[i].ID]
+		page[i].OwnerID = groupOwner(byGroup[page[i].ID])
+	}
+	return nil
+}
+
+// groupOwner picks who owns a group from its members (longest-standing
+// first): the creator while they are still a member, otherwise the member who
+// has been there longest. uuid.Nil when there are no members.
+func groupOwner(members []sqlcgen.ListConversationMembersRow) uuid.UUID {
+	if len(members) == 0 {
+		return uuid.Nil
+	}
+	if creator := members[0].CreatedBy; creator.Valid {
+		for _, m := range members {
+			if m.UserID == uuid.UUID(creator.Bytes) {
+				return m.UserID
+			}
+		}
+	}
+	return members[0].UserID
+}
+
+// RemoveMember takes targetID out of a group. Taking yourself out is leaving:
+// any member may, and it is recorded so the others cannot add them back.
+// Taking someone else out is for the group's owner alone. Either way the
+// participant row is deleted, so from then on every read and write answers as
+// it would for a stranger. A caller who is not in the group gets
+// ErrNotParticipant, whatever else is wrong, so nothing about it is revealed.
+func (s *Service) RemoveMember(ctx context.Context, actorID, conversationID, targetID uuid.UUID) error {
+	members, err := s.repo.ListConversationMembers(ctx, []uuid.UUID{conversationID})
+	if err != nil {
+		return err
+	}
+	isMember := func(id uuid.UUID) bool {
+		for _, m := range members {
+			if m.UserID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !isMember(actorID) {
+		return ErrNotParticipant
+	}
+	if members[0].Kind != KindGroup {
+		return ErrNotGroup
+	}
+	if targetID == actorID {
+		_, err := s.repo.LeaveConversation(ctx, sqlcgen.LeaveConversationParams{
+			ConversationID: conversationID, UserID: actorID,
+		})
+		return err
+	}
+	if groupOwner(members) != actorID {
+		return ErrNotGroupOwner
+	}
+	removed, err := s.repo.RemoveConversationParticipant(ctx, sqlcgen.RemoveConversationParticipantParams{
+		ConversationID: conversationID, UserID: targetID,
+	})
+	if err != nil {
+		return err
+	}
+	if removed == 0 {
+		return ErrMemberNotFound
 	}
 	return nil
 }

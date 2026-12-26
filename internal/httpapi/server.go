@@ -2653,6 +2653,7 @@ func (s *Server) routes() {
 		// DM completeness (product-decisions.md §14): read receipts, per-message
 		// delete/report, and the read-receipts privacy toggle.
 		api.POST("/conversations/:id/read", s.handleMarkConversationRead, s.requireAuth, s.requireMessaging)
+		api.DELETE("/conversations/:id/members/:userId", s.handleRemoveConversationMember, s.requireAuth, s.requireMessaging)
 		api.DELETE("/messages/:id", s.handleDeleteMessage, s.requireAuth, s.requireMessaging)
 		api.POST("/messages/:id/report", s.handleReportMessage, s.requireAuth, s.requireMessaging)
 		api.GET("/me/messaging-prefs", s.handleGetMessagingPrefs, s.requireAuth, s.requireMessaging)
