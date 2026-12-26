@@ -28133,6 +28133,10 @@ components:
           type: array
           minItems: 1
           maxItems: 40
+          description: >-
+            One envelope per recipient device. At least one must be for a
+            device of the OTHER participant: a send addressed only to the
+            caller's own devices delivers nothing and is refused with 422.
           items:
             $ref: "#/components/schemas/EncryptedEnvelope"
         expires_in_seconds:
