@@ -19,6 +19,7 @@ import (
 var gatedMessagingOperations = []string{
 	"POST /api/v1/conversations",
 	"GET /api/v1/me/conversations",
+	"GET /api/v1/conversations/{id}",
 	"GET /api/v1/conversations/{id}/messages",
 	"POST /api/v1/conversations/{id}/messages",
 	"POST /api/v1/conversations/{id}/read",
@@ -128,6 +129,7 @@ func TestMessagingDisabledGatesEveryDMRoute(t *testing.T) {
 	for _, r := range []struct{ method, path, body string }{
 		{http.MethodPost, "/api/v1/conversations", `{"recipient_id":"` + bobID + `"}`},
 		{http.MethodGet, "/api/v1/me/conversations", ""},
+		{http.MethodGet, "/api/v1/conversations/" + convID, ""},
 		{http.MethodGet, "/api/v1/conversations/" + convID + "/messages", ""},
 		{http.MethodPost, "/api/v1/conversations/" + convID + "/messages", `{"body":"hi"}`},
 		{http.MethodPost, "/api/v1/conversations/" + convID + "/read", ""},

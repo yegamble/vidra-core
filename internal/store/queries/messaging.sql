@@ -130,6 +130,40 @@ JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = 
 JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> sqlc.arg('user_id')
 JOIN users ou ON ou.id = other.user_id;
 
+-- name: GetConversationSummary :one
+-- One conversation in the ListConversations projection, for a caller who is a
+-- participant; no rows otherwise (unknown id and non-participant are the same
+-- answer, so existence is not leaked). A thread opened by id alone — from a
+-- notification, a bookmark or a reload — resolves its other participant here
+-- instead of depending on which inbox pages the client happens to have loaded.
+-- Deliberately NOT subject to any "has a message" rule: a conversation that
+-- was opened but never written to must still be nameable by the person
+-- drafting in it.
+SELECT c.id, c.updated_at, c.encrypted,
+       other.user_id AS other_user_id,
+       ou.username AS other_username,
+       ou.display_name AS other_display_name,
+       EXISTS (SELECT 1 FROM user_images ui
+               WHERE ui.user_id = other.user_id AND ui.kind = 'avatar')::bool AS other_has_avatar,
+       COALESCE(lm.body, '') AS last_message_body,
+       COALESCE(lm.created_at, c.updated_at) AS last_message_at,
+       (SELECT count(*) FROM messages um
+        WHERE um.conversation_id = c.id
+          AND um.sender_id <> me.user_id
+          AND (me.last_read_message_id IS NULL
+               OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))::bigint AS unread_count
+FROM conversations c
+JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = sqlc.arg('user_id')
+JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> sqlc.arg('user_id')
+JOIN users ou ON ou.id = other.user_id
+LEFT JOIN LATERAL (
+    SELECT body, created_at FROM messages m
+    WHERE m.conversation_id = c.id
+    ORDER BY m.created_at DESC LIMIT 1
+) lm ON TRUE
+WHERE c.id = sqlc.arg('conversation_id')
+LIMIT 1;
+
 -- ============================================================================
 -- DM completeness (product-decisions.md §14): read receipts, attachments,
 -- link previews, per-message delete/report support.

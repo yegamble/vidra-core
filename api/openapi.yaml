@@ -15792,6 +15792,57 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/conversations/{id}:
+    get:
+      operationId: getConversation
+      summary: Get one conversation
+      description: >-
+        Returns one of the caller's conversations in the same projection as the
+        inbox list: the other participant, the last-message preview and the
+        caller's unread count. Behind auth. Use it to name the other
+        participant of a thread opened by id alone (a notification link, a
+        bookmark, a reload) instead of depending on which inbox pages are
+        loaded. A conversation with no message yet is still returned to its
+        participants. Non-participant/unknown conversation → 404.
+      tags: [messaging]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationSummary"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >-
+            Direct messaging is disabled on this instance (the operator's
+            `messaging_enabled` setting is off; stable code
+            `feature_disabled`). Read `features.messaging` on GET
+            /api/v1/instance and hide the affordance instead of calling this.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such conversation for this caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/conversations/{id}/messages:
     get:
       operationId: listMessages

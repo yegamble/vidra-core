@@ -613,6 +613,21 @@ func TestMessagingFlow(t *testing.T) {
 	}
 }
 
+// GetConversationSummary reuses the list fake so the two projections cannot
+// drift apart in tests.
+func (f *messagingFakeRepo) GetConversationSummary(ctx context.Context, a sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error) {
+	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30})
+	if err != nil {
+		return sqlcgen.GetConversationSummaryRow{}, err
+	}
+	for _, r := range rows {
+		if r.ID == a.ConversationID {
+			return sqlcgen.GetConversationSummaryRow(r), nil
+		}
+	}
+	return sqlcgen.GetConversationSummaryRow{}, pgx.ErrNoRows
+}
+
 func (f *messagingFakeRepo) CountConversations(ctx context.Context, userID uuid.UUID) (int64, error) {
 	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: userID, ResultLimit: 1 << 30})
 	return int64(len(rows)), err

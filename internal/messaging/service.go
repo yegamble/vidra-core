@@ -194,6 +194,7 @@ type Repository interface {
 	ListMessagesBefore(ctx context.Context, arg sqlcgen.ListMessagesBeforeParams) ([]sqlcgen.ListMessagesBeforeRow, error)
 	ListConversations(ctx context.Context, arg sqlcgen.ListConversationsParams) ([]sqlcgen.ListConversationsRow, error)
 	CountConversations(ctx context.Context, userID uuid.UUID) (int64, error)
+	GetConversationSummary(ctx context.Context, arg sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, error)
 	GetUserByUsername(ctx context.Context, lower string) (sqlcgen.User, error)
 	// DM completeness (§14).
@@ -474,6 +475,28 @@ func (s *Service) ListConversations(ctx context.Context, meID uuid.UUID, limit, 
 		})
 	}
 	return out, total, nil
+}
+
+// GetConversation returns one conversation as the caller's inbox would show
+// it. A conversation the caller is not in — or that does not exist — is
+// ErrNotParticipant, so the two cannot be told apart.
+func (s *Service) GetConversation(ctx context.Context, meID, conversationID uuid.UUID) (Summary, error) {
+	r, err := s.repo.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{
+		UserID: meID, ConversationID: conversationID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Summary{}, ErrNotParticipant
+		}
+		return Summary{}, err
+	}
+	return Summary{
+		ID: r.ID, UpdatedAt: r.UpdatedAt, Encrypted: r.Encrypted, OtherUserID: r.OtherUserID,
+		OtherUsername: r.OtherUsername, OtherDisplayName: r.OtherDisplayName,
+		OtherHasAvatar:  r.OtherHasAvatar,
+		LastMessageBody: r.LastMessageBody, LastMessageAt: r.LastMessageAt,
+		UnreadCount: r.UnreadCount,
+	}, nil
 }
 
 // SendMessage posts a message to a conversation. The caller must be a
