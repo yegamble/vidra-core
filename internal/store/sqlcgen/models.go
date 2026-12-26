@@ -299,9 +299,10 @@ type Conversation struct {
 }
 
 type ConversationParticipant struct {
-	ConversationID    uuid.UUID   `json:"conversation_id"`
-	UserID            uuid.UUID   `json:"user_id"`
-	LastReadMessageID pgtype.UUID `json:"last_read_message_id"`
+	ConversationID    uuid.UUID          `json:"conversation_id"`
+	UserID            uuid.UUID          `json:"user_id"`
+	LastReadMessageID pgtype.UUID        `json:"last_read_message_id"`
+	LastReadAt        pgtype.Timestamptz `json:"last_read_at"`
 }
 
 type CurrentRetainedScanRecovery struct {
