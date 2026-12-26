@@ -201,6 +201,7 @@ type Repository interface {
 	GetMessage(ctx context.Context, id uuid.UUID) (sqlcgen.GetMessageRow, error)
 	GetLatestMessageID(ctx context.Context, conversationID uuid.UUID) (uuid.UUID, error)
 	SetLastReadMessage(ctx context.Context, arg sqlcgen.SetLastReadMessageParams) error
+	SetLastReadAt(ctx context.Context, arg sqlcgen.SetLastReadAtParams) error
 	GetPeerReadWatermark(ctx context.Context, arg sqlcgen.GetPeerReadWatermarkParams) (pgtype.UUID, error)
 	TombstoneMessage(ctx context.Context, arg sqlcgen.TombstoneMessageParams) (int64, error)
 	CreateMessageAttachment(ctx context.Context, arg sqlcgen.CreateMessageAttachmentParams) (sqlcgen.MessageAttachment, error)
@@ -918,6 +919,16 @@ func (s *Service) MarkRead(ctx context.Context, meID, conversationID uuid.UUID, 
 	}
 	if !member {
 		return ErrNotParticipant
+	}
+	if messageID == nil {
+		// "I have read this conversation" also records when. An encrypted
+		// conversation has no rows in messages for the id watermark below to
+		// point at; its unread count is taken against this time instead.
+		if err := s.repo.SetLastReadAt(ctx, sqlcgen.SetLastReadAtParams{
+			ConversationID: conversationID, UserID: meID,
+		}); err != nil {
+			return err
+		}
 	}
 	var target uuid.UUID
 	if messageID != nil {

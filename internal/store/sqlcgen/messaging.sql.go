@@ -200,11 +200,21 @@ SELECT c.id,
        COALESCE(lm.body, '') AS last_message_body,
        COALESCE(lm.created_at,
                 CASE WHEN c.updated_at = c.created_at THEN now() ELSE c.updated_at END)::timestamptz AS last_message_at,
-       (SELECT count(*) FROM messages um
-        WHERE um.conversation_id = c.id
-          AND um.sender_id <> me.user_id
-          AND (me.last_read_message_id IS NULL
-               OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))::bigint AS unread_count
+       ((SELECT count(*) FROM messages um
+         WHERE um.conversation_id = c.id
+           AND um.sender_id <> me.user_id
+           AND (me.last_read_message_id IS NULL
+                OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))
+        -- An encrypted conversation holds one envelope per recipient DEVICE. A
+        -- send stores them in one transaction, so the envelopes of one message
+        -- share a created_at: counting distinct values counts messages, however
+        -- many devices the caller has. Expired messages are not unread.
+        + (SELECT count(DISTINCT em.created_at) FROM e2ee_messages em
+           JOIN e2ee_devices rd ON rd.id = em.recipient_device_id AND rd.user_id = me.user_id
+           JOIN e2ee_devices sd ON sd.id = em.sender_device_id AND sd.user_id <> me.user_id
+           WHERE em.conversation_id = c.id
+             AND (em.expires_at IS NULL OR em.expires_at > now())
+             AND (me.last_read_at IS NULL OR em.created_at > me.last_read_at)))::bigint AS unread_count
 FROM conversations c
 JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
 JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> $1
@@ -551,11 +561,21 @@ SELECT c.id, c.updated_at, c.encrypted,
        -- Unread = the peer's messages newer than the caller's read watermark
        -- (all of them when the caller has never read). The caller's own messages
        -- never count as unread.
-       (SELECT count(*) FROM messages um
-        WHERE um.conversation_id = c.id
-          AND um.sender_id <> me.user_id
-          AND (me.last_read_message_id IS NULL
-               OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))::bigint AS unread_count
+       ((SELECT count(*) FROM messages um
+         WHERE um.conversation_id = c.id
+           AND um.sender_id <> me.user_id
+           AND (me.last_read_message_id IS NULL
+                OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))
+        -- An encrypted conversation holds one envelope per recipient DEVICE. A
+        -- send stores them in one transaction, so the envelopes of one message
+        -- share a created_at: counting distinct values counts messages, however
+        -- many devices the caller has. Expired messages are not unread.
+        + (SELECT count(DISTINCT em.created_at) FROM e2ee_messages em
+           JOIN e2ee_devices rd ON rd.id = em.recipient_device_id AND rd.user_id = me.user_id
+           JOIN e2ee_devices sd ON sd.id = em.sender_device_id AND sd.user_id <> me.user_id
+           WHERE em.conversation_id = c.id
+             AND (em.expires_at IS NULL OR em.expires_at > now())
+             AND (me.last_read_at IS NULL OR em.created_at > me.last_read_at)))::bigint AS unread_count
 FROM conversations c
 JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
 JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> $1
@@ -871,6 +891,25 @@ func (q *Queries) ResolveLinkPreview(ctx context.Context, arg ResolveLinkPreview
 		arg.ImageUrl,
 		arg.UrlHash,
 	)
+	return err
+}
+
+const setLastReadAt = `-- name: SetLastReadAt :exec
+UPDATE conversation_participants
+SET last_read_at = now()
+WHERE conversation_id = $1 AND user_id = $2
+`
+
+type SetLastReadAtParams struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+// The caller has read the conversation as of now. This is the watermark an
+// encrypted conversation is counted against (it has no message ids to point
+// at); it is harmless on a plaintext one.
+func (q *Queries) SetLastReadAt(ctx context.Context, arg SetLastReadAtParams) error {
+	_, err := q.db.Exec(ctx, setLastReadAt, arg.ConversationID, arg.UserID)
 	return err
 }
 

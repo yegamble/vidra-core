@@ -51,6 +51,7 @@ type fakeRepo struct {
 	attachments  []fakeAttachment
 	previews     map[string]sqlcgen.LinkPreview
 	watermark    map[uuid.UUID]map[uuid.UUID]uuid.UUID // conv -> user -> last read msg
+	readAt       map[uuid.UUID]map[uuid.UUID]int       // conv -> user -> times stamped read
 	prefs        map[uuid.UUID]map[string]bool         // user -> type -> enabled
 	avatars      map[uuid.UUID]bool                    // user -> has avatar (D3 flag source)
 }
@@ -63,6 +64,7 @@ func newFakeRepo(users ...uuid.UUID) *fakeRepo {
 		participants: map[uuid.UUID]map[uuid.UUID]bool{},
 		previews:     map[string]sqlcgen.LinkPreview{},
 		watermark:    map[uuid.UUID]map[uuid.UUID]uuid.UUID{},
+		readAt:       map[uuid.UUID]map[uuid.UUID]int{},
 		prefs:        map[uuid.UUID]map[string]bool{},
 		avatars:      map[uuid.UUID]bool{},
 	}
@@ -330,6 +332,14 @@ func (f *fakeRepo) SetLastReadMessage(_ context.Context, a sqlcgen.SetLastReadMe
 		f.watermark[a.ConversationID] = map[uuid.UUID]uuid.UUID{}
 	}
 	f.watermark[a.ConversationID][a.UserID] = a.MessageID.Bytes
+	return nil
+}
+
+func (f *fakeRepo) SetLastReadAt(_ context.Context, a sqlcgen.SetLastReadAtParams) error {
+	if f.readAt[a.ConversationID] == nil {
+		f.readAt[a.ConversationID] = map[uuid.UUID]int{}
+	}
+	f.readAt[a.ConversationID][a.UserID]++
 	return nil
 }
 

@@ -151,6 +151,12 @@ func (f *messagingFakeRepo) GetLatestMessageID(_ context.Context, convID uuid.UU
 	return latest.ID, nil
 }
 
+// SetLastReadAt is the time watermark encrypted unread is counted against. The
+// count itself is SQL, proven in internal/store's integration tests.
+func (f *messagingFakeRepo) SetLastReadAt(context.Context, sqlcgen.SetLastReadAtParams) error {
+	return nil
+}
+
 func (f *messagingFakeRepo) SetLastReadMessage(_ context.Context, a sqlcgen.SetLastReadMessageParams) error {
 	if f.watermark[a.ConversationID] == nil {
 		f.watermark[a.ConversationID] = map[uuid.UUID]uuid.UUID{}
