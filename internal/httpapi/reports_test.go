@@ -155,6 +155,9 @@ func (f *moderationFakeRepo) ListReports(_ context.Context, a sqlcgen.ListReport
 		if a.PredefinedReason != nil && !slices.Contains(r.reasons, *a.PredefinedReason) {
 			continue
 		}
+		if a.ReportID.Valid && uuid.UUID(a.ReportID.Bytes) != r.id {
+			continue
+		}
 		row := sqlcgen.ListReportsRow{
 			PredefinedReasons: r.reasons, VideoStartSeconds: r.startSeconds, VideoEndSeconds: r.endSeconds,
 			ID: r.id, TargetType: r.targetType, VideoID: r.videoID, CommentID: r.commentID,
@@ -859,6 +862,7 @@ func TestNewReportStaffFanOutEdgeCases(t *testing.T) {
 func TestNewReportEmailsOperator(t *testing.T) {
 	cfg := testConfig()
 	cfg.InstanceContactEmail = "ops@example.test"
+	cfg.PublicBaseURL = "https://tube.example.test"
 	settingssvc := instancesettings.NewService(newInstanceSettingsFakeRepo(), settingsDefaultsFromConfig(cfg))
 	if err := settingssvc.Load(context.Background()); err != nil {
 		t.Fatalf("settings load: %v", err)
@@ -878,6 +882,15 @@ func TestNewReportEmailsOperator(t *testing.T) {
 	}
 	if a := alerts[0]; a.To != "ops@example.test" || a.TargetType != "video" || a.Reason != "spam" {
 		t.Errorf("alert = %+v, want to=ops@example.test target=video reason=spam", a)
+	}
+	// The link opens this report, not a page the operator has to search.
+	var open reportListResponse
+	_ = json.Unmarshal(listReports(srv, "?status=open", admin).Body.Bytes(), &open)
+	if len(open.Reports) != 1 {
+		t.Fatalf("open reports = %d, want 1", len(open.Reports))
+	}
+	if want := "https://tube.example.test/moderation/reports/" + open.Reports[0].ID; alerts[0].QueueURL != want {
+		t.Errorf("alert link = %q, want %q", alerts[0].QueueURL, want)
 	}
 
 	// Idempotent repeat: no second email.
@@ -1095,5 +1108,57 @@ func TestReportVideoReasonsAndRange(t *testing.T) {
 	_ = json.Unmarshal(sendJSONAuth(srv, http.MethodGet, "/api/v1/me/reports", "", bob).Body.Bytes(), &mine)
 	if len(mine.Reports) != 1 || len(mine.Reports[0].Reasons) != 2 {
 		t.Errorf("my reports = %+v", mine.Reports)
+	}
+}
+
+// TestGetReport proves staff can open one report by id: the exact one asked
+// for among several, still readable once resolved (a notification outlives the
+// open queue), and closed to everyone else.
+func TestGetReport(t *testing.T) {
+	srv := videoServer(t)
+	admin := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	first := createPublishedVideo(t, srv, admin, "ada", `{"title":"First","privacy":"public"}`)
+	second := createPublishedVideo(t, srv, admin, "ada", `{"title":"Second","privacy":"public"}`)
+	modTok, modID := registerAndUser(t, srv, `{"username":"mia","email":"mia@example.test","password":"supersecret"}`)
+	if rec := sendJSONAuth(srv, http.MethodPatch, "/api/v1/admin/users/"+modID, `{"role":"moderator"}`, admin); rec.Code != http.StatusOK {
+		t.Fatalf("promote mia = %d", rec.Code)
+	}
+	bob := registerAndToken(t, srv, `{"username":"bob","email":"bob@example.test","password":"supersecret"}`)
+	for _, vid := range []string{first, second} {
+		if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/videos/"+vid+"/report", `{"reason":"spam"}`, bob); rec.Code != http.StatusNoContent {
+			t.Fatalf("report = %d", rec.Code)
+		}
+	}
+	var open reportListResponse
+	_ = json.Unmarshal(listReports(srv, "?status=open", admin).Body.Bytes(), &open)
+	var id string
+	for _, r := range open.Reports {
+		if r.VideoID == first {
+			id = r.ID
+		}
+	}
+	path := "/api/v1/admin/reports/" + id
+	if rec := sendJSONAuth(srv, http.MethodPost, path+"/resolve", `{"status":"accepted","note":"handled"}`, admin); rec.Code != http.StatusNoContent {
+		t.Fatalf("resolve = %d", rec.Code)
+	}
+
+	rec := sendJSONAuth(srv, http.MethodGet, path, "", modTok)
+	var got reportView
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || got.ID != id || got.VideoID != first || got.VideoTitle != "First" || got.Status != "accepted" || got.Reporter.Username != "bob" {
+		t.Errorf("moderator get = %d %+v, want the resolved report on First", rec.Code, got)
+	}
+	for _, tc := range []struct {
+		name, path, token string
+		want              int
+	}{
+		{"reporter", path, bob, http.StatusForbidden},
+		{"anonymous", path, "", http.StatusUnauthorized},
+		{"unknown id", "/api/v1/admin/reports/" + uuid.New().String(), admin, http.StatusNotFound},
+		{"malformed id", "/api/v1/admin/reports/not-a-uuid", admin, http.StatusNotFound},
+	} {
+		if rec := sendJSONAuth(srv, http.MethodGet, tc.path, "", tc.token); rec.Code != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, rec.Code, tc.want)
+		}
 	}
 }

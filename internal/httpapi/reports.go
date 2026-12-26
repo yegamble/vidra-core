@@ -104,7 +104,7 @@ func (s *Server) notifyStaffOfReport(c *echo.Context, reportID uuid.UUID, target
 	if s.reportEmailAlertsAvailable() {
 		queueURL := ""
 		if base := strings.TrimRight(s.cfg.PublicBaseURL, "/"); base != "" {
-			queueURL = base + "/admin"
+			queueURL = base + "/moderation/reports/" + reportID.String()
 		}
 		if err := s.contactMailer.SendNewReportAlert(ctx, strings.TrimSpace(s.effectiveContactEmail()),
 			targetType, reason, queueURL); err != nil {
@@ -314,6 +314,24 @@ func (s *Server) handleListReports(c *echo.Context) error {
 		views = append(views, newReportView(it))
 	}
 	return c.JSON(http.StatusOK, reportListResponse{Reports: views, pageMeta: page.meta(total)})
+}
+
+// handleGetReport returns one report from the moderation queue, open or
+// resolved, so a staff notification can open the report it is about. Behind
+// requireRole(admin, moderator).
+func (s *Server) handleGetReport(c *echo.Context) error {
+	id, err := pathUUID(c, "id", "report not found")
+	if err != nil {
+		return err
+	}
+	item, err := s.moderationsvc.Get(c.Request().Context(), id)
+	if errors.Is(err, moderation.ErrNotFound) {
+		return echo.NewHTTPError(http.StatusNotFound, "report not found")
+	}
+	if err != nil {
+		return err
+	}
+	return c.JSON(http.StatusOK, newReportView(item))
 }
 
 // resolveReportRequest is the body for resolving a report.

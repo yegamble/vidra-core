@@ -2296,6 +2296,7 @@ func (s *Server) routes() {
 		api.GET("/me/reports", s.handleListMyReports, s.requireAuth)
 		api.GET("/me/reports/:id", s.handleGetMyReport, s.requireAuth)
 		api.GET("/admin/reports", s.handleListReports, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.GET("/admin/reports/:id", s.handleGetReport, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.POST("/admin/reports/:id/resolve", s.handleResolveReport, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		// Hard-delete is admin-only: moderators resolve, admins can purge.
 		api.DELETE("/admin/reports/:id", s.handleDeleteReport, s.requireAuth, s.requireRole(admin.RoleAdmin))

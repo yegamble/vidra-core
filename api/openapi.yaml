@@ -11261,6 +11261,48 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/reports/{id}:
+    get:
+      operationId: getReport
+      summary: Get one report from the moderation queue
+      description: >-
+        One abuse report with the reporter and target context, whatever its
+        status, so a staff notification can open the report it is about.
+        Restricted to moderators/admins.
+      tags: [moderation]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not a moderator or admin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Malformed or unknown report id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     delete:
       operationId: deleteReport
       summary: Hard-delete a report
@@ -20719,8 +20761,9 @@ paths:
       operationId: listUsers
       summary: List accounts (admin)
       description: >-
-        Admins and moderators can search accounts by username or email substring
-        (q). Results are ordered newest first, with account ID breaking ties.
+        Admins and moderators can search accounts by a substring (q) of the
+        username, the email, or the handle or name of a channel the account
+        owns. Results are ordered newest first, with account ID breaking ties.
         Filter selection precedes pagination. The total counts the selected
         group. Counts cover every account matching q, independent of the
         selected group, limit and offset.
@@ -20731,7 +20774,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Username/email substring filter.
+          description: Substring filter over username, email, and owned channel handles and names.
           schema:
             type: string
         - name: filter
