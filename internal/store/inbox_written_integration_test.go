@@ -52,7 +52,7 @@ func TestInboxListsOnlyConversationsWrittenIn(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: ListConversations(%s): %v", when, name, err)
 			}
-			total, err := q.CountConversations(ctx, u)
+			total, err := q.CountConversations(ctx, sqlcgen.CountConversationsParams{UserID: u})
 			if err != nil {
 				t.Fatalf("%s: CountConversations(%s): %v", when, name, err)
 			}

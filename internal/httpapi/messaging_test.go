@@ -453,7 +453,7 @@ func (f *messagingFakeRepo) conversationRows(ctx context.Context, a sqlcgen.List
 		}
 		u, _ := f.auth.GetUserByID(ctx, other)
 		row := sqlcgen.ListConversationsRow{
-			ID: id, UpdatedAt: updated, Encrypted: f.encrypted[id], OtherUserID: other,
+			ID: id, UpdatedAt: updated, Encrypted: f.encrypted[id], Kind: "direct", OtherUserID: other,
 			OtherUsername: u.Username, OtherDisplayName: u.DisplayName, LastMessageAt: updated,
 			OtherHasAvatar: f.avatars[other],
 		}
@@ -669,7 +669,12 @@ func (f *messagingFakeRepo) GetConversationSummary(ctx context.Context, a sqlcge
 	return sqlcgen.GetConversationSummaryRow{}, pgx.ErrNoRows
 }
 
-func (f *messagingFakeRepo) CountConversations(ctx context.Context, userID uuid.UUID) (int64, error) {
-	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: userID, ResultLimit: 1 << 30})
+func (f *messagingFakeRepo) CountConversations(ctx context.Context, a sqlcgen.CountConversationsParams) (int64, error) {
+	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30})
 	return int64(len(rows)), err
+}
+
+// The fake holds pairs only, so no page ever asks for a group's members.
+func (f *messagingFakeRepo) ListConversationMembers(context.Context, []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error) {
+	return nil, nil
 }

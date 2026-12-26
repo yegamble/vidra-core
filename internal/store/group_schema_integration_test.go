@@ -12,14 +12,15 @@ import (
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
-// The inbox projection joins "the other participant", so a conversation with
+// The inbox projection joined "the other participant", so a conversation with
 // three members came back once per other member, with a total to match. No
-// route can create a group yet; this pins what the one-to-one reads do with
-// one before any route can. Against real PostgreSQL: a group is absent from
-// the one-to-one list, count and single read, a direct conversation beside it
-// is still there once, and the schema refuses a group that is encrypted or
-// that carries a pair key.
-func TestGroupsStayOutOfTheOneToOneInbox(t *testing.T) {
+// route can create a group yet; this pins what the reads do with one before
+// any route can. Against real PostgreSQL: without the opt-in a group is absent
+// from the list and count and a pair beside it is still there once; with it a
+// group is one row with a matching total, hidden from non-creators until it is
+// written in; and the schema refuses a group that is encrypted or that carries
+// a pair key.
+func TestGroupsInTheInbox(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st, err := New(ctx, dsn(t))
@@ -67,21 +68,72 @@ func TestGroupsStayOutOfTheOneToOneInbox(t *testing.T) {
 	written(direct.ID, bob)
 	written(group, cy)
 
+	// Without the opt-in the inbox is pairs only, exactly as before.
 	rows, err := q.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: ada, ResultLimit: 50})
 	if err != nil {
 		t.Fatalf("ListConversations: %v", err)
 	}
-	if len(rows) != 1 || rows[0].ID != direct.ID || rows[0].OtherUserID != bob {
+	if len(rows) != 1 || rows[0].ID != direct.ID || rows[0].OtherUserID != bob || rows[0].Kind != "direct" {
 		t.Fatalf("one-to-one list = %d rows %+v, want only the direct conversation with bob", len(rows), rows)
 	}
-	if n, err := q.CountConversations(ctx, ada); err != nil || n != 1 {
+	if n, err := q.CountConversations(ctx, sqlcgen.CountConversationsParams{UserID: ada}); err != nil || n != 1 {
 		t.Fatalf("CountConversations = %d, %v; want 1", n, err)
 	}
-	if _, err := q.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{ConversationID: group, UserID: ada}); err == nil {
-		t.Fatal("the one-to-one read returned a group, naming one arbitrary member as its other participant")
+
+	// With it, a group is one row however many members it has. The group ada
+	// made and nobody has written in is in her inbox, and in nobody else's.
+	var unwritten uuid.UUID
+	if err := st.Pool.QueryRow(ctx,
+		`INSERT INTO conversations (kind, created_by) VALUES ('group', $1) RETURNING id`, ada,
+	).Scan(&unwritten); err != nil {
+		t.Fatalf("insert unwritten group: %v", err)
+	}
+	defer func() {
+		_, _ = st.Pool.Exec(context.Background(), `DELETE FROM conversations WHERE id = $1`, unwritten)
+	}()
+	join(unwritten, ada, bob)
+	inbox := func(user uuid.UUID) map[uuid.UUID]sqlcgen.ListConversationsRow {
+		t.Helper()
+		page, err := q.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: user, IncludeGroups: true, ResultLimit: 50})
+		if err != nil {
+			t.Fatalf("ListConversations(groups): %v", err)
+		}
+		total, err := q.CountConversations(ctx, sqlcgen.CountConversationsParams{UserID: user, IncludeGroups: true})
+		if err != nil || int(total) != len(page) {
+			t.Fatalf("CountConversations(groups) = %d, %v; the page has %d rows", total, err, len(page))
+		}
+		byID := map[uuid.UUID]sqlcgen.ListConversationsRow{}
+		for _, r := range page {
+			byID[r.ID] = r
+		}
+		if len(byID) != len(page) {
+			t.Fatalf("a conversation is listed more than once: %+v", page)
+		}
+		return byID
+	}
+	adas, bobs := inbox(ada), inbox(bob)
+	if len(adas) != 3 || len(bobs) != 2 {
+		t.Fatalf("ada sees %d conversations and bob %d; want 3 (pair, group, her unwritten group) and 2", len(adas), len(bobs))
+	}
+	if _, ok := bobs[unwritten]; ok {
+		t.Fatal("a group nobody has written in is listed for a member who did not make it")
+	}
+	if g := adas[group]; g.Kind != "group" || g.Title != "Launch" || g.OtherUserID != bob || g.LastMessageBody != "hello" || g.UnreadCount != 1 {
+		t.Fatalf("group row = %+v; want kind group, title Launch, bob as its longest-standing other member, one unread", g)
+	}
+	one, err := q.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{ConversationID: group, UserID: cy})
+	if err != nil || one.Kind != "group" || one.UnreadCount != 0 {
+		t.Fatalf("group read by id = %+v, %v; want the group, with cy's own message not unread", one, err)
+	}
+	if _, err := q.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{ConversationID: unwritten, UserID: cy}); err == nil {
+		t.Fatal("a group was readable by someone who is not in it")
 	}
 	if _, err := q.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{ConversationID: direct.ID, UserID: ada}); err != nil {
 		t.Fatalf("direct summary: %v", err)
+	}
+	members, err := q.ListConversationMembers(ctx, []uuid.UUID{group, unwritten})
+	if err != nil || len(members) != 5 {
+		t.Fatalf("ListConversationMembers = %d rows, %v; want 3 + 2", len(members), err)
 	}
 
 	// A send asks who else is in the conversation, and what kind it is.

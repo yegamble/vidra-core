@@ -255,14 +255,21 @@ func (f *fakeRepo) conversationRows(a sqlcgen.ListConversationsParams, includeUn
 		if !f.participants[id][a.UserID] || (!includeUnwritten && !f.hasBeenWrittenIn(c)) {
 			continue
 		}
+		if c.group && !includeUnwritten && !a.IncludeGroups {
+			continue
+		}
 		var other uuid.UUID
 		for uid := range f.participants[id] {
 			if uid != a.UserID {
 				other = uid
 			}
 		}
+		kind := KindDirect
+		if c.group {
+			kind = KindGroup
+		}
 		row := sqlcgen.ListConversationsRow{
-			ID: c.id, UpdatedAt: c.updatedAt, OtherUserID: other,
+			ID: c.id, UpdatedAt: c.updatedAt, Kind: kind, OtherUserID: other,
 			OtherUsername: "u-" + other.String()[:8], LastMessageAt: c.updatedAt,
 			OtherHasAvatar: f.avatars[other],
 		}
@@ -637,7 +644,7 @@ func TestSendAndListMessages(t *testing.T) {
 	}
 
 	// The conversation appears in each participant's inbox with the last message.
-	inbox, _, err := svc.ListConversations(ctx, ada, 20, 0)
+	inbox, _, err := svc.ListConversations(ctx, ada, false, 20, 0)
 	if err != nil {
 		t.Fatalf("ListConversations: %v", err)
 	}
@@ -664,7 +671,17 @@ func (f *fakeRepo) GetConversationSummary(ctx context.Context, a sqlcgen.GetConv
 	return sqlcgen.GetConversationSummaryRow{}, pgx.ErrNoRows
 }
 
-func (f *fakeRepo) CountConversations(ctx context.Context, userID uuid.UUID) (int64, error) {
-	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: userID, ResultLimit: 1 << 30})
+func (f *fakeRepo) CountConversations(ctx context.Context, a sqlcgen.CountConversationsParams) (int64, error) {
+	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, IncludeGroups: a.IncludeGroups, ResultLimit: 1 << 30})
 	return int64(len(rows)), err
+}
+
+func (f *fakeRepo) ListConversationMembers(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error) {
+	var rows []sqlcgen.ListConversationMembersRow
+	for _, id := range ids {
+		for uid := range f.participants[id] {
+			rows = append(rows, sqlcgen.ListConversationMembersRow{ConversationID: id, UserID: uid, Username: "u-" + uid.String()[:8]})
+		}
+	}
+	return rows, nil
 }

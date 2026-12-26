@@ -15759,11 +15759,21 @@ paths:
         and counts toward total, only once a message has been sent in it:
         one that was opened and left unwritten is listed for neither
         participant (it stays readable by id), and one whose messages have all
-        since expired or been deleted stays listed.
+        since expired or been deleted stays listed. Group conversations are
+        returned, and counted in total, only when include_groups=true: a client
+        that does not ask for them reads every row as a pair. A group is listed
+        for the person who created it from the start, and for its other members
+        once a message has been sent in it.
       tags: [messaging]
       security:
         - bearerAuth: []
       parameters:
+        - name: include_groups
+          in: query
+          description: Also return group conversations (kind "group"). Default false.
+          schema:
+            type: boolean
+            default: false
         - name: limit
           in: query
           schema:
@@ -28043,8 +28053,8 @@ components:
           format: date-time
     ConversationSummary:
       type: object
-      description: "A conversation in the inbox: the other participant + last message preview (always empty for encrypted conversations — envelopes are opaque)."
-      required: [id, updated_at, encrypted, other_user_id, other_username, other_display_name, last_message_body, last_message_at]
+      description: "A conversation in the inbox: the other participant + last message preview (always empty for encrypted conversations — envelopes are opaque). A group (kind \"group\") also carries its title and members."
+      required: [id, updated_at, encrypted, kind, other_user_id, other_username, other_display_name, last_message_body, last_message_at]
       properties:
         id:
           type: string
@@ -28054,9 +28064,31 @@ components:
           format: date-time
         encrypted:
           type: boolean
+        kind:
+          type: string
+          enum: [direct, group]
+          description: >-
+            "direct" is a conversation between two people. "group" has three or
+            more members (it may shrink below that as members leave), is never
+            encrypted, and is only listed when include_groups=true.
+        title:
+          type: string
+          maxLength: 80
+          description: A group's name. Omitted when the group has none, and for a direct conversation.
+        members:
+          type: array
+          maxItems: 20
+          description: A group's members, the caller included, longest-standing first. Omitted for a direct conversation.
+          items:
+            $ref: "#/components/schemas/ConversationMember"
         other_user_id:
           type: string
           format: uuid
+          description: >-
+            The other participant of a direct conversation. For a group, its
+            longest-standing other member (the all-zero UUID when the caller is
+            the only member left); use members instead. The same holds for
+            other_username, other_display_name and other_has_avatar.
         other_username:
           type: string
         other_display_name:
@@ -28074,6 +28106,21 @@ components:
           type: integer
           format: int64
           description: The caller's unread messages (peer messages past their read watermark).
+    ConversationMember:
+      type: object
+      description: One member of a group conversation.
+      required: [user_id, username, display_name]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        display_name:
+          type: string
+        has_avatar:
+          type: boolean
+          description: Whether the member has an avatar set (served at GET /users/{id}/avatar).
     ConversationListResponse:
       allOf:
         - $ref: "#/components/schemas/PageMeta"

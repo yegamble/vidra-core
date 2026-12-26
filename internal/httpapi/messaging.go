@@ -48,25 +48,43 @@ type conversationView struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
+// conversationMemberView is one member of a group.
+type conversationMemberView struct {
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	HasAvatar   bool   `json:"has_avatar,omitempty"`
+}
+
 // conversationSummaryView is a conversation in the inbox list: the other
 // participant + last message preview (empty for encrypted conversations —
-// envelopes are opaque).
+// envelopes are opaque). A group also carries its title and members.
 type conversationSummaryView struct {
-	ID               string    `json:"id"`
-	UpdatedAt        time.Time `json:"updated_at"`
-	Encrypted        bool      `json:"encrypted"`
-	OtherUserID      string    `json:"other_user_id"`
-	OtherUsername    string    `json:"other_username"`
-	OtherDisplayName string    `json:"other_display_name"`
-	OtherHasAvatar   bool      `json:"other_has_avatar,omitempty"`
-	LastMessageBody  string    `json:"last_message_body"`
-	LastMessageAt    time.Time `json:"last_message_at"`
-	UnreadCount      int64     `json:"unread_count"`
+	ID               string                   `json:"id"`
+	UpdatedAt        time.Time                `json:"updated_at"`
+	Encrypted        bool                     `json:"encrypted"`
+	Kind             string                   `json:"kind"`
+	Title            string                   `json:"title,omitempty"`
+	Members          []conversationMemberView `json:"members,omitempty"`
+	OtherUserID      string                   `json:"other_user_id"`
+	OtherUsername    string                   `json:"other_username"`
+	OtherDisplayName string                   `json:"other_display_name"`
+	OtherHasAvatar   bool                     `json:"other_has_avatar,omitempty"`
+	LastMessageBody  string                   `json:"last_message_body"`
+	LastMessageAt    time.Time                `json:"last_message_at"`
+	UnreadCount      int64                    `json:"unread_count"`
 }
 
 func newConversationSummaryView(it messaging.Summary) conversationSummaryView {
+	var members []conversationMemberView
+	for _, m := range it.Members {
+		members = append(members, conversationMemberView{
+			UserID: m.UserID.String(), Username: m.Username, DisplayName: m.DisplayName, HasAvatar: m.HasAvatar,
+		})
+	}
 	return conversationSummaryView{
-		ID: it.ID.String(), UpdatedAt: it.UpdatedAt, Encrypted: it.Encrypted, OtherUserID: it.OtherUserID.String(),
+		ID: it.ID.String(), UpdatedAt: it.UpdatedAt, Encrypted: it.Encrypted,
+		Kind: it.Kind, Title: it.Title, Members: members, OtherUserID: it.OtherUserID.String(),
 		OtherUsername: it.OtherUsername, OtherDisplayName: it.OtherDisplayName,
 		OtherHasAvatar:  it.OtherHasAvatar,
 		LastMessageBody: it.LastMessageBody, LastMessageAt: it.LastMessageAt,
@@ -322,7 +340,9 @@ func (s *Server) handleListConversations(c *echo.Context) error {
 		return err
 	}
 	page := parsePage(c, defaultVideoFeedLimit, maxVideoFeedLimit)
-	items, total, err := s.messagingsvc.ListConversations(c.Request().Context(), userID, page.Limit32(), page.Offset32())
+	// Groups are opt-in: a client that predates them reads every row as a pair.
+	includeGroups := c.QueryParam("include_groups") == "true"
+	items, total, err := s.messagingsvc.ListConversations(c.Request().Context(), userID, includeGroups, page.Limit32(), page.Offset32())
 	if err != nil {
 		return err
 	}
