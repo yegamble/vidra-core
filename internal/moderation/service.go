@@ -283,35 +283,53 @@ func (s *Service) List(ctx context.Context, status, reason string, limit, offset
 	}
 	items := make([]Item, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, Item{
-			ID:                r.ID,
-			TargetType:        r.TargetType,
-			Reason:            r.Reason,
-			Status:            r.Status,
-			ModeratorNote:     r.ModeratorNote,
-			CreatedAt:         r.CreatedAt,
-			ResolvedAt:        pgconv.TimeOrNil(r.ResolvedAt),
-			ReporterUsername:  r.ReporterUsername,
-			VideoID:           uuidString(r.VideoID),
-			VideoTitle:        pgconv.Deref(r.VideoTitle),
-			CommentID:         uuidString(r.CommentID),
-			CommentBody:       pgconv.Deref(r.CommentBody),
-			ReportedUserID:    uuidString(r.ReportedUserID),
-			ReportedUsername:  pgconv.Deref(r.ReportedUsername),
-			RemoteVideoID:     uuidString(r.RemoteVideoID),
-			RemoteVideoTitle:  pgconv.Deref(r.RemoteVideoTitle),
-			RemoteVideoDomain: pgconv.Deref(r.RemoteVideoDomain),
-			MessageID:         uuidString(r.MessageID),
-			MessageBody:       r.MessageBodySnapshot,
-			Reasons:           r.PredefinedReasons,
-			VideoStartSeconds: r.VideoStartSeconds,
-			VideoEndSeconds:   r.VideoEndSeconds,
-
-			RemoteReporterActorURL: pgconv.Deref(r.RemoteReporterActorUrl),
-			RemoteReporterDomain:   pgconv.Deref(r.RemoteReporterDomain),
-		})
+		items = append(items, newItem(r))
 	}
 	return items, total, nil
+}
+
+// Get returns one report from the moderation queue, whatever its status: a
+// notification keeps pointing at a report after it is resolved. An unknown id
+// is ErrNotFound.
+func (s *Service) Get(ctx context.Context, id uuid.UUID) (Item, error) {
+	rows, err := s.repo.ListReports(ctx, sqlcgen.ListReportsParams{ReportID: pgconv.UUID(id), ResultLimit: 1})
+	if err != nil {
+		return Item{}, err
+	}
+	if len(rows) == 0 {
+		return Item{}, ErrNotFound
+	}
+	return newItem(rows[0]), nil
+}
+
+func newItem(r sqlcgen.ListReportsRow) Item {
+	return Item{
+		ID:                r.ID,
+		TargetType:        r.TargetType,
+		Reason:            r.Reason,
+		Status:            r.Status,
+		ModeratorNote:     r.ModeratorNote,
+		CreatedAt:         r.CreatedAt,
+		ResolvedAt:        pgconv.TimeOrNil(r.ResolvedAt),
+		ReporterUsername:  r.ReporterUsername,
+		VideoID:           uuidString(r.VideoID),
+		VideoTitle:        pgconv.Deref(r.VideoTitle),
+		CommentID:         uuidString(r.CommentID),
+		CommentBody:       pgconv.Deref(r.CommentBody),
+		ReportedUserID:    uuidString(r.ReportedUserID),
+		ReportedUsername:  pgconv.Deref(r.ReportedUsername),
+		RemoteVideoID:     uuidString(r.RemoteVideoID),
+		RemoteVideoTitle:  pgconv.Deref(r.RemoteVideoTitle),
+		RemoteVideoDomain: pgconv.Deref(r.RemoteVideoDomain),
+		MessageID:         uuidString(r.MessageID),
+		MessageBody:       r.MessageBodySnapshot,
+		Reasons:           r.PredefinedReasons,
+		VideoStartSeconds: r.VideoStartSeconds,
+		VideoEndSeconds:   r.VideoEndSeconds,
+
+		RemoteReporterActorURL: pgconv.Deref(r.RemoteReporterActorUrl),
+		RemoteReporterDomain:   pgconv.Deref(r.RemoteReporterDomain),
+	}
 }
 
 // Resolve marks a report accepted/rejected with a moderator note and returns

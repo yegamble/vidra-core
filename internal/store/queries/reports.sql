@@ -69,7 +69,7 @@ RETURNING id;
 -- (0153) has reporter_username '' and the remote actor. status is the exact
 -- lifecycle state to show, or NULL for all of them. It used to be an open_only
 -- BOOLEAN fed by `?status == "open"` in the handler, so ?status=resolved
--- silently returned the whole queue.
+-- silently returned the whole queue. report_id narrows to one (NULL = all).
 SELECT r.id, r.target_type, r.video_id, r.comment_id, r.reported_user_id, r.remote_video_id,
        r.message_id, r.message_body_snapshot,
        r.reason, r.status, r.predefined_reasons, r.video_start_seconds, r.video_end_seconds,
@@ -95,12 +95,14 @@ WHERE (sqlc.narg('status')::text IS NULL
        OR r.status = sqlc.narg('status')::text)
   AND (sqlc.narg('predefined_reason')::text IS NULL
        OR r.predefined_reasons @> ARRAY[sqlc.narg('predefined_reason')::text])
+  AND (sqlc.narg('report_id')::uuid IS NULL OR r.id = sqlc.narg('report_id')::uuid)
 ORDER BY r.created_at DESC, r.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 
 -- name: CountReports :one
 -- How many rows ListReports would return for the same status/reason filter, ignoring
--- pagination. The WHERE must stay identical to it (its joins are all LEFT).
+-- pagination. The WHERE must stay identical to it, bar the report_id narrowing
+-- (its joins are all LEFT).
 SELECT count(*)::bigint
 FROM reports r
 WHERE (sqlc.narg('status')::text IS NULL

@@ -43,7 +43,8 @@ type CountReportsParams struct {
 }
 
 // How many rows ListReports would return for the same status/reason filter, ignoring
-// pagination. The WHERE must stay identical to it (its joins are all LEFT).
+// pagination. The WHERE must stay identical to it, bar the report_id narrowing
+// (its joins are all LEFT).
 func (q *Queries) CountReports(ctx context.Context, arg CountReportsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countReports, arg.Status, arg.PredefinedReason)
 	var column_1 int64
@@ -366,15 +367,17 @@ WHERE ($1::text IS NULL
        OR r.status = $1::text)
   AND ($2::text IS NULL
        OR r.predefined_reasons @> ARRAY[$2::text])
+  AND ($3::uuid IS NULL OR r.id = $3::uuid)
 ORDER BY r.created_at DESC, r.id DESC
-LIMIT $4 OFFSET $3
+LIMIT $5 OFFSET $4
 `
 
 type ListReportsParams struct {
-	Status           *string `json:"status"`
-	PredefinedReason *string `json:"predefined_reason"`
-	ResultOffset     int32   `json:"result_offset"`
-	ResultLimit      int32   `json:"result_limit"`
+	Status           *string     `json:"status"`
+	PredefinedReason *string     `json:"predefined_reason"`
+	ReportID         pgtype.UUID `json:"report_id"`
+	ResultOffset     int32       `json:"result_offset"`
+	ResultLimit      int32       `json:"result_limit"`
 }
 
 type ListReportsRow struct {
@@ -410,11 +413,12 @@ type ListReportsRow struct {
 // (0153) has reporter_username ” and the remote actor. status is the exact
 // lifecycle state to show, or NULL for all of them. It used to be an open_only
 // BOOLEAN fed by `?status == "open"` in the handler, so ?status=resolved
-// silently returned the whole queue.
+// silently returned the whole queue. report_id narrows to one (NULL = all).
 func (q *Queries) ListReports(ctx context.Context, arg ListReportsParams) ([]ListReportsRow, error) {
 	rows, err := q.db.Query(ctx, listReports,
 		arg.Status,
 		arg.PredefinedReason,
+		arg.ReportID,
 		arg.ResultOffset,
 		arg.ResultLimit,
 	)

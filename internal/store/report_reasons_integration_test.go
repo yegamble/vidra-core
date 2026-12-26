@@ -53,6 +53,10 @@ func TestReportReasonsOnRealPG(t *testing.T) {
 	if r := rows[0]; len(r.PredefinedReasons) != 2 || r.VideoStartSeconds == nil || *r.VideoStartSeconds != 3 || *r.VideoEndSeconds != 8 {
 		t.Errorf("row = %+v", r)
 	}
+	byID, err := q.ListReports(ctx, sqlcgen.ListReportsParams{ReportID: pgtype.UUID{Bytes: id, Valid: true}, ResultLimit: 50})
+	if err != nil || len(byID) != 1 || byID[0].ID != id {
+		t.Errorf("ListReports(report_id) = %d rows, %v; want only that report", len(byID), err)
+	}
 	if n, _ := q.CountReports(ctx, sqlcgen.CountReportsParams{PredefinedReason: &hit}); n != 1 {
 		t.Errorf("CountReports(captions) = %d, want 1 (must match the list)", n)
 	}

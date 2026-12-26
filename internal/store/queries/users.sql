@@ -156,8 +156,10 @@ SET is_active  = FALSE,
 WHERE id = $1;
 
 -- name: ListUsers :many
--- Admin user list: newest first, optionally filtered by a username/email
--- substring (empty query returns all). Paginated. Carries each account's
+-- Admin user list: newest first, optionally filtered by a substring of the
+-- username, the email, or the handle/name of any channel the account owns
+-- (empty query returns all). The channel match is an IN, not a join, so an
+-- account with several matching channels is still one row. Paginated. Carries each account's
 -- current storage usage (SUM of its video_files bytes via channel ownership)
 -- so the admin view can show usage next to the quota.
 SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.is_active,
@@ -185,7 +187,10 @@ LEFT JOIN user_bans b ON b.user_id = u.id
 LEFT JOIN user_daily_quotas dq ON dq.user_id = u.id
 WHERE (sqlc.arg('query')::text = ''
        OR u.username ILIKE '%' || sqlc.arg('query')::text || '%'
-       OR u.email ILIKE '%' || sqlc.arg('query')::text || '%')
+       OR u.email ILIKE '%' || sqlc.arg('query')::text || '%'
+       OR u.id IN (SELECT ch.owner_id FROM channels ch
+                    WHERE ch.handle ILIKE '%' || sqlc.arg('query')::text || '%'
+                       OR ch.display_name ILIKE '%' || sqlc.arg('query')::text || '%'))
   AND (sqlc.arg('user_filter')::text IN ('', 'all')
        OR (sqlc.arg('user_filter')::text = 'staff' AND u.role IN ('admin', 'moderator'))
        OR (sqlc.arg('user_filter')::text = 'deactivated' AND NOT u.is_active AND u.deleted_at IS NULL))
@@ -193,14 +198,17 @@ ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 
 -- name: CountUsersMatching :one
--- All counts use the same username/email search, independently of the selected page.
+-- All counts use the same search as ListUsers, independently of the selected page.
 SELECT count(*) AS "all",
        count(*) FILTER (WHERE u.role IN ('admin', 'moderator')) AS staff,
        count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated
 FROM users u
 WHERE (sqlc.arg('query')::text = ''
        OR u.username ILIKE '%' || sqlc.arg('query')::text || '%'
-       OR u.email ILIKE '%' || sqlc.arg('query')::text || '%');
+       OR u.email ILIKE '%' || sqlc.arg('query')::text || '%'
+       OR u.id IN (SELECT ch.owner_id FROM channels ch
+                    WHERE ch.handle ILIKE '%' || sqlc.arg('query')::text || '%'
+                       OR ch.display_name ILIKE '%' || sqlc.arg('query')::text || '%'));
 
 -- name: AdminUpdateUser :one
 -- Admin edit of a user's role, active flag, email_verified flag, quarantine

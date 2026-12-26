@@ -216,7 +216,10 @@ SELECT count(*) AS "all",
 FROM users u
 WHERE ($1::text = ''
        OR u.username ILIKE '%' || $1::text || '%'
-       OR u.email ILIKE '%' || $1::text || '%')
+       OR u.email ILIKE '%' || $1::text || '%'
+       OR u.id IN (SELECT ch.owner_id FROM channels ch
+                    WHERE ch.handle ILIKE '%' || $1::text || '%'
+                       OR ch.display_name ILIKE '%' || $1::text || '%'))
 `
 
 type CountUsersMatchingRow struct {
@@ -225,7 +228,7 @@ type CountUsersMatchingRow struct {
 	Deactivated int64 `json:"deactivated"`
 }
 
-// All counts use the same username/email search, independently of the selected page.
+// All counts use the same search as ListUsers, independently of the selected page.
 func (q *Queries) CountUsersMatching(ctx context.Context, query string) (CountUsersMatchingRow, error) {
 	row := q.db.QueryRow(ctx, countUsersMatching, query)
 	var i CountUsersMatchingRow
@@ -665,7 +668,10 @@ LEFT JOIN user_bans b ON b.user_id = u.id
 LEFT JOIN user_daily_quotas dq ON dq.user_id = u.id
 WHERE ($1::text = ''
        OR u.username ILIKE '%' || $1::text || '%'
-       OR u.email ILIKE '%' || $1::text || '%')
+       OR u.email ILIKE '%' || $1::text || '%'
+       OR u.id IN (SELECT ch.owner_id FROM channels ch
+                    WHERE ch.handle ILIKE '%' || $1::text || '%'
+                       OR ch.display_name ILIKE '%' || $1::text || '%'))
   AND ($2::text IN ('', 'all')
        OR ($2::text = 'staff' AND u.role IN ('admin', 'moderator'))
        OR ($2::text = 'deactivated' AND NOT u.is_active AND u.deleted_at IS NULL))
@@ -709,8 +715,10 @@ type ListUsersRow struct {
 	DailyUsedBytes           int64              `json:"daily_used_bytes"`
 }
 
-// Admin user list: newest first, optionally filtered by a username/email
-// substring (empty query returns all). Paginated. Carries each account's
+// Admin user list: newest first, optionally filtered by a substring of the
+// username, the email, or the handle/name of any channel the account owns
+// (empty query returns all). The channel match is an IN, not a join, so an
+// account with several matching channels is still one row. Paginated. Carries each account's
 // current storage usage (SUM of its video_files bytes via channel ownership)
 // so the admin view can show usage next to the quota.
 func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUsersRow, error) {
