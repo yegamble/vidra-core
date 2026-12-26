@@ -20,6 +20,7 @@ type fakeConv struct {
 	dmKey     string
 	createdAt time.Time
 	updatedAt time.Time
+	group     bool
 }
 
 type fakeMsg struct {
@@ -54,6 +55,7 @@ type fakeRepo struct {
 	readAt       map[uuid.UUID]map[uuid.UUID]int       // conv -> user -> times stamped read
 	prefs        map[uuid.UUID]map[string]bool         // user -> type -> enabled
 	avatars      map[uuid.UUID]bool                    // user -> has avatar (D3 flag source)
+	othersErr    error                                 // ListOtherParticipants fails with this
 }
 
 func newFakeRepo(users ...uuid.UUID) *fakeRepo {
@@ -130,13 +132,21 @@ func (f *fakeRepo) CreateMessage(_ context.Context, a sqlcgen.CreateMessageParam
 	return sqlcgen.CreateMessageRow{ID: m.id, ConversationID: m.convID, SenderID: m.senderID, Body: m.body, CreatedAt: m.createdAt}, nil
 }
 
-func (f *fakeRepo) GetOtherParticipant(_ context.Context, a sqlcgen.GetOtherParticipantParams) (uuid.UUID, error) {
+func (f *fakeRepo) ListOtherParticipants(_ context.Context, a sqlcgen.ListOtherParticipantsParams) ([]sqlcgen.ListOtherParticipantsRow, error) {
+	if f.othersErr != nil {
+		return nil, f.othersErr
+	}
+	kind := KindDirect
+	if c := f.convs[a.ConversationID]; c != nil && c.group {
+		kind = KindGroup
+	}
+	var rows []sqlcgen.ListOtherParticipantsRow
 	for uid := range f.participants[a.ConversationID] {
 		if uid != a.UserID {
-			return uid, nil
+			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: kind})
 		}
 	}
-	return uuid.Nil, pgx.ErrNoRows
+	return rows, nil
 }
 
 func (f *fakeRepo) TouchConversation(_ context.Context, id uuid.UUID) error {
@@ -600,8 +610,8 @@ func TestSendAndListMessages(t *testing.T) {
 		t.Fatalf("StartConversation: %v", err)
 	}
 	// The other participant (recipient of ada's messages) is bob.
-	if other, err := svc.OtherParticipant(ctx, conv.ID, ada); err != nil || other != bob {
-		t.Fatalf("OtherParticipant = (%s, %v), want (%s, nil)", other, err, bob)
+	if to, err := svc.Recipients(ctx, conv.ID, ada); err != nil || len(to) != 1 || to[0] != bob {
+		t.Fatalf("Recipients = (%v, %v), want (%s, nil)", to, err, bob)
 	}
 	if _, err := svc.SendMessage(ctx, ada, conv.ID, "hi bob", nil); err != nil {
 		t.Fatalf("SendMessage: %v", err)

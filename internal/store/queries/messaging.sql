@@ -29,6 +29,17 @@ SELECT user_id FROM conversation_participants
 WHERE conversation_id = $1 AND user_id <> $2
 LIMIT 1;
 
+-- name: ListOtherParticipants :many
+-- Every member of a conversation except the given user, longest-standing
+-- first, each with the conversation's kind: one row for a pair, one per other
+-- member for a group. A send uses it to decide who is told about the message
+-- and whether a block refuses it.
+SELECT cp.user_id, c.kind
+FROM conversation_participants cp
+JOIN conversations c ON c.id = cp.conversation_id
+WHERE cp.conversation_id = $1 AND cp.user_id <> $2
+ORDER BY cp.joined_at, cp.user_id;
+
 -- name: CreateMessage :one
 INSERT INTO messages (conversation_id, sender_id, body)
 VALUES ($1, $2, $3)

@@ -316,6 +316,16 @@ func (f *messagingFakeRepo) UpsertNotificationPref(_ context.Context, a sqlcgen.
 	return nil
 }
 
+func (f *messagingFakeRepo) ListOtherParticipants(_ context.Context, a sqlcgen.ListOtherParticipantsParams) ([]sqlcgen.ListOtherParticipantsRow, error) {
+	var rows []sqlcgen.ListOtherParticipantsRow
+	for uid := range f.participants[a.ConversationID] {
+		if uid != a.UserID {
+			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: "direct"})
+		}
+	}
+	return rows, nil
+}
+
 func (f *messagingFakeRepo) GetOtherParticipant(_ context.Context, a sqlcgen.GetOtherParticipantParams) (uuid.UUID, error) {
 	for uid := range f.participants[a.ConversationID] {
 		if uid != a.UserID {

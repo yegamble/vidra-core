@@ -504,11 +504,16 @@ func (s *Server) handleSendMessage(c *echo.Context) error {
 		view.SenderUsername = u.Username
 		view.SenderDisplayName = u.DisplayName
 	}
-	// Best-effort: notify the recipient of the new message. A failure here must
-	// never fail the send (the message is already persisted).
+	// Best-effort: notify every recipient of the new message (one for a pair,
+	// each other member for a group). A failure here must never fail the send
+	// (the message is already persisted).
 	if s.notifsvc != nil {
-		if other, oerr := s.messagingsvc.OtherParticipant(ctx, convID, userID); oerr == nil {
-			if nerr := s.notifsvc.NotifyMessage(ctx, other, userID, convID); nerr != nil {
+		recipients, rerr := s.messagingsvc.Recipients(ctx, convID, userID)
+		if rerr != nil {
+			s.logger.WarnContext(ctx, "message recipients lookup failed", "error", rerr, "conversation_id", convID)
+		}
+		for _, recipient := range recipients {
+			if nerr := s.notifsvc.NotifyMessage(ctx, recipient, userID, convID); nerr != nil {
 				s.logger.WarnContext(ctx, "notify message failed", "error", nerr, "conversation_id", convID)
 			}
 		}

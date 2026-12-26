@@ -84,6 +84,19 @@ func TestGroupsStayOutOfTheOneToOneInbox(t *testing.T) {
 		t.Fatalf("direct summary: %v", err)
 	}
 
+	// A send asks who else is in the conversation, and what kind it is.
+	others, err := q.ListOtherParticipants(ctx, sqlcgen.ListOtherParticipantsParams{ConversationID: group, UserID: ada})
+	if err != nil || len(others) != 2 || others[0].Kind != "group" || others[1].Kind != "group" {
+		t.Fatalf("ListOtherParticipants(group) = %+v, %v; want bob and cy, kind group", others, err)
+	}
+	if got := map[uuid.UUID]bool{others[0].UserID: true, others[1].UserID: true}; !got[bob] || !got[cy] {
+		t.Fatalf("ListOtherParticipants(group) = %+v, want bob and cy", others)
+	}
+	pair, err := q.ListOtherParticipants(ctx, sqlcgen.ListOtherParticipantsParams{ConversationID: direct.ID, UserID: ada})
+	if err != nil || len(pair) != 1 || pair[0].UserID != bob || pair[0].Kind != "direct" {
+		t.Fatalf("ListOtherParticipants(pair) = %+v, %v; want bob, kind direct", pair, err)
+	}
+
 	// Membership order is what removal rights fall back on when the creator leaves.
 	var joined time.Time
 	if err := st.Pool.QueryRow(ctx,
