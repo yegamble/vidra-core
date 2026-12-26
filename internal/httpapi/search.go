@@ -810,6 +810,7 @@ func (s *Server) handleDeleteSearchHistoryQuery(c *echo.Context) error {
 // pointer and the zero value is "nothing known", which is exactly what the
 // local SQL path and a search service too old to report them both mean.
 type searchServicePaging struct {
+	CorrectedQuery    string // what was searched for instead, if anything
 	Total             *int64
 	TotalIsLowerBound *bool
 	HasMore           *bool
@@ -855,6 +856,7 @@ func (s *Server) searchViaService(c *echo.Context, q string, filter video.Search
 	paging := searchServicePaging{
 		Total:             out.Total,
 		TotalIsLowerBound: out.TotalIsLowerBound,
+		CorrectedQuery:    out.CorrectedQuery,
 	}
 	ids := make([]uuid.UUID, 0, len(out.IDs))
 	for _, x := range out.IDs {

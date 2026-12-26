@@ -401,6 +401,41 @@ func TestSearchServicePagingFieldsArePassedThrough(t *testing.T) {
 	}
 }
 
+// TestCorrectedSearchCountsTheCorrectedWords: the service searched for other words
+// than the caller typed, so the caller is told, and the total is about those too.
+func TestCorrectedSearchCountsTheCorrectedWords(t *testing.T) {
+	fake := &fakeSearchGateway{healthy: true}
+	f := seedSearchCorpus(t, WithSearchClient(fake))
+	read := func(query string) (got struct {
+		Query          string  `json:"query"`
+		CorrectedQuery *string `json:"corrected_query"`
+		Total          int     `json:"total"`
+	}) {
+		t.Helper()
+		rec := sendJSONAuth(f.srv, http.MethodGet, "/api/v1/videos/search?"+query, "", "")
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("search %s = %d (%v); body=%s", query, rec.Code, err, rec.Body.String())
+		}
+		return got
+	}
+	hit := []searchclient.ScoredID{{VideoID: uuid.MustParse(f.ids["alpha long"]), Score: 1}}
+	fake.searchResp = searchclient.SearchResponse{IDs: hit, CorrectedQuery: "alpha"}
+	for _, query := range []string{"q=zzqxv", "q=zzqxv&offset=20"} {
+		if got := read(query); got.Query != "zzqxv" || got.CorrectedQuery == nil || *got.CorrectedQuery != "alpha" || got.Total != 3 {
+			t.Errorf("%s: %+v, want zzqxv corrected to alpha with 3 matches", query, got)
+		}
+	}
+	fake.searchResp.CorrectedQuery = ""
+	if got := read("q=alpha"); got.CorrectedQuery != nil {
+		t.Errorf("corrected_query = %q for a search that was not corrected", *got.CorrectedQuery)
+	}
+	// Nothing this viewer may see: core answers itself, for the words as typed.
+	fake.searchResp = searchclient.SearchResponse{IDs: []searchclient.ScoredID{{VideoID: uuid.New()}}, CorrectedQuery: "alpha"}
+	if got := read("q=zzqxv"); got.CorrectedQuery != nil || got.Total != 0 {
+		t.Errorf("%+v, want no correction and no matches", got)
+	}
+}
+
 // TestSearchServicePagingFieldsAbsentMeansUnknown is the compatibility case that
 // matters at deploy time: the released search service does not report these
 // fields yet. They must be OMITTED from the JSON, not rendered as 0/false — a

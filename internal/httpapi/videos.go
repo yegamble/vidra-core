@@ -952,9 +952,12 @@ const maxSearchQueryLen = 100
 // the caller's auth-state gate allows resolution AND something resolved;
 // omitted otherwise (unresolvable/timeout degrades silently to local-only).
 type videoSearchResponse struct {
-	Query  string                   `json:"query"`
-	Videos []videoView              `json:"videos"`
-	Remote []remoteSearchResultView `json:"remote,omitempty"`
+	Query string `json:"query"`
+	// CorrectedQuery is what was searched for instead when Query matched nothing and
+	// has misspelt words. Videos and every count are then about it.
+	CorrectedQuery string                   `json:"corrected_query,omitempty"`
+	Videos         []videoView              `json:"videos"`
+	Remote         []remoteSearchResultView `json:"remote,omitempty"`
 	pageMeta
 	// SearchTotal / TotalIsLowerBound / HasMore are vidra-search's own view of
 	// the result set, passed through when it served the request. All three are
@@ -1106,6 +1109,10 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 			// per-viewer (see CountSearchPublic). The service's view of the set
 			// rides along separately, in search_total/total_is_lower_bound.
 			total = <-counted
+			if paging.CorrectedQuery != "" {
+				// That count was for the words as typed, which match nothing.
+				total, _ = s.videosvc.CountSearchPublic(ctx, paging.CorrectedQuery, filter, viewerID, authed, page.Limit32(), page.Offset32())
+			}
 		} else {
 			cancel()
 			<-counted // so it does not outlive the request
@@ -1133,7 +1140,7 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 		svcPaging.TotalIsLowerBound = &floor
 	}
 	resp := videoSearchResponse{
-		Query: q, Videos: views, pageMeta: page.meta(total.Rows),
+		Query: q, CorrectedQuery: svcPaging.CorrectedQuery, Videos: views, pageMeta: page.meta(total.Rows),
 		SearchTotal:       svcPaging.Total,
 		TotalIsLowerBound: svcPaging.TotalIsLowerBound,
 		HasMore:           svcPaging.HasMore,
