@@ -564,7 +564,8 @@ func (s *Service) ClaimKeys(ctx context.Context, callerID, userID uuid.UUID) ([]
 // fanned out by the CLIENT (the server never re-encrypts). The caller must be
 // a participant (else ErrNotParticipant → 404); blocks apply unchanged
 // (ErrBlocked → 403); the sender device must be one of the caller's; every
-// recipient device must belong to a participant of this conversation.
+// recipient device must belong to a participant of this conversation, and at
+// least one of them to the OTHER participant.
 // expiresInSeconds (optional) bounds 30s–90d and stamps expires_at.
 func (s *Service) Send(ctx context.Context, meID, conversationID, senderDeviceID uuid.UUID, envelopes []Envelope, expiresInSeconds *int64) (SendResult, error) {
 	return s.SendWithRecovery(ctx, meID, conversationID, senderDeviceID, envelopes, expiresInSeconds, "", "")
@@ -628,10 +629,13 @@ func (s *Service) SendWithRecovery(ctx context.Context, meID, conversationID, se
 		return SendResult{}, &InvalidError{Reason: "sender_device_id must be one of your registered devices"}
 	}
 	seen := make(map[uuid.UUID]bool, len(envelopes))
+	reachesPeer := false
 	for _, env := range envelopes {
-		if _, ok := deviceOwner[env.RecipientDeviceID]; !ok {
+		owner, ok := deviceOwner[env.RecipientDeviceID]
+		if !ok {
 			return SendResult{}, &InvalidError{Reason: "recipient_device_id does not belong to a participant of this conversation"}
 		}
+		reachesPeer = reachesPeer || owner != meID
 		if seen[env.RecipientDeviceID] {
 			return SendResult{}, &InvalidError{Reason: "duplicate recipient_device_id"}
 		}
@@ -642,6 +646,12 @@ func (s *Service) SendWithRecovery(ctx context.Context, meID, conversationID, se
 		if env.Ciphertext == "" || len(env.Ciphertext) > MaxCiphertextBytes {
 			return SendResult{}, &InvalidError{Reason: "ciphertext is required and at most 64KiB"}
 		}
+	}
+	// A send only to the sender's own devices delivers nothing to anyone else,
+	// yet would store rows and bump the conversation, surfacing for the other
+	// participant a conversation that holds nothing they can read.
+	if !reachesPeer {
+		return SendResult{}, &InvalidError{Reason: "at least one envelope must be for a device of the other participant"}
 	}
 
 	var createdAt time.Time
