@@ -16369,7 +16369,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: `muted` is missing, or the conversation is a direct conversation.
+          description: The `muted` field is missing, or the conversation is a direct conversation.
           content:
             application/json:
               schema:
