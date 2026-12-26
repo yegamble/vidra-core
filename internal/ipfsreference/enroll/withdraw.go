@@ -57,10 +57,10 @@ type SweepLedger interface {
 }
 
 // SweepNode is the node calls the sweep makes (*kubo.Client). None walks a DAG
-// recursively: Refs lists one dag-pb node's links.
+// or opens a block's children: Links reads one dag-pb node's own block.
 type SweepNode interface {
 	PinRm(ctx context.Context, root string) error
-	Refs(ctx context.Context, node string) ([]string, error)
+	Links(ctx context.Context, node string) ([]string, error)
 	BlockRm(ctx context.Context, cids []string) (map[string]string, error)
 	FilestoreLs(ctx context.Context, id string) ([]kubo.FilestoreEntry, error)
 }
@@ -302,8 +302,8 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 	seen := map[string]bool{root: true}
 	for queue := []string{root}; len(queue) > 0; queue = queue[1:] {
 		nodes = append(nodes, queue[0])
-		links, err := s.n.Refs(ctx, queue[0])
-		if err != nil && missing(err.Error(), queue[0]) {
+		links, err := s.n.Links(ctx, queue[0])
+		if errors.Is(err, kubo.ErrBlockNotFound) {
 			// Removed by an earlier, interrupted sweep, which removes nodes only
 			// after every leaf: the subtree is gone. A missing root: all of it.
 			nodes = nodes[:len(nodes)-1]
@@ -329,8 +329,8 @@ func (s *Sweeper) walk(ctx context.Context, root string) (nodes, leaves []string
 
 // missing reports whether msg is Kubo's own not-found for exactly the block
 // id: go-ipld-format's ErrNotFound, "ipld: could not find <cid>", which an
-// offline refs or block/rm returns for a block the node does not hold. Any
-// other failure, whatever its text, is not proof the block is gone.
+// offline block/rm returns for a block the node does not hold. Any other
+// failure, whatever its text, is not proof the block is gone.
 func missing(msg, id string) bool {
 	return strings.HasSuffix(msg, "could not find "+id)
 }

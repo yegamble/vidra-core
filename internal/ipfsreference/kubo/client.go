@@ -8,8 +8,9 @@
 //
 // The node stores URL references instead of bytes (nocopy), so opening a raw
 // leaf makes it fetch that leaf from the bucket. The client therefore never
-// issues a recursive refs or DAG walk, and refuses to call refs on a raw leaf:
-// on this node such a walk re-downloads every video it covers.
+// issues refs or any DAG walk (Kubo's refs fetches every child it prints, even
+// without its recursive flag), and reads links only from a dag-pb node's own
+// block: on this node a walk re-downloads every video it covers.
 package kubo
 
 import (

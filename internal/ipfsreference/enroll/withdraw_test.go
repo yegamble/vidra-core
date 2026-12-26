@@ -157,7 +157,7 @@ func TestSweepHealsAVideoWithTheSameRoot(t *testing.T) {
 
 // A sweep interrupted after removing every leaf and some nodes leaves a DAG
 // the next walk cannot fully list; a missing node then means its subtree is
-// gone, and the row still finishes. Refs is never called on a raw leaf (the
+// gone, and the row still finishes. Links is never called on a raw leaf (the
 // fake fails the test if it is), and the sweep has no recursive call to make.
 func TestSweepFinishesAfterAnInterruptedRemoval(t *testing.T) {
 	r := newSweepRig(t)
@@ -202,7 +202,7 @@ func TestSweepDoesNotTakeAnyNotFoundAsTheRootGone(t *testing.T) {
 	a := uuid.New()
 	root := r.k.add(r.l, a, []string{"a1"})
 	delete(r.l.view, a)
-	r.k.refsErr[root] = errors.New("kubo: refs: routing: not found")
+	r.k.refsErr[root] = errors.New("kubo: block/get returned HTTP 500: routing: not found")
 	if rep := r.pass(); rep.Pending != 1 || r.l.pin(a).LastErrorCode != CodeWalkFailed {
 		t.Fatalf("report = %+v, row %s/%s", rep, r.state(a), r.l.pin(a).LastErrorCode)
 	}

@@ -9,30 +9,9 @@ import (
 )
 
 // The withdrawal calls run offline (Kubo's global "offline" option, honoured
-// through cmdenv.GetApi by refs and block/rm in v0.43.0): with routing off, a
-// block missing from this node must fail at once, not wait for a timeout.
+// through cmdenv.GetApi by block/get and block/rm in v0.43): with routing off,
+// a block missing from this node must fail at once, not wait for a timeout.
 // filestore/ls reads only the local filestore and ignores the option.
-func TestRefsNeverRecursive(t *testing.T) {
-	f, c := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
-		rows(w, map[string]string{"Ref": leafCID}, map[string]string{"Ref": rootCID})
-	})
-	refs, err := c.Refs(context.Background(), rootCID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(refs) != 2 || refs[0] != leafCID || refs[1] != rootCID {
-		t.Fatalf("refs = %v", refs)
-	}
-	if got := f.calls[0].URL.RawQuery; got != "arg="+rootCID+"&offline=true" {
-		t.Fatalf("refs query = %q, want the arg, offline, and no recursive flag", got)
-	}
-	// Opening a raw leaf on this node reads it from the bucket; refs is for
-	// dag-pb nodes only.
-	if _, err := c.Refs(context.Background(), leafCID); err == nil || len(f.calls) != 1 {
-		t.Fatal("Refs was sent a raw leaf")
-	}
-}
-
 func TestBlockRmReportsRefusals(t *testing.T) {
 	other := ipfs.RawLeafCIDv1([]byte("other"))
 	f, c := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
