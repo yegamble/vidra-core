@@ -14,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -50,7 +51,7 @@ const (
 	// group of its own for two reasons. (1) Deadline: nothing falls back when a
 	// ban fails, so abandoning the write at a viewer-facing 250ms and leaving the
 	// moderator unsure whether it landed is worse than waiting. (2) Blast radius:
-	// its breaker is deliberately EXCLUDED from Healthy() (see anyBreakerOpen) —
+	// its breaker is deliberately EXCLUDED from Healthy() (see anyGroupDown) —
 	// a moderator retrying a ban against a sick service must never be the reason
 	// every viewer's search gets routed to the local fallback.
 	groupModeration
@@ -206,7 +207,8 @@ func (c *Client) authHeader(method, path string) string {
 }
 
 // do performs one request under the group's breaker + deadline. A transport
-// error or 5xx trips the breaker and returns an error; a 4xx returns *HTTPError
+// error or 5xx counts against the breaker and returns an error, as does, for
+// less, a timeout; a cancelled ctx does not count; a 4xx returns *HTTPError
 // (service healthy); a 2xx decodes into out (when non-nil) and closes the breaker.
 // path must contain no characters needing escaping (wire path == sign path);
 // the one endpoint embedding a caller-supplied path segment uses doPaths.
@@ -272,7 +274,14 @@ func (c *Client) doPaths(ctx context.Context, g group, method, wirePath, signPat
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		b.failure()
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			b.abandoned() // the viewer typed on or left
+		case errors.Is(err, context.DeadlineExceeded):
+			b.slow()
+		default:
+			b.failure()
+		}
 		return fmt.Errorf("searchclient: %s %s: %w", method, wirePath, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -488,14 +497,16 @@ func (c *Client) SendEvents(ctx context.Context, batch searchevents.EventBatch) 
 func (c *Client) RunHealthProbe(ctx context.Context) { c.prober.run(ctx) }
 
 // Healthy reports whether vidra-search should be used right now: the active
-// prober currently considers /healthz up AND no endpoint-group breaker is open.
+// prober currently considers /healthz up AND no endpoint-group breaker is open
+// because the service failed. A group stopped for slowness alone does not count:
+// its own calls return ErrCircuitOpen at once, and the others are still answered.
 // A false result routes the caller to its backup path with no per-request
 // latency. This never wedges: a tripped breaker reports "open" only during its
 // cooldown window, after which it self-clears (admitting a half-open probe on the
 // next real call), and the prober independently re-forgives the service on the
 // first successful /healthz.
 func (c *Client) Healthy() bool {
-	return c.prober.healthy.Load() && !c.anyBreakerOpen()
+	return c.prober.healthy.Load() && !c.anyGroupDown()
 }
 
 // Ready asks the search service's PUBLIC /readyz once, right now, and reports
@@ -530,9 +541,10 @@ func (c *Client) Ready(ctx context.Context) error {
 // gauge and the transition logs.
 func (c *Client) ServiceProbeHealthy() bool { return c.prober.healthy.Load() }
 
-// anyBreakerOpen reports whether any endpoint-group breaker is currently refusing
-// calls (a service-wide 5xx/transport symptom; 4xx never trips a breaker).
-func (c *Client) anyBreakerOpen() bool {
+// anyGroupDown reports whether any endpoint-group breaker is currently refusing
+// calls after 5xx/transport failures, a service-wide symptom (4xx never trips a
+// breaker, and timeouts are about the group).
+func (c *Client) anyGroupDown() bool {
 	for g, b := range c.breakers {
 		// The moderation breaker is excluded on purpose. It is tripped only by an
 		// operator's own ban/unban/list calls, and letting those mark search
@@ -541,7 +553,7 @@ func (c *Client) anyBreakerOpen() bool {
 		if g == groupModeration {
 			continue
 		}
-		if b.isOpen() {
+		if b.isDown() {
 			return true
 		}
 	}

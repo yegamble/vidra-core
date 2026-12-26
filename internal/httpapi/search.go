@@ -55,7 +55,7 @@ func (s *Server) searchServiceEnabled() bool {
 // useSearchService reports whether a gateway surface (search, suggestions, home/
 // related recs) should route to vidra-search RIGHT NOW: the client is wired, the
 // admin toggle is on, and the client reports Healthy() (active prober up + no
-// breaker open). When false the caller takes its backup path with no per-request
+// breaker open on failures). When false the caller takes its backup path with no per-request
 // timeout latency. The search-history proxy does NOT use this helper — it must
 // distinguish admin-off (403) from service-down (503).
 func (s *Server) useSearchService() bool {
