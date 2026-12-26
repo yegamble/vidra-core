@@ -344,6 +344,15 @@ UPDATE notifications
 SET read_at = now()
 WHERE user_id = $1 AND read_at IS NULL;
 
+-- name: MarkConversationNotificationsRead :exec
+-- Reading a thread reads the notifications that announced its messages, so the
+-- bell stops counting messages the user has already seen. Scoped to the
+-- caller's own unread `message` rows for that one conversation; the partial
+-- index notifications_user_unread_idx keeps it to that user's unread rows.
+UPDATE notifications
+SET read_at = now()
+WHERE user_id = $1 AND conversation_id = $2 AND type = 'message' AND read_at IS NULL;
+
 -- name: CommentReplyRecipient :one
 -- Who should be told that a comment is a REPLY to their comment — the parent
 -- author, resolved with every exclusion applied IN SQL (the 0101/0103 idiom:
