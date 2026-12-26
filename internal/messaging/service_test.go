@@ -61,6 +61,7 @@ type fakeRepo struct {
 	othersErr    error                                 // ListOtherParticipants fails with this
 	joined       map[uuid.UUID][]uuid.UUID             // conv -> members, longest-standing first
 	departed     map[uuid.UUID]map[uuid.UUID]bool      // conv -> user -> left on their own
+	readers      []uuid.UUID                           // the viewer each message read was made for
 }
 
 func newFakeRepo(users ...uuid.UUID) *fakeRepo {
@@ -217,6 +218,7 @@ func (f *fakeRepo) TouchConversation(_ context.Context, id uuid.UUID) error {
 }
 
 func (f *fakeRepo) ListMessages(_ context.Context, a sqlcgen.ListMessagesParams) ([]sqlcgen.ListMessagesRow, error) {
+	f.readers = append(f.readers, a.ViewerID)
 	var rows []sqlcgen.ListMessagesRow
 	for i := len(f.messages) - 1; i >= 0; i-- { // newest first
 		m := f.messages[i]
@@ -253,6 +255,7 @@ func (f *fakeRepo) ListMessages(_ context.Context, a sqlcgen.ListMessagesParams)
 // comparison, ordered created_at DESC, id DESC (Postgres compares uuids
 // bytewise), limited.
 func (f *fakeRepo) ListMessagesBefore(_ context.Context, a sqlcgen.ListMessagesBeforeParams) ([]sqlcgen.ListMessagesBeforeRow, error) {
+	f.readers = append(f.readers, a.ViewerID)
 	var msgs []fakeMsg
 	for _, m := range f.messages {
 		if m.convID != a.ConversationID {

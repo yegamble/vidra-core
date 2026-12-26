@@ -75,6 +75,12 @@ JOIN users u ON u.id = m.sender_id
 LEFT JOIN link_previews lp
        ON lp.url_hash = m.link_preview_url_hash AND lp.state = 'ready'
 WHERE m.conversation_id = sqlc.arg('conversation_id')
+  -- In a group, the reader does not see messages from someone they have
+  -- blocked. A pair is left whole: the block already stops new messages there.
+  AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      JOIN conversations gc ON gc.id = m.conversation_id AND gc.kind = 'group'
+      WHERE ub.blocker_id = sqlc.arg('viewer_id') AND ub.blocked_id = m.sender_id)
 ORDER BY m.created_at DESC, m.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 
@@ -99,6 +105,11 @@ LEFT JOIN link_previews lp
        ON lp.url_hash = m.link_preview_url_hash AND lp.state = 'ready'
 WHERE m.conversation_id = sqlc.arg('conversation_id')
   AND (m.created_at, m.id) < (sqlc.arg('before_created_at')::timestamptz, sqlc.arg('before_id')::uuid)
+  -- As ListMessages: in a group, nothing from someone the reader has blocked.
+  AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      JOIN conversations gc ON gc.id = m.conversation_id AND gc.kind = 'group'
+      WHERE ub.blocker_id = sqlc.arg('viewer_id') AND ub.blocked_id = m.sender_id)
 ORDER BY m.created_at DESC, m.id DESC
 LIMIT sqlc.arg('result_limit');
 
@@ -126,6 +137,11 @@ SELECT c.id, c.updated_at, c.encrypted,
        ((SELECT count(*) FROM messages um
          WHERE um.conversation_id = c.id
            AND um.sender_id <> me.user_id
+           -- In a group, messages from someone the caller has blocked are
+           -- hidden from the thread, so they are not unread either.
+           AND NOT (c.kind = 'group' AND EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = me.user_id AND ub.blocked_id = um.sender_id))
            AND (me.last_read_message_id IS NULL
                 OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))
         -- An encrypted conversation holds one envelope per recipient DEVICE. A
@@ -152,6 +168,10 @@ LEFT JOIN users ou ON ou.id = other.user_id
 LEFT JOIN LATERAL (
     SELECT body, created_at FROM messages m
     WHERE m.conversation_id = c.id
+      -- The preview is the newest message the caller can see in the thread.
+      AND NOT (c.kind = 'group' AND EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE ub.blocker_id = me.user_id AND ub.blocked_id = m.sender_id))
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
 -- Which conversations are in the inbox.
@@ -228,6 +248,11 @@ SELECT c.id,
        ((SELECT count(*) FROM messages um
          WHERE um.conversation_id = c.id
            AND um.sender_id <> me.user_id
+           -- In a group, messages from someone the caller has blocked are
+           -- hidden from the thread, so they are not unread either.
+           AND NOT (c.kind = 'group' AND EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = me.user_id AND ub.blocked_id = um.sender_id))
            AND (me.last_read_message_id IS NULL
                 OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))
         -- An encrypted conversation holds one envelope per recipient DEVICE. A
@@ -254,6 +279,10 @@ LEFT JOIN users ou ON ou.id = other.user_id
 LEFT JOIN LATERAL (
     SELECT body, created_at FROM messages m
     WHERE m.conversation_id = c.id
+      -- The preview is the newest message the caller can see in the thread.
+      AND NOT (c.kind = 'group' AND EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE ub.blocker_id = me.user_id AND ub.blocked_id = m.sender_id))
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
 WHERE c.id = sqlc.arg('conversation_id')

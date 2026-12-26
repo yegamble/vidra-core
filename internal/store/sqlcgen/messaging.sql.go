@@ -253,6 +253,11 @@ SELECT c.id,
        ((SELECT count(*) FROM messages um
          WHERE um.conversation_id = c.id
            AND um.sender_id <> me.user_id
+           -- In a group, messages from someone the caller has blocked are
+           -- hidden from the thread, so they are not unread either.
+           AND NOT (c.kind = 'group' AND EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = me.user_id AND ub.blocked_id = um.sender_id))
            AND (me.last_read_message_id IS NULL
                 OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))
         -- An encrypted conversation holds one envelope per recipient DEVICE. A
@@ -277,6 +282,10 @@ LEFT JOIN users ou ON ou.id = other.user_id
 LEFT JOIN LATERAL (
     SELECT body, created_at FROM messages m
     WHERE m.conversation_id = c.id
+      -- The preview is the newest message the caller can see in the thread.
+      AND NOT (c.kind = 'group' AND EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE ub.blocker_id = me.user_id AND ub.blocked_id = m.sender_id))
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
 WHERE c.id = $2
@@ -729,6 +738,11 @@ SELECT c.id, c.updated_at, c.encrypted,
        ((SELECT count(*) FROM messages um
          WHERE um.conversation_id = c.id
            AND um.sender_id <> me.user_id
+           -- In a group, messages from someone the caller has blocked are
+           -- hidden from the thread, so they are not unread either.
+           AND NOT (c.kind = 'group' AND EXISTS (
+               SELECT 1 FROM user_blocks ub
+               WHERE ub.blocker_id = me.user_id AND ub.blocked_id = um.sender_id))
            AND (me.last_read_message_id IS NULL
                 OR um.created_at > (SELECT created_at FROM messages WHERE id = me.last_read_message_id)))
         -- An encrypted conversation holds one envelope per recipient DEVICE. A
@@ -753,6 +767,10 @@ LEFT JOIN users ou ON ou.id = other.user_id
 LEFT JOIN LATERAL (
     SELECT body, created_at FROM messages m
     WHERE m.conversation_id = c.id
+      -- The preview is the newest message the caller can see in the thread.
+      AND NOT (c.kind = 'group' AND EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE ub.blocker_id = me.user_id AND ub.blocked_id = m.sender_id))
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
 WHERE ((c.kind = 'direct' AND other.user_id IS NOT NULL)
@@ -860,12 +878,19 @@ JOIN users u ON u.id = m.sender_id
 LEFT JOIN link_previews lp
        ON lp.url_hash = m.link_preview_url_hash AND lp.state = 'ready'
 WHERE m.conversation_id = $1
+  -- In a group, the reader does not see messages from someone they have
+  -- blocked. A pair is left whole: the block already stops new messages there.
+  AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      JOIN conversations gc ON gc.id = m.conversation_id AND gc.kind = 'group'
+      WHERE ub.blocker_id = $2 AND ub.blocked_id = m.sender_id)
 ORDER BY m.created_at DESC, m.id DESC
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type ListMessagesParams struct {
 	ConversationID uuid.UUID `json:"conversation_id"`
+	ViewerID       uuid.UUID `json:"viewer_id"`
 	ResultOffset   int32     `json:"result_offset"`
 	ResultLimit    int32     `json:"result_limit"`
 }
@@ -893,7 +918,12 @@ type ListMessagesRow struct {
 // has already verified the requester is a participant and attaches attachments
 // separately.
 func (q *Queries) ListMessages(ctx context.Context, arg ListMessagesParams) ([]ListMessagesRow, error) {
-	rows, err := q.db.Query(ctx, listMessages, arg.ConversationID, arg.ResultOffset, arg.ResultLimit)
+	rows, err := q.db.Query(ctx, listMessages,
+		arg.ConversationID,
+		arg.ViewerID,
+		arg.ResultOffset,
+		arg.ResultLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -940,14 +970,20 @@ LEFT JOIN link_previews lp
        ON lp.url_hash = m.link_preview_url_hash AND lp.state = 'ready'
 WHERE m.conversation_id = $1
   AND (m.created_at, m.id) < ($2::timestamptz, $3::uuid)
+  -- As ListMessages: in a group, nothing from someone the reader has blocked.
+  AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      JOIN conversations gc ON gc.id = m.conversation_id AND gc.kind = 'group'
+      WHERE ub.blocker_id = $4 AND ub.blocked_id = m.sender_id)
 ORDER BY m.created_at DESC, m.id DESC
-LIMIT $4
+LIMIT $5
 `
 
 type ListMessagesBeforeParams struct {
 	ConversationID  uuid.UUID `json:"conversation_id"`
 	BeforeCreatedAt time.Time `json:"before_created_at"`
 	BeforeID        uuid.UUID `json:"before_id"`
+	ViewerID        uuid.UUID `json:"viewer_id"`
 	ResultLimit     int32     `json:"result_limit"`
 }
 
@@ -979,6 +1015,7 @@ func (q *Queries) ListMessagesBefore(ctx context.Context, arg ListMessagesBefore
 		arg.ConversationID,
 		arg.BeforeCreatedAt,
 		arg.BeforeID,
+		arg.ViewerID,
 		arg.ResultLimit,
 	)
 	if err != nil {
