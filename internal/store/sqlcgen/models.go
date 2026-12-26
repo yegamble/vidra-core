@@ -291,11 +291,14 @@ type CommentAutomaticTag struct {
 }
 
 type Conversation struct {
-	ID        uuid.UUID `json:"id"`
-	DmKey     *string   `json:"dm_key"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Encrypted bool      `json:"encrypted"`
+	ID        uuid.UUID   `json:"id"`
+	DmKey     *string     `json:"dm_key"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+	Encrypted bool        `json:"encrypted"`
+	Kind      string      `json:"kind"`
+	Title     *string     `json:"title"`
+	CreatedBy pgtype.UUID `json:"created_by"`
 }
 
 type ConversationParticipant struct {
@@ -303,6 +306,7 @@ type ConversationParticipant struct {
 	UserID            uuid.UUID          `json:"user_id"`
 	LastReadMessageID pgtype.UUID        `json:"last_read_message_id"`
 	LastReadAt        pgtype.Timestamptz `json:"last_read_at"`
+	JoinedAt          time.Time          `json:"joined_at"`
 }
 
 type CurrentRetainedScanRecovery struct {
