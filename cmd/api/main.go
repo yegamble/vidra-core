@@ -647,6 +647,9 @@ func run() error {
 	// Report-thread posts: 20 per USER per hour on the same counter — every
 	// reporter message notifies all staff.
 	opts = append(opts, httpapi.WithReportMessageRateLimiter(ratelimit.NewLimiter(contactCounter, 20, time.Hour)))
+	// Putting people into groups: 60 per USER per hour on the same counter —
+	// nobody agrees to being added, so the budget is the bound on one account.
+	opts = append(opts, httpapi.WithGroupChangeRateLimiter(ratelimit.NewLimiter(contactCounter, 60, time.Hour)))
 	// Remote-URI search resolution (config-parity W13) is an outbound-fetch
 	// surface, so it carries its own per-caller budget — 10 resolutions per
 	// minute — on the shared Redis counter when rate limiting is on (multi-node
@@ -1943,7 +1946,7 @@ func run() error {
 	msgOpts = append(msgOpts, messaging.WithAttachments(blobs, attachScanner, messaging.MaxAttachmentBytes))
 	previewGuard := urlsafety.Guard{AllowPrivate: cfg.ImportAllowPrivateURLs}
 	msgOpts = append(msgOpts, messaging.WithPreviews(linkpreview.NewFetcher(previewGuard, linkpreview.DefaultMaxBytes)))
-	messagingsvc := messaging.NewService(db.Queries(), msgOpts...)
+	messagingsvc := messaging.NewService(db.MessagingRepository(), msgOpts...)
 	opts = append(opts, httpapi.WithMessagingService(messagingsvc))
 
 	// E2EE (P11.2): ciphertext-only encrypted messaging. The server is a dumb

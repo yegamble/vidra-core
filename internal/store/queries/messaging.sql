@@ -281,6 +281,22 @@ INSERT INTO conversation_departures (conversation_id, user_id)
 SELECT gone.conversation_id, gone.user_id FROM gone
 ON CONFLICT (conversation_id, user_id) DO UPDATE SET left_at = now();
 
+-- name: LockGroupConversation :one
+-- Takes the group's row lock for the rest of the transaction, so two adds to
+-- one group run one after the other and each counts the members the other
+-- left behind. No rows when the conversation is not a group.
+SELECT id FROM conversations WHERE id = $1 AND kind = 'group' FOR UPDATE;
+
+-- name: HasLeftConversation :one
+-- Whether this person left the group on their own, and so cannot be added back.
+SELECT EXISTS (
+    SELECT 1 FROM conversation_departures
+    WHERE conversation_id = $1 AND user_id = $2
+);
+
+-- name: CountConversationParticipants :one
+SELECT count(*) FROM conversation_participants WHERE conversation_id = $1;
+
 -- name: RemoveConversationParticipant :execrows
 -- The group's owner takes a member out. No departure is recorded: someone who
 -- was removed can be added again. Returns 0 when they were not a member.

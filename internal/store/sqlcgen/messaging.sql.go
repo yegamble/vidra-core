@@ -31,6 +31,17 @@ func (q *Queries) AddConversationParticipant(ctx context.Context, arg AddConvers
 	return err
 }
 
+const countConversationParticipants = `-- name: CountConversationParticipants :one
+SELECT count(*) FROM conversation_participants WHERE conversation_id = $1
+`
+
+func (q *Queries) CountConversationParticipants(ctx context.Context, conversationID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countConversationParticipants, conversationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countConversations = `-- name: CountConversations :one
 SELECT count(*)::bigint
 FROM conversations c
@@ -441,6 +452,26 @@ func (q *Queries) GetPeerReadWatermark(ctx context.Context, arg GetPeerReadWater
 	var last_read_message_id pgtype.UUID
 	err := row.Scan(&last_read_message_id)
 	return last_read_message_id, err
+}
+
+const hasLeftConversation = `-- name: HasLeftConversation :one
+SELECT EXISTS (
+    SELECT 1 FROM conversation_departures
+    WHERE conversation_id = $1 AND user_id = $2
+)
+`
+
+type HasLeftConversationParams struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+// Whether this person left the group on their own, and so cannot be added back.
+func (q *Queries) HasLeftConversation(ctx context.Context, arg HasLeftConversationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLeftConversation, arg.ConversationID, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const isConversationParticipant = `-- name: IsConversationParticipant :one
@@ -1039,6 +1070,20 @@ func (q *Queries) ListOwnedUnlinkedAttachments(ctx context.Context, arg ListOwne
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockGroupConversation = `-- name: LockGroupConversation :one
+SELECT id FROM conversations WHERE id = $1 AND kind = 'group' FOR UPDATE
+`
+
+// Takes the group's row lock for the rest of the transaction, so two adds to
+// one group run one after the other and each counts the members the other
+// left behind. No rows when the conversation is not a group.
+func (q *Queries) LockGroupConversation(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockGroupConversation, id)
+	var id_2 uuid.UUID
+	err := row.Scan(&id_2)
+	return id_2, err
 }
 
 const removeConversationParticipant = `-- name: RemoveConversationParticipant :execrows

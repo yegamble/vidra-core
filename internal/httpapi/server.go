@@ -157,6 +157,9 @@ type Server struct {
 	// reportMessageLimit is the per-USER budget for posting to report threads:
 	// every reporter message notifies all staff. Always non-nil after New().
 	reportMessageLimit *ratelimit.Limiter
+	// groupChangeLimit is the per-USER budget for putting people into groups
+	// (creating one, adding to one): nobody agrees to being added.
+	groupChangeLimit *ratelimit.Limiter
 	// contactMailer delivers contact-form messages to the operator (spec
 	// instance-platform-info). Nil when the deployment has no outbound mail
 	// path — the contact form then reports unavailable (409 / effective
@@ -567,6 +570,12 @@ func WithMailTestRateLimiter(l *ratelimit.Limiter) Option {
 // (cmd/api wires a Redis-backed one for multi-node correctness).
 func WithReportMessageRateLimiter(l *ratelimit.Limiter) Option {
 	return func(s *Server) { s.reportMessageLimit = l }
+}
+
+// WithGroupChangeRateLimiter overrides the per-user budget for putting people
+// into groups (cmd/api wires the shared counter; unset → an in-memory default).
+func WithGroupChangeRateLimiter(l *ratelimit.Limiter) Option {
+	return func(s *Server) { s.groupChangeLimit = l }
 }
 
 // WithSearchResolveRateLimiter overrides the per-caller budget applied to
@@ -1345,6 +1354,9 @@ func New(cfg *config.Config, db, rdb Pinger, opts ...Option) *Server {
 	s.blocklistSyncLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), blocklistSyncRateLimit, blocklistSyncRateWindow)
 	if s.reportMessageLimit == nil {
 		s.reportMessageLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), defaultReportMessageRateLimit, time.Hour)
+	}
+	if s.groupChangeLimit == nil {
+		s.groupChangeLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), defaultGroupChangeRateLimit, time.Hour)
 	}
 	// Media falls back to the general limiter when no dedicated one was wired, so
 	// a server built without WithMediaRateLimiter (unit tests, embedders) behaves
@@ -2653,6 +2665,7 @@ func (s *Server) routes() {
 		// DM completeness (product-decisions.md §14): read receipts, per-message
 		// delete/report, and the read-receipts privacy toggle.
 		api.POST("/conversations/:id/read", s.handleMarkConversationRead, s.requireAuth, s.requireMessaging)
+		api.POST("/conversations/:id/members", s.handleAddConversationMember, s.requireAuth, s.requireMessaging, s.groupChangeRateLimit())
 		api.DELETE("/conversations/:id/members/:userId", s.handleRemoveConversationMember, s.requireAuth, s.requireMessaging)
 		api.DELETE("/messages/:id", s.handleDeleteMessage, s.requireAuth, s.requireMessaging)
 		api.POST("/messages/:id/report", s.handleReportMessage, s.requireAuth, s.requireMessaging)

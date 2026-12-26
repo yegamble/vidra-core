@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"mime"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,11 @@ var (
 	ErrNotGroupOwner = errors.New("messaging: only the group's owner can remove a member")
 	// ErrMemberNotFound means the person to remove is not in the group.
 	ErrMemberNotFound = errors.New("messaging: not a member of this group")
+	// ErrMemberLeft means the person chose to leave this group, so the others
+	// cannot add them back.
+	ErrMemberLeft = errors.New("messaging: this person left the group")
+	// ErrGroupFull means the group already has MaxGroupMembers members.
+	ErrGroupFull = errors.New("messaging: the group is full")
 	// ErrBlocked means a block exists between the two users (in either
 	// direction), so they cannot message each other.
 	ErrBlocked = errors.New("messaging: blocked")
@@ -204,6 +210,7 @@ type Repository interface {
 	CountConversations(ctx context.Context, arg sqlcgen.CountConversationsParams) (int64, error)
 	ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error)
 	LeaveConversation(ctx context.Context, arg sqlcgen.LeaveConversationParams) (int64, error)
+	memberWriter
 	RemoveConversationParticipant(ctx context.Context, arg sqlcgen.RemoveConversationParticipantParams) (int64, error)
 	GetConversationSummary(ctx context.Context, arg sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, error)
@@ -404,6 +411,26 @@ func (s *Service) isBlocked(ctx context.Context, a, b uuid.UUID) (bool, error) {
 	return s.blocker.IsBlockedBetween(ctx, a, b)
 }
 
+// MaxGroupMembers is the most people a group holds. Raising it later is easy;
+// lowering it would mean putting people out of groups they are in.
+const MaxGroupMembers = 20
+
+// memberWriter is the part of the repository an add writes through.
+type memberWriter interface {
+	LockGroupConversation(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	HasLeftConversation(ctx context.Context, arg sqlcgen.HasLeftConversationParams) (bool, error)
+	IsConversationParticipant(ctx context.Context, arg sqlcgen.IsConversationParticipantParams) (bool, error)
+	CountConversationParticipants(ctx context.Context, conversationID uuid.UUID) (int64, error)
+	AddConversationParticipant(ctx context.Context, arg sqlcgen.AddConversationParticipantParams) error
+}
+
+// transactor is implemented by a repository that can run writes as one
+// database transaction (store.MessagingRepo). A repository without it, such
+// as an in-memory test double, writes directly.
+type transactor interface {
+	InTx(ctx context.Context, fn func(*sqlcgen.Queries) error) error
+}
+
 // The kinds of conversation (conversations.kind). A pair is two people found
 // by their pair key; a group is three or more and is never de-duplicated.
 const (
@@ -584,6 +611,70 @@ func groupOwner(members []sqlcgen.ListConversationMembersRow) uuid.UUID {
 		}
 	}
 	return members[0].UserID
+}
+
+// AddMember puts targetID into a group. Any member may add someone, and the
+// newcomer can read the whole conversation from then on. It is refused across
+// a block between the two of them, in either direction, and when that cannot
+// be checked — but not over anyone else's block, which would tell the adder
+// that block exists. It is refused for someone who left the group, and once
+// the group has MaxGroupMembers. Adding someone who is already in does nothing.
+// A caller who is not in the group gets ErrNotParticipant, whatever else is wrong.
+func (s *Service) AddMember(ctx context.Context, actorID, conversationID, targetID uuid.UUID) error {
+	members, err := s.repo.ListConversationMembers(ctx, []uuid.UUID{conversationID})
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(members, func(m sqlcgen.ListConversationMembersRow) bool { return m.UserID == actorID }) {
+		return ErrNotParticipant
+	}
+	if members[0].Kind != KindGroup {
+		return ErrNotGroup
+	}
+	if _, err := s.repo.GetUserByID(ctx, targetID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRecipientNotFound
+		}
+		return err
+	}
+	if blocked, err := s.isBlocked(ctx, actorID, targetID); err != nil {
+		return err
+	} else if blocked {
+		return ErrBlocked
+	}
+	// The membership checks and the insert run under the group's row lock, so
+	// two adds at once cannot both take the last place.
+	write := func(repo memberWriter) error {
+		if _, err := repo.LockGroupConversation(ctx, conversationID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotGroup
+			}
+			return err
+		}
+		key := sqlcgen.IsConversationParticipantParams{ConversationID: conversationID, UserID: targetID}
+		if in, err := repo.IsConversationParticipant(ctx, key); err != nil || in {
+			return err
+		}
+		left, err := repo.HasLeftConversation(ctx, sqlcgen.HasLeftConversationParams(key))
+		if err != nil {
+			return err
+		}
+		if left {
+			return ErrMemberLeft
+		}
+		n, err := repo.CountConversationParticipants(ctx, conversationID)
+		if err != nil {
+			return err
+		}
+		if n >= MaxGroupMembers {
+			return ErrGroupFull
+		}
+		return repo.AddConversationParticipant(ctx, sqlcgen.AddConversationParticipantParams(key))
+	}
+	if tx, ok := s.repo.(transactor); ok {
+		return tx.InTx(ctx, func(q *sqlcgen.Queries) error { return write(q) })
+	}
+	return write(s.repo)
 }
 
 // RemoveMember takes targetID out of a group. Taking yourself out is leaving:
