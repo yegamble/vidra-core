@@ -53,8 +53,8 @@ func TestSearchCountFailureKeepsThePage(t *testing.T) {
 	f := seedSearchCorpus(t, WithSearchClient(fake))
 	f.repo.searchCountHook = func(context.Context) error { return errors.New("boom") }
 	fake.searchResp = searchclient.SearchResponse{IDs: []searchclient.ScoredID{{VideoID: uuid.MustParse(f.ids["alpha long"])}}}
-	if resp := f.search(t, "q=alpha"); len(resp.Videos) != 1 || resp.Total != 0 {
-		t.Errorf("videos = %d, total = %d, want 1 and 0", len(resp.Videos), resp.Total)
+	if resp := f.search(t, "q=alpha"); len(resp.Videos) != 1 || resp.Total != 1 {
+		t.Errorf("videos = %d, total = %d, want 1 and the 1 listed", len(resp.Videos), resp.Total)
 	}
 }
 

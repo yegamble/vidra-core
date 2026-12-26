@@ -1139,6 +1139,16 @@ func (s *Server) handleSearchVideos(c *echo.Context) error {
 		floor := true
 		svcPaging.TotalIsLowerBound = &floor
 	}
+	if listed := int64(page.Offset + len(views)); source == "search" && len(views) > 0 && total.Rows <= listed {
+		// Core counts the videos containing the exact phrase. The service also matches
+		// separate and similar words, so it can list more than were counted.
+		total.Rows = listed
+		if svcPaging.HasMore != nil && *svcPaging.HasMore {
+			total.Rows++ // at least one more: total stays above what was listed
+			floor := true
+			svcPaging.TotalIsLowerBound = &floor
+		}
+	}
 	resp := videoSearchResponse{
 		Query: q, CorrectedQuery: svcPaging.CorrectedQuery, Videos: views, pageMeta: page.meta(total.Rows),
 		SearchTotal:       svcPaging.Total,
