@@ -140,6 +140,9 @@ LEFT JOIN LATERAL (
 WHERE (c.updated_at <> c.created_at
        OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
        OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
+  -- Pairs only. This projection names ONE other participant, so a group would
+  -- come back once per other member. Keep CountConversations in step.
+  AND c.kind = 'direct'
 ORDER BY c.updated_at DESC, c.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 
@@ -154,7 +157,8 @@ JOIN users ou ON ou.id = other.user_id
 -- The same "somebody has written in it" rule as ListConversations.
 WHERE (c.updated_at <> c.created_at
        OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
-       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id));
+       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
+  AND c.kind = 'direct';
 
 -- name: GetConversationSummary :one
 -- One conversation in the ListConversations projection, for a caller who is a
@@ -203,7 +207,9 @@ LEFT JOIN LATERAL (
     WHERE m.conversation_id = c.id
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
-WHERE c.id = sqlc.arg('conversation_id')
+-- Pairs only, for the same reason as ListConversations: with LIMIT 1 a group
+-- would answer with one arbitrary member as "the other participant".
+WHERE c.id = sqlc.arg('conversation_id') AND c.kind = 'direct'
 LIMIT 1;
 
 -- ============================================================================

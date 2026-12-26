@@ -40,6 +40,7 @@ JOIN users ou ON ou.id = other.user_id
 WHERE (c.updated_at <> c.created_at
        OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
        OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
+  AND c.kind = 'direct'
 `
 
 // How many rows ListConversations would return, ignoring pagination. The
@@ -224,7 +225,7 @@ LEFT JOIN LATERAL (
     WHERE m.conversation_id = c.id
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
-WHERE c.id = $2
+WHERE c.id = $2 AND c.kind = 'direct'
 LIMIT 1
 `
 
@@ -257,6 +258,8 @@ type GetConversationSummaryRow struct {
 // Until somebody writes in it, a conversation's times read as now(): the real
 // created_at would tell the other participant when it was opened and left
 // unwritten. (created_at = updated_at is "never written in"; see ListConversations.)
+// Pairs only, for the same reason as ListConversations: with LIMIT 1 a group
+// would answer with one arbitrary member as "the other participant".
 func (q *Queries) GetConversationSummary(ctx context.Context, arg GetConversationSummaryParams) (GetConversationSummaryRow, error) {
 	row := q.db.QueryRow(ctx, getConversationSummary, arg.UserID, arg.ConversationID)
 	var i GetConversationSummaryRow
@@ -588,6 +591,9 @@ LEFT JOIN LATERAL (
 WHERE (c.updated_at <> c.created_at
        OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
        OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
+  -- Pairs only. This projection names ONE other participant, so a group would
+  -- come back once per other member. Keep CountConversations in step.
+  AND c.kind = 'direct'
 ORDER BY c.updated_at DESC, c.id DESC
 LIMIT $3 OFFSET $2
 `
