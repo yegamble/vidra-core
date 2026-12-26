@@ -16159,6 +16159,83 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/conversations/{id}/members:
+    post:
+      operationId: addConversationMember
+      summary: Add someone to a group
+      description: >-
+        Puts someone into a group conversation. Behind auth. Any member may
+        add, and the person added can read the whole conversation, earlier
+        messages included. Refused across a block between the caller and that
+        person (403), for someone who left the group (409), and once the group
+        has 20 members (422). Adding someone who is already a member changes
+        nothing and returns the conversation. Each caller has an hourly budget
+        for putting people into groups. Audited as
+        `messaging.group.member_add`.
+      tags: [messaging]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddConversationMemberRequest"
+      responses:
+        "200":
+          description: The conversation, with the new member in `members`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConversationSummary"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: >-
+            A block exists between the caller and the person to add. Also
+            returned when direct messaging is disabled on this instance (stable
+            code `feature_disabled`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such conversation for this caller, or no such user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: That person left this group, so the others cannot add them back.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >-
+            Neither or both of user_id and username were given, the
+            conversation is a direct conversation, or the group is full.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: The caller's hourly budget for putting people into groups is spent; Retry-After is set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/conversations/{id}/members/{userId}:
     delete:
       operationId: removeConversationMember
@@ -28062,6 +28139,18 @@ components:
         stream_key:
           type: string
           description: The publisher's raw stream key, as presented to the RTMP ingest.
+    AddConversationMemberRequest:
+      type: object
+      description: >-
+        Names the person to add by EXACTLY ONE of user_id or username —
+        providing both, or neither, is a 422 field error. username is resolved
+        server-side (case-insensitive, active accounts only).
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        username:
+          type: string
     StartConversationRequest:
       type: object
       description: >-

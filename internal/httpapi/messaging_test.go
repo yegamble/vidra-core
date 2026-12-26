@@ -686,6 +686,18 @@ func (f *messagingFakeRepo) ListConversationMembers(_ context.Context, ids []uui
 	return rows, nil
 }
 
+func (f *messagingFakeRepo) LockGroupConversation(context.Context, uuid.UUID) (uuid.UUID, error) {
+	return uuid.Nil, pgx.ErrNoRows
+}
+
+func (f *messagingFakeRepo) HasLeftConversation(context.Context, sqlcgen.HasLeftConversationParams) (bool, error) {
+	return false, nil
+}
+
+func (f *messagingFakeRepo) CountConversationParticipants(_ context.Context, id uuid.UUID) (int64, error) {
+	return int64(len(f.participants[id])), nil
+}
+
 func (f *messagingFakeRepo) LeaveConversation(context.Context, sqlcgen.LeaveConversationParams) (int64, error) {
 	return 0, nil
 }

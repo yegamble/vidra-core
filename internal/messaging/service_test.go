@@ -103,6 +103,21 @@ func (f *fakeRepo) LeaveConversation(_ context.Context, a sqlcgen.LeaveConversat
 	return n, nil
 }
 
+func (f *fakeRepo) LockGroupConversation(_ context.Context, id uuid.UUID) (uuid.UUID, error) {
+	if c := f.convs[id]; c == nil || !c.group {
+		return uuid.Nil, pgx.ErrNoRows
+	}
+	return id, nil
+}
+
+func (f *fakeRepo) HasLeftConversation(_ context.Context, a sqlcgen.HasLeftConversationParams) (bool, error) {
+	return f.departed[a.ConversationID][a.UserID], nil
+}
+
+func (f *fakeRepo) CountConversationParticipants(_ context.Context, id uuid.UUID) (int64, error) {
+	return int64(len(f.participants[id])), nil
+}
+
 func (f *fakeRepo) RemoveConversationParticipant(_ context.Context, a sqlcgen.RemoveConversationParticipantParams) (int64, error) {
 	return f.dropParticipant(a.ConversationID, a.UserID), nil
 }
