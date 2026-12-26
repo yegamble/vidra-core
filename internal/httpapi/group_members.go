@@ -227,3 +227,43 @@ func (s *Server) createGroup(c *echo.Context, userID uuid.UUID, others []uuid.UU
 		CreatedAt: created, UpdatedAt: updated,
 	})
 }
+
+type muteConversationRequest struct {
+	Muted *bool `json:"muted"`
+}
+
+func (r muteConversationRequest) Validate() []FieldError {
+	if r.Muted == nil {
+		return []FieldError{{Field: "muted", Message: "is required"}}
+	}
+	return nil
+}
+
+// handleMuteConversation turns the caller's notifications for a group off or
+// on. Behind requireAuth. It is the member's own setting: nobody else can see
+// it or is affected by it. Unread counts are unchanged; only the notification
+// for each new message stops.
+func (s *Server) handleMuteConversation(c *echo.Context) error {
+	userID, _, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
+	convID, err := pathUUID(c, "id", "conversation not found")
+	if err != nil {
+		return err
+	}
+	var in muteConversationRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	if err := s.messagingsvc.SetMuted(c.Request().Context(), userID, convID, *in.Muted); err != nil {
+		switch {
+		case errors.Is(err, messaging.ErrNotParticipant):
+			return echo.NewHTTPError(http.StatusNotFound, "conversation not found")
+		case errors.Is(err, messaging.ErrNotGroup):
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "only a group conversation can be muted")
+		}
+		return err
+	}
+	return c.NoContent(http.StatusNoContent)
+}

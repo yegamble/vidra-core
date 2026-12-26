@@ -41,7 +41,7 @@ LIMIT 1;
 -- first, each with the conversation's kind: one row for a pair, one per other
 -- member for a group. A send uses it to decide who is told about the message
 -- and whether a block refuses it.
-SELECT cp.user_id, c.kind
+SELECT cp.user_id, c.kind, cp.muted
 FROM conversation_participants cp
 JOIN conversations c ON c.id = cp.conversation_id
 WHERE cp.conversation_id = $1 AND cp.user_id <> $2
@@ -118,7 +118,7 @@ LIMIT sqlc.arg('result_limit');
 -- participant's identity and the last message preview. Encrypted conversations
 -- appear too (flagged); their preview is empty — envelopes are opaque.
 SELECT c.id, c.updated_at, c.encrypted,
-       c.kind, COALESCE(c.title, '')::text AS title,
+       c.kind, COALESCE(c.title, '')::text AS title, me.muted,
        COALESCE(other.user_id, '00000000-0000-0000-0000-000000000000')::uuid AS other_user_id,
        COALESCE(ou.username, '')::text AS other_username,
        COALESCE(ou.display_name, '')::text AS other_display_name,
@@ -234,7 +234,7 @@ WHERE ((c.kind = 'direct' AND other.user_id IS NOT NULL)
 SELECT c.id,
        (CASE WHEN c.updated_at = c.created_at THEN now() ELSE c.updated_at END)::timestamptz AS updated_at,
        c.encrypted,
-       c.kind, COALESCE(c.title, '')::text AS title,
+       c.kind, COALESCE(c.title, '')::text AS title, me.muted,
        COALESCE(other.user_id, '00000000-0000-0000-0000-000000000000')::uuid AS other_user_id,
        COALESCE(ou.username, '')::text AS other_username,
        COALESCE(ou.display_name, '')::text AS other_display_name,
@@ -332,6 +332,15 @@ SELECT EXISTS (
 
 -- name: CountConversationParticipants :one
 SELECT count(*) FROM conversation_participants WHERE conversation_id = $1;
+
+-- name: SetConversationMuted :execrows
+-- A member mutes or unmutes a group for themselves. Returns 0 when they are
+-- not in it or it is not a group.
+UPDATE conversation_participants cp
+SET muted = sqlc.arg('muted')
+FROM conversations c
+WHERE c.id = cp.conversation_id AND c.kind = 'group'
+  AND cp.conversation_id = sqlc.arg('conversation_id') AND cp.user_id = sqlc.arg('user_id');
 
 -- name: RemoveConversationParticipant :execrows
 -- The group's owner takes a member out. No departure is recorded: someone who

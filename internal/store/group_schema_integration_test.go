@@ -157,6 +157,39 @@ func TestGroupsInTheInbox(t *testing.T) {
 		t.Fatalf("joined_at = %v, %v; want the time the member was added", joined, err)
 	}
 
+	// Muting is the member's own: it shows on their row and in what a sender
+	// sees of them, and on nobody else's. A pair cannot be muted.
+	mute := func(conv, user uuid.UUID, on bool) int64 {
+		t.Helper()
+		n, err := q.SetConversationMuted(ctx, sqlcgen.SetConversationMutedParams{ConversationID: conv, UserID: user, Muted: on})
+		if err != nil {
+			t.Fatalf("SetConversationMuted: %v", err)
+		}
+		return n
+	}
+	if n := mute(group, bob, true); n != 1 {
+		t.Fatalf("muting a group = %d rows, want 1", n)
+	}
+	if n := mute(direct.ID, ada, true); n != 0 {
+		t.Fatalf("muting a pair = %d rows, want 0", n)
+	}
+	for who, want := range map[uuid.UUID]bool{bob: true, cy: false} {
+		row, err := q.GetConversationSummary(ctx, sqlcgen.GetConversationSummaryParams{ConversationID: group, UserID: who})
+		if err != nil || row.Muted != want {
+			t.Fatalf("summary muted = %v, %v; want %v", row.Muted, err, want)
+		}
+	}
+	seen, err := q.ListOtherParticipants(ctx, sqlcgen.ListOtherParticipantsParams{ConversationID: group, UserID: ada})
+	if err != nil {
+		t.Fatalf("ListOtherParticipants: %v", err)
+	}
+	for _, o := range seen {
+		if o.Muted != (o.UserID == bob) {
+			t.Fatalf("a sender sees member %s muted=%v", o.UserID, o.Muted)
+		}
+	}
+	mute(group, bob, false)
+
 	// Leaving deletes the participant row and records the departure in one
 	// statement; being removed deletes the row and records nothing.
 	departed := func(user uuid.UUID) bool {

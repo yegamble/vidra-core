@@ -239,7 +239,7 @@ const getConversationSummary = `-- name: GetConversationSummary :one
 SELECT c.id,
        (CASE WHEN c.updated_at = c.created_at THEN now() ELSE c.updated_at END)::timestamptz AS updated_at,
        c.encrypted,
-       c.kind, COALESCE(c.title, '')::text AS title,
+       c.kind, COALESCE(c.title, '')::text AS title, me.muted,
        COALESCE(other.user_id, '00000000-0000-0000-0000-000000000000')::uuid AS other_user_id,
        COALESCE(ou.username, '')::text AS other_username,
        COALESCE(ou.display_name, '')::text AS other_display_name,
@@ -304,6 +304,7 @@ type GetConversationSummaryRow struct {
 	Encrypted        bool      `json:"encrypted"`
 	Kind             string    `json:"kind"`
 	Title            string    `json:"title"`
+	Muted            bool      `json:"muted"`
 	OtherUserID      uuid.UUID `json:"other_user_id"`
 	OtherUsername    string    `json:"other_username"`
 	OtherDisplayName string    `json:"other_display_name"`
@@ -336,6 +337,7 @@ func (q *Queries) GetConversationSummary(ctx context.Context, arg GetConversatio
 		&i.Encrypted,
 		&i.Kind,
 		&i.Title,
+		&i.Muted,
 		&i.OtherUserID,
 		&i.OtherUsername,
 		&i.OtherDisplayName,
@@ -719,7 +721,7 @@ func (q *Queries) ListConversationMembers(ctx context.Context, conversationIds [
 
 const listConversations = `-- name: ListConversations :many
 SELECT c.id, c.updated_at, c.encrypted,
-       c.kind, COALESCE(c.title, '')::text AS title,
+       c.kind, COALESCE(c.title, '')::text AS title, me.muted,
        COALESCE(other.user_id, '00000000-0000-0000-0000-000000000000')::uuid AS other_user_id,
        COALESCE(ou.username, '')::text AS other_username,
        COALESCE(ou.display_name, '')::text AS other_display_name,
@@ -796,6 +798,7 @@ type ListConversationsRow struct {
 	Encrypted        bool      `json:"encrypted"`
 	Kind             string    `json:"kind"`
 	Title            string    `json:"title"`
+	Muted            bool      `json:"muted"`
 	OtherUserID      uuid.UUID `json:"other_user_id"`
 	OtherUsername    string    `json:"other_username"`
 	OtherDisplayName string    `json:"other_display_name"`
@@ -847,6 +850,7 @@ func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsPa
 			&i.Encrypted,
 			&i.Kind,
 			&i.Title,
+			&i.Muted,
 			&i.OtherUserID,
 			&i.OtherUsername,
 			&i.OtherDisplayName,
@@ -1051,7 +1055,7 @@ func (q *Queries) ListMessagesBefore(ctx context.Context, arg ListMessagesBefore
 }
 
 const listOtherParticipants = `-- name: ListOtherParticipants :many
-SELECT cp.user_id, c.kind
+SELECT cp.user_id, c.kind, cp.muted
 FROM conversation_participants cp
 JOIN conversations c ON c.id = cp.conversation_id
 WHERE cp.conversation_id = $1 AND cp.user_id <> $2
@@ -1066,6 +1070,7 @@ type ListOtherParticipantsParams struct {
 type ListOtherParticipantsRow struct {
 	UserID uuid.UUID `json:"user_id"`
 	Kind   string    `json:"kind"`
+	Muted  bool      `json:"muted"`
 }
 
 // Every member of a conversation except the given user, longest-standing
@@ -1081,7 +1086,7 @@ func (q *Queries) ListOtherParticipants(ctx context.Context, arg ListOtherPartic
 	var items []ListOtherParticipantsRow
 	for rows.Next() {
 		var i ListOtherParticipantsRow
-		if err := rows.Scan(&i.UserID, &i.Kind); err != nil {
+		if err := rows.Scan(&i.UserID, &i.Kind, &i.Muted); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1198,6 +1203,30 @@ func (q *Queries) ResolveLinkPreview(ctx context.Context, arg ResolveLinkPreview
 		arg.UrlHash,
 	)
 	return err
+}
+
+const setConversationMuted = `-- name: SetConversationMuted :execrows
+UPDATE conversation_participants cp
+SET muted = $1
+FROM conversations c
+WHERE c.id = cp.conversation_id AND c.kind = 'group'
+  AND cp.conversation_id = $2 AND cp.user_id = $3
+`
+
+type SetConversationMutedParams struct {
+	Muted          bool      `json:"muted"`
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+// A member mutes or unmutes a group for themselves. Returns 0 when they are
+// not in it or it is not a group.
+func (q *Queries) SetConversationMuted(ctx context.Context, arg SetConversationMutedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setConversationMuted, arg.Muted, arg.ConversationID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setLastReadAt = `-- name: SetLastReadAt :exec

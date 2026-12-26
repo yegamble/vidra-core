@@ -247,3 +247,59 @@ func TestGroupMembershipOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+// A member who mutes a group is not notified of its messages; its unread count
+// still moves, and nobody else is affected.
+func TestMutingAGroupOverHTTP(t *testing.T) {
+	e := newGroupEnv(t)
+	group := e.group(t, "Launch", e.bobID, e.cyID)
+	base := "/api/v1/conversations/" + group
+	notified := func(token string) int {
+		t.Helper()
+		var notes notificationListResponse
+		if err := json.Unmarshal(listNotifications(e.srv, token).Body.Bytes(), &notes); err != nil {
+			t.Fatalf("unmarshal notifications: %v", err)
+		}
+		return len(notes.Notifications)
+	}
+	if rec := sendJSONAuth(e.srv, http.MethodPut, base+"/mute", `{"muted":true}`, e.bob); rec.Code != http.StatusNoContent {
+		t.Fatalf("mute = %d, want 204; body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := sendJSONAuth(e.srv, http.MethodPost, base+"/messages", `{"body":"hello all"}`, e.ada); rec.Code != http.StatusCreated {
+		t.Fatalf("send = %d", rec.Code)
+	}
+	if b, c := notified(e.bob), notified(e.cy); b != 0 || c != 1 {
+		t.Fatalf("notifications: the member who muted has %d, another member %d; want 0 and 1", b, c)
+	}
+	row := e.inbox(t, e.bob, "?include_groups=true").Conversations[0]
+	if !row.Muted || row.UnreadCount != 1 {
+		t.Fatalf("the muted row = muted %v, unread %d; want muted and 1 unread", row.Muted, row.UnreadCount)
+	}
+	if row := e.inbox(t, e.cy, "?include_groups=true").Conversations[0]; row.Muted {
+		t.Fatal("one member's mute shows on another member's row")
+	}
+	if rec := sendJSONAuth(e.srv, http.MethodPut, base+"/mute", `{"muted":false}`, e.bob); rec.Code != http.StatusNoContent {
+		t.Fatalf("unmute = %d, want 204", rec.Code)
+	}
+	if rec := sendJSONAuth(e.srv, http.MethodPost, base+"/messages", `{"body":"again"}`, e.ada); rec.Code != http.StatusCreated {
+		t.Fatalf("send = %d", rec.Code)
+	}
+	if b := notified(e.bob); b != 1 {
+		t.Fatalf("after unmuting, notifications = %d, want 1", b)
+	}
+
+	pair := startPlainConversation(t, e.srv, e.ada, e.bobID)
+	for name, tc := range map[string]struct {
+		path, token, body string
+		want              int
+	}{
+		"a stranger":      {base + "/mute", e.dee, `{"muted":true}`, http.StatusNotFound},
+		"a pair":          {"/api/v1/conversations/" + pair + "/mute", e.ada, `{"muted":true}`, http.StatusUnprocessableEntity},
+		"no value":        {base + "/mute", e.ada, `{}`, http.StatusUnprocessableEntity},
+		"without a token": {base + "/mute", "", `{"muted":true}`, http.StatusUnauthorized},
+	} {
+		if rec := sendJSONAuth(e.srv, http.MethodPut, tc.path, tc.body, tc.token); rec.Code != tc.want {
+			t.Errorf("%s = %d, want %d; body=%s", name, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+}

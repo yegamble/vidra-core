@@ -16317,6 +16317,63 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/conversations/{id}/mute:
+    put:
+      operationId: muteConversation
+      summary: Mute or unmute a group
+      description: >-
+        Turns the caller's notifications for a group conversation off or on.
+        Behind auth. It is the caller's own setting: no other member can see it
+        or is affected. A muted group still counts unread messages; the caller
+        just gets no notification for each new one. Reported as `muted` on the
+        conversation.
+      tags: [messaging]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [muted]
+              properties:
+                muted:
+                  type: boolean
+      responses:
+        "204":
+          description: The setting is saved.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Direct messaging is disabled on this instance (stable code `feature_disabled`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such conversation for this caller.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: `muted` is missing, or the conversation is a direct conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/conversations/{id}/read:
     post:
       operationId: markConversationRead
@@ -28275,6 +28332,11 @@ components:
           description: A group's members, the caller included, longest-standing first. Omitted for a direct conversation.
           items:
             $ref: "#/components/schemas/ConversationMember"
+        muted:
+          type: boolean
+          description: >-
+            Whether the caller has muted this group (PUT
+            /conversations/{id}/mute). Always false for a direct conversation.
         owner_id:
           type: string
           format: uuid
