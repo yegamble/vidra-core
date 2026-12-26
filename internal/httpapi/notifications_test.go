@@ -460,6 +460,16 @@ func (f *notifFakeRepo) MarkAllNotificationsRead(_ context.Context, userID uuid.
 	return nil
 }
 
+func (f *notifFakeRepo) MarkConversationNotificationsRead(_ context.Context, a sqlcgen.MarkConversationNotificationsReadParams) error {
+	for i := range f.notifs {
+		n := &f.notifs[i]
+		if n.UserID == a.UserID && n.ConversationID == a.ConversationID && n.Type == "message" && !n.ReadAt.Valid {
+			n.ReadAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+		}
+	}
+	return nil
+}
+
 func listNotifications(srv *Server, token string) *httptest.ResponseRecorder {
 	return sendJSONAuth(srv, http.MethodGet, "/api/v1/me/notifications", "", token)
 }

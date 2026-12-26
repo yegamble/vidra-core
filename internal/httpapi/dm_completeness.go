@@ -181,6 +181,16 @@ func (s *Server) handleMarkConversationRead(c *echo.Context) error {
 		}
 		return err
 	}
+	// Reading the thread also reads the notifications that announced its
+	// messages. MarkRead above established participation, and this runs for
+	// encrypted conversations too, where MarkRead itself has nothing to advance.
+	// Best-effort: the watermark is already saved, so a failure here must not
+	// turn a successful read into an error.
+	if s.notifsvc != nil {
+		if nerr := s.notifsvc.MarkConversationRead(c.Request().Context(), userID, convID); nerr != nil {
+			s.logger.WarnContext(c.Request().Context(), "clear message notifications failed", "error", nerr, "conversation_id", convID)
+		}
+	}
 	// Report the peer-independent caller watermark by re-reading the latest read
 	// target is unnecessary; the client knows what it marked. Return 204-style OK.
 	return c.NoContent(http.StatusNoContent)

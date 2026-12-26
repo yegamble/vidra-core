@@ -136,6 +136,7 @@ type Repository interface {
 	CountUnreadNotifications(ctx context.Context, userID uuid.UUID) (int64, error)
 	MarkNotificationRead(ctx context.Context, arg sqlcgen.MarkNotificationReadParams) (int64, error)
 	MarkAllNotificationsRead(ctx context.Context, userID uuid.UUID) error
+	MarkConversationNotificationsRead(ctx context.Context, arg sqlcgen.MarkConversationNotificationsReadParams) error
 
 	ListNotificationPrefs(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListNotificationPrefsRow, error)
 	UpsertNotificationPref(ctx context.Context, arg sqlcgen.UpsertNotificationPrefParams) error
@@ -661,6 +662,15 @@ func (s *Service) MarkRead(ctx context.Context, userID, notifID uuid.UUID) error
 // MarkAllRead marks all of the user's unread notifications read (idempotent).
 func (s *Service) MarkAllRead(ctx context.Context, userID uuid.UUID) error {
 	return s.repo.MarkAllNotificationsRead(ctx, userID)
+}
+
+// MarkConversationRead marks the user's unread message notifications for one
+// conversation read (idempotent). The caller must already have established
+// that the user is a participant of that conversation.
+func (s *Service) MarkConversationRead(ctx context.Context, userID, conversationID uuid.UUID) error {
+	return s.repo.MarkConversationNotificationsRead(ctx, sqlcgen.MarkConversationNotificationsReadParams{
+		UserID: userID, ConversationID: pgconv.UUID(conversationID),
+	})
 }
 
 // Prefs returns the user's per-type notification preferences: every known type,
