@@ -436,6 +436,36 @@ func TestCorrectedSearchCountsTheCorrectedWords(t *testing.T) {
 	}
 }
 
+// TestSearchTotalCoversTheListedVideos: the service matches more loosely than core
+// counts, and "0 results" above a list of videos is plainly wrong.
+func TestSearchTotalCoversTheListedVideos(t *testing.T) {
+	fake := &fakeSearchGateway{healthy: true}
+	f := seedSearchCorpus(t, WithSearchClient(fake))
+	hits := []searchclient.ScoredID{{VideoID: uuid.MustParse(f.ids["alpha long"]), Score: 2}, {VideoID: uuid.MustParse(f.ids["alpha short"]), Score: 1}}
+	yes, no := true, false
+	for _, tc := range []struct {
+		query string
+		more  *bool
+		total int64
+		floor bool
+	}{
+		{"q=long+alhpa", &no, 2, false},
+		{"q=long+alhpa&limit=1", &no, 2, true}, // the second video is still to come
+		{"q=long+alhpa&limit=1&offset=1", &no, 2, false},
+		{"q=long+alhpa", &yes, 3, true},
+		{"q=long+alhpa", nil, 2, false},
+		{"q=alpha&tag=redis", &no, 2, false}, // core counted just these
+		{"q=alpha&tag=redis", &yes, 3, true},
+		{"q=alpha", &no, 3, false}, // core counted more than the service listed
+	} {
+		fake.searchResp = searchclient.SearchResponse{IDs: hits, HasMore: tc.more}
+		got := f.search(t, tc.query)
+		if floor := got.TotalIsLowerBound != nil && *got.TotalIsLowerBound; got.Total != tc.total || floor != tc.floor {
+			t.Errorf("%s: total %d (lower bound %t), want %d (%t)", tc.query, got.Total, floor, tc.total, tc.floor)
+		}
+	}
+}
+
 // TestSearchServicePagingFieldsAbsentMeansUnknown is the compatibility case that
 // matters at deploy time: the released search service does not report these
 // fields yet. They must be OMITTED from the JSON, not rendered as 0/false — a
