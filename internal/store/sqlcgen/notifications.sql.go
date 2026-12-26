@@ -421,6 +421,26 @@ func (q *Queries) MarkAllNotificationsRead(ctx context.Context, userID uuid.UUID
 	return err
 }
 
+const markConversationNotificationsRead = `-- name: MarkConversationNotificationsRead :exec
+UPDATE notifications
+SET read_at = now()
+WHERE user_id = $1 AND conversation_id = $2 AND type = 'message' AND read_at IS NULL
+`
+
+type MarkConversationNotificationsReadParams struct {
+	UserID         uuid.UUID   `json:"user_id"`
+	ConversationID pgtype.UUID `json:"conversation_id"`
+}
+
+// Reading a thread reads the notifications that announced its messages, so the
+// bell stops counting messages the user has already seen. Scoped to the
+// caller's own unread `message` rows for that one conversation; the partial
+// index notifications_user_unread_idx keeps it to that user's unread rows.
+func (q *Queries) MarkConversationNotificationsRead(ctx context.Context, arg MarkConversationNotificationsReadParams) error {
+	_, err := q.db.Exec(ctx, markConversationNotificationsRead, arg.UserID, arg.ConversationID)
+	return err
+}
+
 const markNotificationRead = `-- name: MarkNotificationRead :execrows
 UPDATE notifications
 SET read_at = COALESCE(read_at, now())

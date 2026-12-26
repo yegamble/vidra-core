@@ -8,8 +8,9 @@
 //
 // The node stores URL references instead of bytes (nocopy), so opening a raw
 // leaf makes it fetch that leaf from the bucket. The client therefore never
-// issues a recursive refs or DAG walk, and refuses to call refs on a raw leaf:
-// on this node such a walk re-downloads every video it covers.
+// issues refs or any DAG walk (Kubo's refs fetches every child it prints, even
+// without its recursive flag), and reads links only from a dag-pb node's own
+// block: on this node a walk re-downloads every video it covers.
 package kubo
 
 import (
@@ -294,25 +295,11 @@ func (e *rpcError) Error() string {
 // X-Stream-Error trailer: Kubo reports a failure after a 200 has begun there,
 // and Go fills the trailer only once the body is read to EOF.
 func (c *Client) call(ctx context.Context, command, query string, body io.Reader, contentType string, each func(json.RawMessage) error) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.rpc+"/api/v0/"+command+"?"+query, body)
+	resp, err := c.open(ctx, command, query, body, contentType)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("kubo: %s: %w", command, err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		var e struct{ Message string }
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		_ = json.Unmarshal(bytes.TrimSpace(raw), &e)
-		return "", &rpcError{command, resp.StatusCode, bounded(e.Message)}
-	}
 	dec := json.NewDecoder(resp.Body)
 	for {
 		var raw json.RawMessage
@@ -327,6 +314,31 @@ func (c *Client) call(ctx context.Context, command, query string, body io.Reader
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
 	return bounded(resp.Trailer.Get("X-Stream-Error")), nil
+}
+
+// open POSTs one RPC and returns its 200 response; the caller closes the body.
+// Any other status is an *rpcError carrying Kubo's message.
+func (c *Client) open(ctx context.Context, command, query string, body io.Reader, contentType string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.rpc+"/api/v0/"+command+"?"+query, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("kubo: %s: %w", command, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		var e struct{ Message string }
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = json.Unmarshal(bytes.TrimSpace(raw), &e)
+		return nil, &rpcError{command, resp.StatusCode, bounded(e.Message)}
+	}
+	return resp, nil
 }
 
 func bounded(s string) string {
