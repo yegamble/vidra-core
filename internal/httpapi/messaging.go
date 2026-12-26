@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v5"
@@ -24,17 +25,34 @@ const maxMessageLen = 5000
 type startConversationRequest struct {
 	RecipientID       string `json:"recipient_id"`
 	RecipientUsername string `json:"recipient_username"`
-	Encrypted         bool   `json:"encrypted"`
+	// RecipientIDs names several people at once: two or more others make a
+	// group. Title is the group's optional name.
+	RecipientIDs []string `json:"recipient_ids"`
+	Title        string   `json:"title"`
+	Encrypted    bool     `json:"encrypted"`
 }
 
 func (r startConversationRequest) Validate() []FieldError {
 	id := strings.TrimSpace(r.RecipientID)
 	username := strings.TrimSpace(r.RecipientUsername)
+	if len(r.RecipientIDs) > 0 {
+		switch {
+		case id != "" || username != "":
+			return []FieldError{{Field: "recipient_ids", Message: "provide only one of recipient_id, recipient_username or recipient_ids"}}
+		case len(r.RecipientIDs) > messaging.MaxGroupMembers-1:
+			return []FieldError{{Field: "recipient_ids", Message: "a group holds at most 20 people, you included"}}
+		case utf8.RuneCountInString(strings.TrimSpace(r.Title)) > messaging.MaxGroupTitleLength:
+			return []FieldError{{Field: "title", Message: "must be at most 80 characters"}}
+		}
+		return nil
+	}
 	switch {
 	case id == "" && username == "":
 		return []FieldError{{Field: "recipient_id", Message: "provide recipient_id or recipient_username"}}
 	case id != "" && username != "":
 		return []FieldError{{Field: "recipient_username", Message: "provide only one of recipient_id or recipient_username"}}
+	case strings.TrimSpace(r.Title) != "":
+		return []FieldError{{Field: "title", Message: "only a group can have a title"}}
 	}
 	return nil
 }
@@ -42,6 +60,8 @@ func (r startConversationRequest) Validate() []FieldError {
 // conversationView is the projection of a conversation.
 type conversationView struct {
 	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Title       string    `json:"title,omitempty"`
 	OtherUserID string    `json:"other_user_id"`
 	Encrypted   bool      `json:"encrypted"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -255,6 +275,33 @@ func (s *Server) handleStartConversation(c *echo.Context) error {
 	if err := bindAndValidate(c, &in); err != nil {
 		return err
 	}
+	// Several people named at once: two or more others make a group, always a
+	// new one. One other is the pair, found or made as below.
+	if len(in.RecipientIDs) > 0 {
+		others, verr := distinctOthers(userID, in.RecipientIDs)
+		if verr != nil {
+			return verr
+		}
+		switch len(others) {
+		case 0:
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "cannot message yourself")
+		case 1:
+			if strings.TrimSpace(in.Title) != "" {
+				return &ValidationError{Fields: []FieldError{{Field: "title", Message: "only a group can have a title"}}}
+			}
+			in.RecipientID = others[0].String()
+		default:
+			// Encrypted groups do not exist yet: refusing is honest, quietly
+			// making a plaintext group out of a request for an encrypted one is not.
+			if in.Encrypted {
+				return echo.NewHTTPError(http.StatusUnprocessableEntity, "encrypted group conversations are not available")
+			}
+			// Only making a group spends the budget; opening a pair does not.
+			return s.groupChangeRateLimit()(func(c *echo.Context) error {
+				return s.createGroup(c, userID, others, in.Title)
+			})(c)
+		}
+	}
 	// Resolve the recipient to a user id. Validate() guarantees exactly one of
 	// recipient_id / recipient_username is set. A username is resolved
 	// server-side (case-insensitive, active-only); an unknown/inactive username
@@ -301,7 +348,7 @@ func (s *Server) handleStartConversation(c *echo.Context) error {
 		}
 		created, updated := unwrittenTimesMasked(conv.CreatedAt, conv.UpdatedAt)
 		return c.JSON(http.StatusCreated, conversationView{
-			ID: conv.ID.String(), OtherUserID: recipientID.String(), Encrypted: true,
+			ID: conv.ID.String(), Kind: messaging.KindDirect, OtherUserID: recipientID.String(), Encrypted: true,
 			CreatedAt: created, UpdatedAt: updated,
 		})
 	}
@@ -319,7 +366,7 @@ func (s *Server) handleStartConversation(c *echo.Context) error {
 	}
 	created, updated := unwrittenTimesMasked(conv.CreatedAt, conv.UpdatedAt)
 	return c.JSON(http.StatusCreated, conversationView{
-		ID: conv.ID.String(), OtherUserID: recipientID.String(), Encrypted: false,
+		ID: conv.ID.String(), Kind: messaging.KindDirect, OtherUserID: recipientID.String(), Encrypted: false,
 		CreatedAt: created, UpdatedAt: updated,
 	})
 }

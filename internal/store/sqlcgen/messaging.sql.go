@@ -95,6 +95,32 @@ func (q *Queries) CreateConversation(ctx context.Context, dmKey *string) (Create
 	return i, err
 }
 
+const createGroupConversation = `-- name: CreateGroupConversation :one
+INSERT INTO conversations (kind, title, created_by)
+VALUES ('group', $1, $2::uuid)
+RETURNING id, created_at, updated_at
+`
+
+type CreateGroupConversationParams struct {
+	Title     *string   `json:"title"`
+	CreatedBy uuid.UUID `json:"created_by"`
+}
+
+type CreateGroupConversationRow struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// A group has no pair key, so nothing matches it to an existing one: the same
+// people can have as many as they make.
+func (q *Queries) CreateGroupConversation(ctx context.Context, arg CreateGroupConversationParams) (CreateGroupConversationRow, error) {
+	row := q.db.QueryRow(ctx, createGroupConversation, arg.Title, arg.CreatedBy)
+	var i CreateGroupConversationRow
+	err := row.Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt)
+	return i, err
+}
+
 const createMessage = `-- name: CreateMessage :one
 INSERT INTO messages (conversation_id, sender_id, body)
 VALUES ($1, $2, $3)

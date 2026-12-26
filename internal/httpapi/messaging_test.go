@@ -33,9 +33,12 @@ type messagingFakeRepo struct {
 	previews     map[string]sqlcgen.LinkPreview
 	watermark    map[uuid.UUID]map[uuid.UUID]uuid.UUID
 	prefs        map[uuid.UUID]map[string]bool
-	avatars      map[uuid.UUID]bool // user -> has avatar (D3 flag source)
-	base         time.Time          // monotonic clock base for strict message ordering
-	seq          int64              // strictly increasing message counter
+	avatars      map[uuid.UUID]bool               // user -> has avatar (D3 flag source)
+	groups       map[uuid.UUID]*fakeGroupInfo     // conversation id -> its group details; absent for a pair
+	joined       map[uuid.UUID][]uuid.UUID        // conversation id -> members, longest-standing first
+	departed     map[uuid.UUID]map[uuid.UUID]bool // conversation id -> who left on their own
+	base         time.Time                        // monotonic clock base for strict message ordering
+	seq          int64                            // strictly increasing message counter
 }
 
 func newMessagingFakeRepo(auth *authFakeRepo) *messagingFakeRepo {
@@ -50,6 +53,9 @@ func newMessagingFakeRepo(auth *authFakeRepo) *messagingFakeRepo {
 		watermark:    map[uuid.UUID]map[uuid.UUID]uuid.UUID{},
 		prefs:        map[uuid.UUID]map[string]bool{},
 		avatars:      map[uuid.UUID]bool{},
+		groups:       map[uuid.UUID]*fakeGroupInfo{},
+		joined:       map[uuid.UUID][]uuid.UUID{},
+		departed:     map[uuid.UUID]map[uuid.UUID]bool{},
 		base:         time.Now(),
 	}
 }
@@ -97,6 +103,9 @@ func (f *messagingFakeRepo) GetConversationByDMKey(_ context.Context, dmKey *str
 func (f *messagingFakeRepo) AddConversationParticipant(_ context.Context, a sqlcgen.AddConversationParticipantParams) error {
 	if f.participants[a.ConversationID] == nil {
 		f.participants[a.ConversationID] = map[uuid.UUID]bool{}
+	}
+	if !f.participants[a.ConversationID][a.UserID] {
+		f.joined[a.ConversationID] = append(f.joined[a.ConversationID], a.UserID)
 	}
 	f.participants[a.ConversationID][a.UserID] = true
 	return nil
@@ -318,9 +327,9 @@ func (f *messagingFakeRepo) UpsertNotificationPref(_ context.Context, a sqlcgen.
 
 func (f *messagingFakeRepo) ListOtherParticipants(_ context.Context, a sqlcgen.ListOtherParticipantsParams) ([]sqlcgen.ListOtherParticipantsRow, error) {
 	var rows []sqlcgen.ListOtherParticipantsRow
-	for uid := range f.participants[a.ConversationID] {
+	for _, uid := range f.joined[a.ConversationID] {
 		if uid != a.UserID {
-			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: "direct"})
+			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: f.kind(a.ConversationID)})
 		}
 	}
 	return rows, nil
@@ -442,18 +451,30 @@ func (f *messagingFakeRepo) hasBeenWrittenIn(id uuid.UUID) bool {
 func (f *messagingFakeRepo) conversationRows(ctx context.Context, a sqlcgen.ListConversationsParams, includeUnwritten bool) ([]sqlcgen.ListConversationsRow, error) {
 	var rows []sqlcgen.ListConversationsRow
 	for id, updated := range f.convs {
-		if !f.participants[id][a.UserID] || (!includeUnwritten && !f.hasBeenWrittenIn(id)) {
+		g := f.groups[id]
+		// A group is listed for whoever made it from the start; everyone else,
+		// and both halves of a pair, see a conversation once it is written in.
+		listed := f.hasBeenWrittenIn(id) || (g != nil && g.createdBy == a.UserID)
+		if !f.participants[id][a.UserID] || (!includeUnwritten && !listed) {
+			continue
+		}
+		if g != nil && !includeUnwritten && !a.IncludeGroups {
 			continue
 		}
 		var other uuid.UUID
-		for uid := range f.participants[id] {
+		for _, uid := range f.joined[id] {
 			if uid != a.UserID {
 				other = uid
+				break
 			}
 		}
 		u, _ := f.auth.GetUserByID(ctx, other)
+		title := ""
+		if g != nil {
+			title = g.title
+		}
 		row := sqlcgen.ListConversationsRow{
-			ID: id, UpdatedAt: updated, Encrypted: f.encrypted[id], Kind: "direct", OtherUserID: other,
+			ID: id, UpdatedAt: updated, Encrypted: f.encrypted[id], Kind: f.kind(id), Title: title, OtherUserID: other,
 			OtherUsername: u.Username, OtherDisplayName: u.DisplayName, LastMessageAt: updated,
 			OtherHasAvatar: f.avatars[other],
 		}
@@ -670,38 +691,6 @@ func (f *messagingFakeRepo) GetConversationSummary(ctx context.Context, a sqlcge
 }
 
 func (f *messagingFakeRepo) CountConversations(ctx context.Context, a sqlcgen.CountConversationsParams) (int64, error) {
-	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30})
+	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, IncludeGroups: a.IncludeGroups, ResultLimit: 1 << 30})
 	return int64(len(rows)), err
-}
-
-// The fake holds pairs only: a page never asks for a group's members, and a
-// membership change finds a pair.
-func (f *messagingFakeRepo) ListConversationMembers(_ context.Context, ids []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error) {
-	var rows []sqlcgen.ListConversationMembersRow
-	for _, id := range ids {
-		for uid := range f.participants[id] {
-			rows = append(rows, sqlcgen.ListConversationMembersRow{ConversationID: id, UserID: uid, Kind: "direct"})
-		}
-	}
-	return rows, nil
-}
-
-func (f *messagingFakeRepo) LockGroupConversation(context.Context, uuid.UUID) (uuid.UUID, error) {
-	return uuid.Nil, pgx.ErrNoRows
-}
-
-func (f *messagingFakeRepo) HasLeftConversation(context.Context, sqlcgen.HasLeftConversationParams) (bool, error) {
-	return false, nil
-}
-
-func (f *messagingFakeRepo) CountConversationParticipants(_ context.Context, id uuid.UUID) (int64, error) {
-	return int64(len(f.participants[id])), nil
-}
-
-func (f *messagingFakeRepo) LeaveConversation(context.Context, sqlcgen.LeaveConversationParams) (int64, error) {
-	return 0, nil
-}
-
-func (f *messagingFakeRepo) RemoveConversationParticipant(context.Context, sqlcgen.RemoveConversationParticipantParams) (int64, error) {
-	return 0, nil
 }

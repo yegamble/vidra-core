@@ -23,6 +23,7 @@ type fakeConv struct {
 	updatedAt time.Time
 	group     bool
 	createdBy uuid.UUID
+	title     string
 }
 
 type fakeMsg struct {
@@ -149,6 +150,16 @@ func (f *fakeRepo) CreateConversation(_ context.Context, dmKey *string) (sqlcgen
 	f.convs[c.id] = c
 	f.convByKey[*dmKey] = c.id
 	return sqlcgen.CreateConversationRow{ID: c.id, CreatedAt: c.createdAt, UpdatedAt: c.updatedAt}, nil
+}
+
+func (f *fakeRepo) CreateGroupConversation(_ context.Context, a sqlcgen.CreateGroupConversationParams) (sqlcgen.CreateGroupConversationRow, error) {
+	now := time.Now()
+	c := &fakeConv{id: uuid.New(), createdAt: now, updatedAt: now, group: true, createdBy: a.CreatedBy}
+	if a.Title != nil {
+		c.title = *a.Title
+	}
+	f.convs[c.id] = c
+	return sqlcgen.CreateGroupConversationRow{ID: c.id, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func (f *fakeRepo) GetConversationByDMKey(_ context.Context, dmKey *string) (sqlcgen.GetConversationByDMKeyRow, error) {
@@ -301,7 +312,10 @@ func (f *fakeRepo) hasBeenWrittenIn(c *fakeConv) bool {
 func (f *fakeRepo) conversationRows(a sqlcgen.ListConversationsParams, includeUnwritten bool) ([]sqlcgen.ListConversationsRow, error) {
 	var rows []sqlcgen.ListConversationsRow
 	for id, c := range f.convs {
-		if !f.participants[id][a.UserID] || (!includeUnwritten && !f.hasBeenWrittenIn(c)) {
+		// A group is listed for whoever made it from the start; everyone else,
+		// and both halves of a pair, see a conversation once it is written in.
+		listed := f.hasBeenWrittenIn(c) || (c.group && c.createdBy == a.UserID)
+		if !f.participants[id][a.UserID] || (!includeUnwritten && !listed) {
 			continue
 		}
 		if c.group && !includeUnwritten && !a.IncludeGroups {
@@ -318,7 +332,7 @@ func (f *fakeRepo) conversationRows(a sqlcgen.ListConversationsParams, includeUn
 			kind = KindGroup
 		}
 		row := sqlcgen.ListConversationsRow{
-			ID: c.id, UpdatedAt: c.updatedAt, Kind: kind, OtherUserID: other,
+			ID: c.id, UpdatedAt: c.updatedAt, Kind: kind, Title: c.title, OtherUserID: other,
 			OtherUsername: "u-" + other.String()[:8], LastMessageAt: c.updatedAt,
 			OtherHasAvatar: f.avatars[other],
 		}

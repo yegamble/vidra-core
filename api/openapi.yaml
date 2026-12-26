@@ -15690,9 +15690,20 @@ paths:
   /api/v1/conversations:
     post:
       operationId: startConversation
-      summary: Start (or get) a direct conversation
+      summary: Start (or get) a direct conversation, or make a group
       description: >-
-        Returns the 1:1 conversation with the recipient, creating it if it does
+        With recipient_ids naming two or more other people, makes a GROUP: always
+        a new conversation, so the same people can have several, with an
+        optional title and at most 20 members. It is in the caller's inbox at
+        once and in the others' when someone writes in it; every member can
+        read all of it. A group cannot be encrypted (422), is refused across a
+        block between the caller and anyone named (403), and spends the
+        caller's hourly budget for putting people into groups (429). Audited as
+        `messaging.group.create`. recipient_ids naming one other person is the
+        pair, exactly as recipient_id.
+
+
+        Otherwise returns the 1:1 conversation with the recipient, creating it if it does
         not exist (idempotent). Behind auth. Messaging yourself is 422; an unknown
         recipient is 404. Pass {encrypted: true} to start the pair's ENCRYPTED
         conversation instead — a distinct thread whose type is immutable and
@@ -15731,7 +15742,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: A block exists between you and the recipient (either direction).
+          description: A block exists between you and a recipient (either direction).
           content:
             application/json:
               schema:
@@ -15743,7 +15754,17 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: Validation failed, or an attempt to message yourself.
+          description: >-
+            Validation failed, an attempt to message yourself, an encrypted
+            group, a title without a group, or more than 20 people.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: >-
+            Making a group only: the caller's hourly budget for putting people
+            into groups is spent; Retry-After is set.
           content:
             application/json:
               schema:
@@ -28154,8 +28175,9 @@ components:
     StartConversationRequest:
       type: object
       description: >-
-        Names the other participant by EXACTLY ONE of recipient_id or
-        recipient_username — providing both, or neither, is a 422 field error.
+        Names the other participant by EXACTLY ONE of recipient_id,
+        recipient_username or recipient_ids — providing more than one, or none,
+        is a 422 field error.
         recipient_username is resolved server-side (case-insensitive, active
         accounts only); an unknown or deactivated username is a 404, exactly
         like an unknown recipient_id, so existence is not leaked differently.
@@ -28171,6 +28193,20 @@ components:
             The recipient's username, resolved server-side (case-insensitive,
             active accounts only). An alternative to recipient_id — provide
             exactly one.
+        recipient_ids:
+          type: array
+          maxItems: 19
+          items:
+            type: string
+            format: uuid
+          description: >-
+            Several people at once. Two or more others (the caller and repeats
+            do not count) make a new group; exactly one other is the pair, as
+            recipient_id.
+        title:
+          type: string
+          maxLength: 80
+          description: A group's optional name. Only valid when a group is made.
         encrypted:
           type: boolean
           default: false
@@ -28182,15 +28218,24 @@ components:
             types are distinct conversations.
     Conversation:
       type: object
-      required: [id, other_user_id, encrypted, created_at, updated_at]
+      required: [id, kind, other_user_id, encrypted, created_at, updated_at]
       properties:
         id:
           type: string
           format: uuid
+        kind:
+          type: string
+          enum: [direct, group]
+        title:
+          type: string
+          maxLength: 80
+          description: A group's name, when it has one. Omitted for a direct conversation.
         other_user_id:
           type: string
           format: uuid
-          description: The other participant's user id from the authenticated caller's perspective.
+          description: >-
+            The other participant's user id from the authenticated caller's
+            perspective. For a group, its longest-standing other member.
         encrypted:
           type: boolean
           description: Immutable conversation type, chosen at creation.
