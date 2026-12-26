@@ -133,6 +133,19 @@ func withClock(now func() time.Time) Option {
 	return func(s *Service) { s.now = now }
 }
 
+// sendWriter is the part of the repository a send writes through.
+type sendWriter interface {
+	CreateE2EEMessage(ctx context.Context, arg sqlcgen.CreateE2EEMessageParams) (sqlcgen.E2eeMessage, error)
+	TouchConversation(ctx context.Context, id uuid.UUID) error
+}
+
+// transactor is implemented by a repository that can run writes as one
+// database transaction (store.E2EERepo). A repository without it, such as an
+// in-memory test double, writes directly.
+type transactor interface {
+	InTx(ctx context.Context, fn func(*sqlcgen.Queries) error) error
+}
+
 // NewService builds the E2EE service.
 func NewService(repo Repository, opts ...Option) *Service {
 	s := &Service{repo: repo, now: time.Now}
@@ -654,27 +667,41 @@ func (s *Service) SendWithRecovery(ctx context.Context, meID, conversationID, se
 		return SendResult{}, &InvalidError{Reason: "at least one envelope must be for a device of the other participant"}
 	}
 
+	// Every envelope of the message and the conversation bump are one write: a
+	// failure part-way must not leave some devices holding a message the sender
+	// was told had failed, and the envelopes must share one created_at.
 	var createdAt time.Time
-	for _, env := range envelopes {
-		row, err := s.repo.CreateE2EEMessage(ctx, sqlcgen.CreateE2EEMessageParams{
-			ConversationID:    conversationID,
-			SenderDeviceID:    senderDeviceID,
-			RecipientDeviceID: env.RecipientDeviceID,
-			MessageType:       env.MessageType,
-			Ciphertext:        env.Ciphertext,
-			SenderRecovery:    mine, RecipientRecovery: peer,
-			ExpiresAt: expiresAt,
-		})
-		if err != nil {
-			return SendResult{}, err
+	write := func(repo sendWriter) error {
+		mine, peer := mine, peer
+		for _, env := range envelopes {
+			row, err := repo.CreateE2EEMessage(ctx, sqlcgen.CreateE2EEMessageParams{
+				ConversationID:    conversationID,
+				SenderDeviceID:    senderDeviceID,
+				RecipientDeviceID: env.RecipientDeviceID,
+				MessageType:       env.MessageType,
+				Ciphertext:        env.Ciphertext,
+				SenderRecovery:    mine, RecipientRecovery: peer,
+				ExpiresAt: expiresAt,
+			})
+			if err != nil {
+				return err
+			}
+			mine, peer = "", ""
+			createdAt = row.CreatedAt
 		}
-		mine, peer = "", ""
-		createdAt = row.CreatedAt
+		// Bump the conversation so it sorts to the top of both inboxes.
+		return repo.TouchConversation(ctx, conversationID)
 	}
-	// Sending proves the device is alive; bump the conversation so it sorts to
-	// the top of both inboxes. Both best-effort.
+	if tx, ok := s.repo.(transactor); ok {
+		err = tx.InTx(ctx, func(q *sqlcgen.Queries) error { return write(q) })
+	} else {
+		err = write(s.repo)
+	}
+	if err != nil {
+		return SendResult{}, err
+	}
+	// Sending proves the device is alive. Best-effort.
 	_ = s.repo.TouchE2EEDevice(ctx, senderDeviceID)
-	_ = s.repo.TouchConversation(ctx, conversationID)
 	return SendResult{
 		ConversationID: conversationID,
 		EnvelopeCount:  len(envelopes),
