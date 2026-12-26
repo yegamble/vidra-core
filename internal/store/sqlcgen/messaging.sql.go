@@ -37,10 +37,14 @@ FROM conversations c
 JOIN conversation_participants me ON me.conversation_id = c.id AND me.user_id = $1
 JOIN conversation_participants other ON other.conversation_id = c.id AND other.user_id <> $1
 JOIN users ou ON ou.id = other.user_id
+WHERE (c.updated_at <> c.created_at
+       OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
+       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
 `
 
 // How many rows ListConversations would return, ignoring pagination. The
 // participant JOINs are the predicate: only 1:1 conversations the caller is in.
+// The same "somebody has written in it" rule as ListConversations.
 func (q *Queries) CountConversations(ctx context.Context, userID uuid.UUID) (int64, error) {
 	row := q.db.QueryRow(ctx, countConversations, userID)
 	var column_1 int64
@@ -185,14 +189,17 @@ func (q *Queries) GetConversationByDMKey(ctx context.Context, dmKey *string) (Ge
 }
 
 const getConversationSummary = `-- name: GetConversationSummary :one
-SELECT c.id, c.updated_at, c.encrypted,
+SELECT c.id,
+       (CASE WHEN c.updated_at = c.created_at THEN now() ELSE c.updated_at END)::timestamptz AS updated_at,
+       c.encrypted,
        other.user_id AS other_user_id,
        ou.username AS other_username,
        ou.display_name AS other_display_name,
        EXISTS (SELECT 1 FROM user_images ui
                WHERE ui.user_id = other.user_id AND ui.kind = 'avatar')::bool AS other_has_avatar,
        COALESCE(lm.body, '') AS last_message_body,
-       COALESCE(lm.created_at, c.updated_at) AS last_message_at,
+       COALESCE(lm.created_at,
+                CASE WHEN c.updated_at = c.created_at THEN now() ELSE c.updated_at END)::timestamptz AS last_message_at,
        (SELECT count(*) FROM messages um
         WHERE um.conversation_id = c.id
           AND um.sender_id <> me.user_id
@@ -237,6 +244,9 @@ type GetConversationSummaryRow struct {
 // Deliberately NOT subject to any "has a message" rule: a conversation that
 // was opened but never written to must still be nameable by the person
 // drafting in it.
+// Until somebody writes in it, a conversation's times read as now(): the real
+// created_at would tell the other participant when it was opened and left
+// unwritten. (created_at = updated_at is "never written in"; see ListConversations.)
 func (q *Queries) GetConversationSummary(ctx context.Context, arg GetConversationSummaryParams) (GetConversationSummaryRow, error) {
 	row := q.db.QueryRow(ctx, getConversationSummary, arg.UserID, arg.ConversationID)
 	var i GetConversationSummaryRow
@@ -555,6 +565,9 @@ LEFT JOIN LATERAL (
     WHERE m.conversation_id = c.id
     ORDER BY m.created_at DESC LIMIT 1
 ) lm ON TRUE
+WHERE (c.updated_at <> c.created_at
+       OR EXISTS (SELECT 1 FROM messages wm WHERE wm.conversation_id = c.id)
+       OR EXISTS (SELECT 1 FROM e2ee_messages we WHERE we.conversation_id = c.id))
 ORDER BY c.updated_at DESC, c.id DESC
 LIMIT $3 OFFSET $2
 `
@@ -580,7 +593,16 @@ type ListConversationsRow struct {
 
 // The caller's 1:1 conversations, most-recently-active first, with the other
 // participant's identity and the last message preview. Encrypted conversations
-// appear too (flagged); their preview is empty — envelopes are opaque.
+// appear too (flagged); their preview is empty — envelopes are opaque. A
+// conversation nobody has written in is not listed for either participant.
+// Only conversations somebody has written in. Starting a conversation creates
+// the row and both participants at once, so without this the other person's
+// inbox gained an entry for a message nobody sent. created_at and updated_at
+// are set by the same INSERT and only a send (TouchConversation) moves
+// updated_at, so "they differ" means "has been written in" — and stays true
+// after every message has expired and been swept, or the sending device was
+// removed, which an EXISTS alone would get wrong. The EXISTS arms cover a send
+// whose best-effort touch failed. Keep CountConversations in step.
 func (q *Queries) ListConversations(ctx context.Context, arg ListConversationsParams) ([]ListConversationsRow, error) {
 	rows, err := q.db.Query(ctx, listConversations, arg.UserID, arg.ResultOffset, arg.ResultLimit)
 	if err != nil {

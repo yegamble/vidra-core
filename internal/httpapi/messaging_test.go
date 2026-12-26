@@ -25,6 +25,7 @@ type messagingFakeRepo struct {
 	auth         *authFakeRepo
 	convByKey    map[string]uuid.UUID
 	convs        map[uuid.UUID]time.Time // conversation id -> updated_at
+	written      map[uuid.UUID]bool      // conversation id -> a send has touched it
 	encrypted    map[uuid.UUID]bool      // conversation id -> encrypted flag (set by the e2ee fake)
 	participants map[uuid.UUID]map[uuid.UUID]bool
 	messages     []sqlcgen.Message
@@ -42,6 +43,7 @@ func newMessagingFakeRepo(auth *authFakeRepo) *messagingFakeRepo {
 		auth:         auth,
 		convByKey:    map[string]uuid.UUID{},
 		convs:        map[uuid.UUID]time.Time{},
+		written:      map[uuid.UUID]bool{},
 		encrypted:    map[uuid.UUID]bool{},
 		participants: map[uuid.UUID]map[uuid.UUID]bool{},
 		previews:     map[string]sqlcgen.LinkPreview{},
@@ -320,6 +322,7 @@ func (f *messagingFakeRepo) GetOtherParticipant(_ context.Context, a sqlcgen.Get
 func (f *messagingFakeRepo) TouchConversation(_ context.Context, id uuid.UUID) error {
 	if _, ok := f.convs[id]; ok {
 		f.convs[id] = time.Now()
+		f.written[id] = true
 	}
 	return nil
 }
@@ -401,10 +404,29 @@ func (f *messagingFakeRepo) ListMessagesBefore(ctx context.Context, a sqlcgen.Li
 	return rows, nil
 }
 
+// ListConversations is the inbox: only conversations somebody has written in.
 func (f *messagingFakeRepo) ListConversations(ctx context.Context, a sqlcgen.ListConversationsParams) ([]sqlcgen.ListConversationsRow, error) {
+	return f.conversationRows(ctx, a, false)
+}
+
+// hasBeenWrittenIn mirrors the SQL rule: a send has touched the conversation,
+// or a message row exists.
+func (f *messagingFakeRepo) hasBeenWrittenIn(id uuid.UUID) bool {
+	if f.written[id] {
+		return true
+	}
+	for _, m := range f.messages {
+		if m.ConversationID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *messagingFakeRepo) conversationRows(ctx context.Context, a sqlcgen.ListConversationsParams, includeUnwritten bool) ([]sqlcgen.ListConversationsRow, error) {
 	var rows []sqlcgen.ListConversationsRow
 	for id, updated := range f.convs {
-		if !f.participants[id][a.UserID] {
+		if !f.participants[id][a.UserID] || (!includeUnwritten && !f.hasBeenWrittenIn(id)) {
 			continue
 		}
 		var other uuid.UUID
@@ -616,12 +638,15 @@ func TestMessagingFlow(t *testing.T) {
 // GetConversationSummary reuses the list fake so the two projections cannot
 // drift apart in tests.
 func (f *messagingFakeRepo) GetConversationSummary(ctx context.Context, a sqlcgen.GetConversationSummaryParams) (sqlcgen.GetConversationSummaryRow, error) {
-	rows, err := f.ListConversations(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30})
+	rows, err := f.conversationRows(ctx, sqlcgen.ListConversationsParams{UserID: a.UserID, ResultLimit: 1 << 30}, true)
 	if err != nil {
 		return sqlcgen.GetConversationSummaryRow{}, err
 	}
 	for _, r := range rows {
 		if r.ID == a.ConversationID {
+			if !f.hasBeenWrittenIn(r.ID) { // the SQL reads an unwritten conversation's times as now()
+				r.UpdatedAt, r.LastMessageAt = time.Now(), time.Now()
+			}
 			return sqlcgen.GetConversationSummaryRow(r), nil
 		}
 	}

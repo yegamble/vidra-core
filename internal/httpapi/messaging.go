@@ -276,9 +276,10 @@ func (s *Server) handleStartConversation(c *echo.Context) error {
 			}
 			return err
 		}
+		created, updated := unwrittenTimesMasked(conv.CreatedAt, conv.UpdatedAt)
 		return c.JSON(http.StatusCreated, conversationView{
 			ID: conv.ID.String(), OtherUserID: recipientID.String(), Encrypted: true,
-			CreatedAt: conv.CreatedAt, UpdatedAt: conv.UpdatedAt,
+			CreatedAt: created, UpdatedAt: updated,
 		})
 	}
 	conv, err := s.messagingsvc.StartConversation(c.Request().Context(), userID, recipientID)
@@ -293,10 +294,24 @@ func (s *Server) handleStartConversation(c *echo.Context) error {
 		}
 		return err
 	}
+	created, updated := unwrittenTimesMasked(conv.CreatedAt, conv.UpdatedAt)
 	return c.JSON(http.StatusCreated, conversationView{
 		ID: conv.ID.String(), OtherUserID: recipientID.String(), Encrypted: false,
-		CreatedAt: conv.CreatedAt, UpdatedAt: conv.UpdatedAt,
+		CreatedAt: created, UpdatedAt: updated,
 	})
+}
+
+// unwrittenTimesMasked reports a conversation's times as now until somebody
+// has written in it. Start-or-get hands the existing conversation to either
+// participant, so the real created_at would tell one of them when the other
+// opened it and sent nothing. created == updated is "never written in": both
+// are set by the same INSERT and only a send moves updated_at.
+func unwrittenTimesMasked(created, updated time.Time) (time.Time, time.Time) {
+	if !updated.Equal(created) {
+		return created, updated
+	}
+	now := time.Now()
+	return now, now
 }
 
 // handleListConversations returns the caller's inbox, most-recently-active first.
