@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,22 +26,26 @@ const maxMessageLen = 5000
 type startConversationRequest struct {
 	RecipientID       string `json:"recipient_id"`
 	RecipientUsername string `json:"recipient_username"`
-	// RecipientIDs names several people at once: two or more others make a
-	// group. Title is the group's optional name.
-	RecipientIDs []string `json:"recipient_ids"`
-	Title        string   `json:"title"`
-	Encrypted    bool     `json:"encrypted"`
+	// RecipientIDs and RecipientUsernames name several people at once, by id,
+	// by username, or some of each: two or more others make a group. Title is
+	// the group's optional name.
+	RecipientIDs       []string `json:"recipient_ids"`
+	RecipientUsernames []string `json:"recipient_usernames"`
+	Title              string   `json:"title"`
+	Encrypted          bool     `json:"encrypted"`
 }
 
 func (r startConversationRequest) Validate() []FieldError {
 	id := strings.TrimSpace(r.RecipientID)
 	username := strings.TrimSpace(r.RecipientUsername)
-	if len(r.RecipientIDs) > 0 {
+	if several := len(r.RecipientIDs) + len(r.RecipientUsernames); several > 0 {
 		switch {
 		case id != "" || username != "":
-			return []FieldError{{Field: "recipient_ids", Message: "provide only one of recipient_id, recipient_username or recipient_ids"}}
-		case len(r.RecipientIDs) > messaging.MaxGroupMembers-1:
+			return []FieldError{{Field: "recipient_ids", Message: "name one person with recipient_id or recipient_username, or several with recipient_ids and recipient_usernames, not both"}}
+		case several > messaging.MaxGroupMembers-1:
 			return []FieldError{{Field: "recipient_ids", Message: "a group holds at most 20 people, you included"}}
+		case slices.ContainsFunc(r.RecipientUsernames, func(u string) bool { return strings.TrimSpace(u) == "" }):
+			return []FieldError{{Field: "recipient_usernames", Message: "every entry must be a username"}}
 		case utf8.RuneCountInString(strings.TrimSpace(r.Title)) > messaging.MaxGroupTitleLength:
 			return []FieldError{{Field: "title", Message: "must be at most 80 characters"}}
 		}
@@ -277,10 +282,24 @@ func (s *Server) handleStartConversation(c *echo.Context) error {
 	}
 	// Several people named at once: two or more others make a group, always a
 	// new one. One other is the pair, found or made as below.
-	if len(in.RecipientIDs) > 0 {
+	if len(in.RecipientIDs)+len(in.RecipientUsernames) > 0 {
 		others, verr := distinctOthers(userID, in.RecipientIDs)
 		if verr != nil {
 			return verr
+		}
+		// Usernames resolve exactly as recipient_username does: an unknown or
+		// deactivated one is the same 404 as an unknown id.
+		for _, uname := range in.RecipientUsernames {
+			id, rerr := s.messagingsvc.ResolveRecipientUsername(c.Request().Context(), uname)
+			if rerr != nil {
+				if errors.Is(rerr, messaging.ErrRecipientNotFound) {
+					return echo.NewHTTPError(http.StatusNotFound, "recipient not found")
+				}
+				return rerr
+			}
+			if id != userID && !slices.Contains(others, id) {
+				others = append(others, id)
+			}
 		}
 		switch len(others) {
 		case 0:
