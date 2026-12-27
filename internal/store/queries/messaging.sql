@@ -23,6 +23,21 @@ INSERT INTO conversation_participants (conversation_id, user_id)
 VALUES ($1, $2)
 ON CONFLICT (conversation_id, user_id) DO NOTHING;
 
+-- name: AddGroupMemberCaughtUp :exec
+-- Add someone to a group that already has a history. They can read all of it,
+-- but none of it was sent to them, so they start with both read watermarks at
+-- the present: nothing from before they joined counts as unread. Idempotent,
+-- like AddConversationParticipant.
+INSERT INTO conversation_participants (conversation_id, user_id, last_read_at, last_read_message_id)
+VALUES (
+    sqlc.arg('conversation_id'), sqlc.arg('user_id'), now(),
+    (SELECT m.id FROM messages m
+     WHERE m.conversation_id = sqlc.arg('conversation_id')
+     ORDER BY m.created_at DESC, m.id DESC
+     LIMIT 1)
+)
+ON CONFLICT (conversation_id, user_id) DO NOTHING;
+
 -- name: IsConversationParticipant :one
 SELECT EXISTS (
     SELECT 1 FROM conversation_participants
