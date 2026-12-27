@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -469,6 +470,13 @@ func (f *notifFakeRepo) BumpUnreadMessageNotification(_ context.Context, a sqlcg
 		}
 	}
 	return 0, nil
+}
+
+func (f *notifFakeRepo) DeleteConversationMessageNotifications(_ context.Context, a sqlcgen.DeleteConversationMessageNotificationsParams) error {
+	f.notifs = slices.DeleteFunc(f.notifs, func(n sqlcgen.Notification) bool {
+		return n.UserID == a.UserID && n.ConversationID == a.ConversationID && n.Type == "message"
+	})
+	return nil
 }
 
 func (f *notifFakeRepo) MarkConversationNotificationsRead(_ context.Context, a sqlcgen.MarkConversationNotificationsReadParams) error {

@@ -283,6 +283,24 @@ func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotification
 	return i, err
 }
 
+const deleteConversationMessageNotifications = `-- name: DeleteConversationMessageNotifications :exec
+DELETE FROM notifications
+WHERE user_id = $1 AND conversation_id = $2 AND type = 'message'
+`
+
+type DeleteConversationMessageNotificationsParams struct {
+	UserID         uuid.UUID   `json:"user_id"`
+	ConversationID pgtype.UUID `json:"conversation_id"`
+}
+
+// Someone who leaves a group, or is removed from it, can no longer open it.
+// Its message notifications go with their membership, read or not: one left
+// behind keeps the bell counting and leads to "conversation not found".
+func (q *Queries) DeleteConversationMessageNotifications(ctx context.Context, arg DeleteConversationMessageNotificationsParams) error {
+	_, err := q.db.Exec(ctx, deleteConversationMessageNotifications, arg.UserID, arg.ConversationID)
+	return err
+}
+
 const followNotificationRecipient = `-- name: FollowNotificationRecipient :one
 SELECT ch.owner_id AS recipient_id
 FROM channels ch

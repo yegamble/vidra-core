@@ -369,6 +369,13 @@ UPDATE notifications
 SET read_at = now()
 WHERE user_id = $1 AND conversation_id = $2 AND type = 'message' AND read_at IS NULL;
 
+-- name: DeleteConversationMessageNotifications :exec
+-- Someone who leaves a group, or is removed from it, can no longer open it.
+-- Its message notifications go with their membership, read or not: one left
+-- behind keeps the bell counting and leads to "conversation not found".
+DELETE FROM notifications
+WHERE user_id = $1 AND conversation_id = $2 AND type = 'message';
+
 -- name: CommentReplyRecipient :one
 -- Who should be told that a comment is a REPLY to their comment — the parent
 -- author, resolved with every exclusion applied IN SQL (the 0101/0103 idiom:

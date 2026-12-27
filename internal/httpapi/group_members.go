@@ -166,6 +166,14 @@ func (s *Server) handleRemoveConversationMember(c *echo.Context) error {
 		}
 		return err
 	}
+	// They can no longer open the group, so its message notifications go with
+	// the membership. Best-effort: they are already out, and a failure here
+	// must not turn a completed leave or removal into an error.
+	if s.notifsvc != nil {
+		if nerr := s.notifsvc.ForgetConversation(c.Request().Context(), targetID, convID); nerr != nil {
+			s.logger.WarnContext(c.Request().Context(), "drop message notifications failed", "error", nerr, "conversation_id", convID)
+		}
+	}
 	s.auditEvent(c, audit.Event{
 		Action: action, Result: observability.ResultSuccess, ActorID: userID.String(),
 		ResourceType: "conversation", ResourceID: convID.String(),
