@@ -77,7 +77,10 @@ func TestTransferInstanceOwnerIsOneAtomicSwap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: seedOwnerTransferUsers' cleanups run after this function
+	// returns, and a pool already closed by then left every seeded account —
+	// the marked owner among them — in the shared database.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	owner, admins, plain := seedOwnerTransferUsers(t, st, 2)
 
@@ -153,7 +156,10 @@ func TestConcurrentOwnerTransfersCannotBothWin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: seedOwnerTransferUsers' cleanups run after this function
+	// returns, and a pool already closed by then left every seeded account —
+	// the marked owner among them — in the shared database.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	_, admins, _ := seedOwnerTransferUsers(t, st, 2)
 

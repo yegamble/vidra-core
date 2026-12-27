@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -29,8 +30,30 @@ func TestOwnerClaimTokenLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: the cleanups below run after this function returns, and a
+	// pool already closed by then left the claimed owner in the shared database.
+	t.Cleanup(st.Close)
 	q := st.Queries()
+
+	// users_single_owner_idx allows one owner in the whole table, so an owner
+	// this test did not create — another test's, or the developer's own claimed
+	// local instance — turns every claim below into a unique violation. Take
+	// the marker off for the duration and put it back afterwards.
+	parked, err := st.Pool.Query(ctx, `UPDATE users SET is_owner = FALSE WHERE is_owner RETURNING id`)
+	if err != nil {
+		t.Fatalf("park existing owner marker: %v", err)
+	}
+	strayOwners, err := pgx.CollectRows(parked, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		t.Fatalf("park existing owner marker: %v", err)
+	}
+	t.Cleanup(func() {
+		for _, id := range strayOwners {
+			if _, err := st.Pool.Exec(context.Background(), `UPDATE users SET is_owner = TRUE WHERE id = $1`, id); err != nil {
+				t.Errorf("restore the owner marker on %s: %v", id, err)
+			}
+		}
+	})
 
 	suffix := time.Now().UnixNano()
 	t.Cleanup(func() {
