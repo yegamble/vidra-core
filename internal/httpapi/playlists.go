@@ -208,7 +208,7 @@ func (s *Server) handleListMyPlaylists(c *echo.Context) error {
 // also sees their own unlisted/private ones; paginated like every list here.
 func (s *Server) handleListChannelPlaylists(c *echo.Context) error {
 	ctx := c.Request().Context()
-	ch, err := s.channelsvc.GetByHandle(ctx, c.Param("handle"))
+	ch, err := s.visibleChannel(c)
 	if err != nil {
 		return channelError(err)
 	}

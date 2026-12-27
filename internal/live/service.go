@@ -303,6 +303,9 @@ type Stream struct {
 	OwnerID            uuid.UUID
 	ChannelHandle      string
 	ChannelDisplayName string
+	// OwnerHidden: the owner is banned or closed, so only they and staff see the
+	// stream. OwnerBarred: that or suspended, so nothing new is published.
+	OwnerHidden, OwnerBarred bool
 
 	// Termination (migration 0141). Set when a moderator — or the owner — ended
 	// the broadcast rather than the publisher simply disconnecting; cleared on
@@ -450,6 +453,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (Stream, error) {
 		Privacy: r.Privacy, State: r.State, Permanent: r.Permanent, ReplayEnabled: r.ReplayEnabled,
 		StartedAt: pgconv.TimeOrNil(r.StartedAt), ScheduledStartAt: pgconv.TimeOrNil(r.ScheduledStartAt), CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		OwnerID: r.OwnerID, ChannelHandle: r.ChannelHandle, ChannelDisplayName: r.ChannelDisplayName,
+		OwnerHidden: r.OwnerHidden, OwnerBarred: r.OwnerBarred,
 	}
 	applyTermination(&st, r.TerminatedAt, r.TerminatedBy, r.TerminationReasonCode, r.TerminationReason)
 	return st, nil
@@ -761,6 +765,10 @@ func (s *Service) RunReplay(ctx context.Context, streamID uuid.UUID) {
 	if !st.ReplayEnabled {
 		return // opt-in only
 	}
+	if st.OwnerBarred {
+		s.logger.InfoContext(ctx, "live replay skipped: the owner is not in good standing", "stream_id", streamID.String())
+		return
+	}
 
 	rc, filename, err := s.recordings.OpenRecording(streamID)
 	if errors.Is(err, ErrNoRecording) {
@@ -887,20 +895,23 @@ func (s *Service) audit(ctx context.Context, streamID uuid.UUID, result, reason 
 // while the publisher holds the socket, and the drop is what closes it.
 func (s *Service) SweepOverdueLive(ctx context.Context) (int, error) {
 	maxSecs := s.maxDurationSecs()
-	if maxSecs <= 0 {
-		return 0, nil
+	// No limit is a NULL cutoff, not an early return: the sweep is also what
+	// takes a banned or suspended owner off the air, however the ban was made.
+	cutoff := pgtype.Timestamptz{}
+	if maxSecs > 0 {
+		cutoff = pgtype.Timestamptz{Time: s.now().Add(-time.Duration(maxSecs) * time.Second), Valid: true}
 	}
-	cutoff := s.now().Add(-time.Duration(maxSecs) * time.Second)
-	rows, err := s.repo.ListOverdueLiveStreams(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true})
+	rows, err := s.repo.ListOverdueLiveStreams(ctx, cutoff)
 	if err != nil {
 		return 0, err
 	}
 	closed := 0
 	for _, r := range rows {
-		res, terr := s.Terminate(ctx, r.ID, TerminateInput{
-			Source:     SourceSystem,
-			ReasonCode: SystemReasonMaxDuration,
-		})
+		reason := SystemReasonMaxDuration
+		if r.OwnerBarred {
+			reason = SystemReasonOwnerBarred
+		}
+		res, terr := s.Terminate(ctx, r.ID, TerminateInput{Source: SourceSystem, ReasonCode: reason})
 		if terr != nil {
 			// ErrNotLive is a race, not a failure: the stop hook or a moderator
 			// got there between the list and this call, and the session is off
@@ -911,8 +922,8 @@ func (s *Service) SweepOverdueLive(ctx context.Context) (int, error) {
 			continue
 		}
 		closed++
-		s.logger.InfoContext(ctx, "live duration watchdog force-closed an over-limit session",
-			"stream_id", r.ID.String(), "max_duration_secs", maxSecs,
+		s.logger.InfoContext(ctx, "live watchdog force-closed a session",
+			"stream_id", r.ID.String(), "reason", reason, "max_duration_secs", maxSecs,
 			"publisher_dropped", res.PublisherDropped, "key_rotated", res.KeyRotated)
 	}
 	return closed, nil

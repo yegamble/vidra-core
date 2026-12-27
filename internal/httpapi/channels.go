@@ -390,7 +390,7 @@ func channelError(err error) error {
 func (s *Server) handleGetChannel(c *echo.Context) error {
 	ctx := c.Request().Context()
 	handle := c.Param("handle")
-	ch, err := s.channelsvc.GetByHandle(ctx, handle)
+	ch, err := s.visibleChannel(c)
 	if err != nil {
 		if errors.Is(err, channel.ErrNotFound) {
 			// Migration 0142's HUMAN promise. A channel renamed out of a

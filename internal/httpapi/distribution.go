@@ -442,7 +442,7 @@ func (s *Server) handleOEmbed(c *echo.Context) error {
 		}
 		return err
 	}
-	if v.State != "published" {
+	if v.State != "published" || ownerHidden(c, v.OwnerInactive, v.OwnerID) {
 		return echo.NewHTTPError(http.StatusNotFound, "no video matches the url")
 	}
 	// A moderator block hides a video everywhere, and this is a public surface.

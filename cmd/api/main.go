@@ -3780,7 +3780,7 @@ func runLiveDurationWatchdog(ctx context.Context, logger *slog.Logger, svc *live
 		Leader:   leader,
 		Passes: []jobloop.Pass{{
 			FailMsg: "live duration watchdog sweep failed",
-			DoneMsg: "live duration watchdog force-closed over-limit sessions",
+			DoneMsg: "live watchdog force-closed sessions",
 			Run: func(ctx context.Context, _ time.Time) (int, error) {
 				return svc.SweepOverdueLive(ctx)
 			},

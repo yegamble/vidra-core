@@ -554,6 +554,7 @@ func (f *videoFakeRepo) GetVideoByID(_ context.Context, id uuid.UUID) (sqlcgen.G
 	// the owning channel's identity and the uploader's display name.
 	v.ChannelHandle, v.ChannelDisplayName = f.channelInfo(v.ChannelID)
 	v.AuthorDisplayName = f.authorName(v.ChannelID)
+	v.OwnerInactive = f.channels.users.closed(f.channelOwner(v.ChannelID))
 	return v, nil
 }
 

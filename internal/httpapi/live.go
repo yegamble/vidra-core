@@ -495,7 +495,7 @@ func (s *Server) handleGetLiveStream(c *echo.Context) error {
 		return err
 	}
 	stream, err := s.livesvc.Get(c.Request().Context(), id)
-	if err != nil {
+	if err != nil || ownerHidden(c, stream.OwnerHidden, stream.OwnerID) {
 		return echo.NewHTTPError(http.StatusNotFound, "live stream not found")
 	}
 	if stream.Privacy == "private" {

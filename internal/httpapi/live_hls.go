@@ -82,6 +82,9 @@ func (s *Server) liveStreamForHLS(c *echo.Context, id uuid.UUID) (live.Stream, e
 	if err != nil {
 		return live.Stream{}, notFound
 	}
+	if ownerHidden(c, stream.OwnerHidden, stream.OwnerID) {
+		return live.Stream{}, notFound
+	}
 	if liveStreamRequiresPlaybackToken(stream) && !s.liveViewerAuthorized(c, stream) {
 		return live.Stream{}, notFound
 	}

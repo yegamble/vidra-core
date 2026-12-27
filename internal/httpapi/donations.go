@@ -233,7 +233,7 @@ func (s *Server) handleListUserDonationAddresses(c *echo.Context) error {
 // addresses, resolved by handle. No auth required.
 func (s *Server) handleListChannelDonationAddresses(c *echo.Context) error {
 	ctx := c.Request().Context()
-	ch, err := s.channelsvc.GetByHandle(ctx, c.Param("handle"))
+	ch, err := s.visibleChannel(c)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "channel not found")
 	}
