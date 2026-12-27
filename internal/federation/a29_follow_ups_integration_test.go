@@ -20,12 +20,19 @@ import (
 	"github.com/vidra/vidra-core/internal/federation"
 	"github.com/vidra/vidra-core/internal/store"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
+	"github.com/vidra/vidra-core/internal/store/storetest"
 )
 
 // integrationStore is integrationQueries plus the pool, for the handful of
 // assertions that read a delivery row's state directly — there is no query for
 // "show me this exact payload's row" and inventing one for a test would put a
 // test-only query in the production surface.
+//
+// Its federation_deliveries is a queue of its own (storetest.PrivateDeliveryQueue).
+// DrainDeliveries claims the oldest due rows in the whole table, so on the
+// shared one whatever other tests had left queued came first: a drain of 50 or
+// 100 stopped short of the rows the test had just enqueued, and attempted the
+// strangers' deliveries instead.
 func integrationStore(t *testing.T) (context.Context, *store.Store) {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
@@ -34,7 +41,7 @@ func integrationStore(t *testing.T) (context.Context, *store.Store) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
-	st, err := store.New(ctx, dsn)
+	st, err := store.New(ctx, storetest.PrivateDeliveryQueue(t, dsn))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

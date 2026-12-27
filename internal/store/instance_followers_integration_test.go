@@ -132,16 +132,10 @@ func TestInstanceFollowerStaffNoticeIsOneUnreadPerAdmin(t *testing.T) {
 func TestDeliveryQueueCarriesTheInstanceSigner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	st, err := New(ctx, dsn(t))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	defer st.Close()
-	q := st.Queries()
+	// On a queue of its own: the claim takes the oldest due rows in the whole
+	// table, and on the shared one it leased everything other tests had queued.
+	q := privateDeliveryQueue(t).Queries()
 	inbox := "https://pt-" + uuid.NewString()[:8] + ".example/inbox"
-	t.Cleanup(func() {
-		_, _ = st.Pool.Exec(context.Background(), `DELETE FROM federation_deliveries WHERE inbox_url = $1`, inbox)
-	})
 	if err := q.EnqueueDelivery(ctx, sqlcgen.EnqueueDeliveryParams{InboxUrl: inbox, Payload: []byte(`{}`), SigningInstanceActor: true}); err != nil {
 		t.Fatal(err)
 	}

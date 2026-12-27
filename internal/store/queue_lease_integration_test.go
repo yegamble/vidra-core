@@ -31,6 +31,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
+	"github.com/vidra/vidra-core/internal/store/storetest"
 )
 
 // leaseStore opens the shared integration database.
@@ -39,6 +40,21 @@ func leaseStore(t *testing.T) *Store {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	st, err := New(ctx, dsn(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(st.Close)
+	return st
+}
+
+// privateDeliveryQueue is leaseStore on a federation_deliveries of its own
+// (storetest.PrivateDeliveryQueue), where the rows a test seeds are the only
+// due ones its claims can see.
+func privateDeliveryQueue(t *testing.T) *Store {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st, err := New(ctx, storetest.PrivateDeliveryQueue(t, dsn(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -84,21 +100,22 @@ func assertDisjoint[T comparable](t *testing.T, queue string, a, b []T) {
 // TestFederationDeliveryClaimIsExclusive is the sharpest of the three: a
 // duplicate delivery is visible to every remote server that receives it.
 func TestFederationDeliveryClaimIsExclusive(t *testing.T) {
-	st := leaseStore(t)
+	st := privateDeliveryQueue(t)
 	q := st.Queries()
 	ctx := context.Background()
 
-	inbox := "https://remote.example/inbox/" + uuid.NewString()
-	for range 6 {
-		if err := q.EnqueueDelivery(ctx, sqlcgen.EnqueueDeliveryParams{
-			InboxUrl: inbox,
-			Payload:  []byte(`{"type":"Create"}`),
-		}); err != nil {
-			t.Fatalf("EnqueueDelivery: %v", err)
+	const seeded = 6
+	enqueue := func() {
+		t.Helper()
+		for range seeded {
+			if err := q.EnqueueDelivery(ctx, sqlcgen.EnqueueDeliveryParams{
+				InboxUrl: "https://remote.example/inbox",
+				Payload:  []byte(`{"type":"Create"}`),
+			}); err != nil {
+				t.Fatalf("EnqueueDelivery: %v", err)
+			}
 		}
 	}
-	t.Cleanup(func() { _, _ = st.Pool.Exec(ctx, `DELETE FROM federation_deliveries WHERE inbox_url = $1`, inbox) })
-
 	claim := func(ctx context.Context) ([]uuid.UUID, error) {
 		rows, err := q.ClaimDueDeliveries(ctx, sqlcgen.ClaimDueDeliveriesParams{
 			BatchSize: 10, LeaseSeconds: 300,
@@ -108,20 +125,75 @@ func TestFederationDeliveryClaimIsExclusive(t *testing.T) {
 		}
 		ids := make([]uuid.UUID, 0, len(rows))
 		for _, r := range rows {
-			if r.InboxUrl == inbox {
-				ids = append(ids, r.ID)
-			}
+			ids = append(ids, r.ID)
 		}
 		return ids, nil
 	}
+
+	// First with the overlap FORCED. Two goroutines often finish one after the
+	// other, and then the second sees the first's committed lease and takes
+	// nothing whether or not the claim locks anything: with FOR UPDATE SKIP
+	// LOCKED deleted from the query, the race further down still passed about
+	// half its runs. So one claimer is held open mid-transaction, on its own
+	// connection, and a second claims against it on a deadline: a claim that
+	// does not skip locked rows waits for the first to end, and it fires.
+	enqueue()
+	holder, err := st.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire holder connection: %v", err)
+	}
+	defer holder.Release()
+	tx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	const heldBatch = 3
+	heldRows, err := q.WithTx(tx).ClaimDueDeliveries(ctx, sqlcgen.ClaimDueDeliveriesParams{
+		BatchSize: heldBatch, LeaseSeconds: 300,
+	})
+	if err != nil {
+		t.Fatalf("held claim: %v", err)
+	}
+	held := make([]uuid.UUID, 0, len(heldRows))
+	for _, r := range heldRows {
+		held = append(held, r.ID)
+	}
+	if len(held) != heldBatch {
+		t.Fatalf("held claim got %d deliveries, want %d", len(held), heldBatch)
+	}
+	overlapCtx, cancelOverlap := context.WithTimeout(ctx, 5*time.Second)
+	rest, err := claim(overlapCtx)
+	cancelOverlap()
+	if err != nil {
+		t.Fatalf("a claim overlapping another did not step over the rows it holds — it waited for them and "+
+			"hit its deadline (this is what a claim without FOR UPDATE SKIP LOCKED does; released, it would "+
+			"go on to deliver the same activities a second time): %v", err)
+	}
+	assertDisjoint(t, "federation_deliveries (overlapping)", held, rest)
+	if len(rest) != seeded-heldBatch {
+		t.Fatalf("the overlapping claim was handed %d deliveries, want the %d the first claimer left",
+			len(rest), seeded-heldBatch)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit held claim: %v", err)
+	}
+
+	// Then unforced, as two workers would meet: a second batch, two claims fired
+	// together. The first batch is leased by now, so these are the only due rows
+	// and the count is exact — one neither claimer got is a delivery nobody sends.
+	enqueue()
 	a, b := claimRace(t, claim)
 	assertDisjoint(t, "federation_deliveries", a, b)
+	if got := len(a) + len(b); got != seeded {
+		t.Errorf("the two claimers were handed %d deliveries between them, want all %d", got, seeded)
+	}
 
-	// And the lease actually holds: an immediate third claim sees nothing of
-	// ours, because every row's next_attempt_at was pushed forward.
+	// And the lease actually holds: an immediate further claim sees nothing,
+	// because every row's next_attempt_at was pushed forward.
 	again, err := claim(ctx)
 	if err != nil {
-		t.Fatalf("third claim: %v", err)
+		t.Fatalf("claim after leasing: %v", err)
 	}
 	if len(again) != 0 {
 		t.Errorf("a claim immediately after leasing returned %d rows; the lease is not holding", len(again))
@@ -222,27 +294,15 @@ func TestSearchOutboxClaimIsExclusive(t *testing.T) {
 // next_attempt_at eventually elapses, and it becomes due again on its own. No
 // boot-time sweep, and no assumption about which other instances are alive.
 func TestExpiredLeaseBecomesClaimableAgain(t *testing.T) {
-	st := leaseStore(t)
+	st := privateDeliveryQueue(t)
 	q := st.Queries()
 	ctx := context.Background()
 
-	inbox := "https://remote.example/inbox/" + uuid.NewString()
 	if err := q.EnqueueDelivery(ctx, sqlcgen.EnqueueDeliveryParams{
-		InboxUrl: inbox,
+		InboxUrl: "https://remote.example/inbox",
 		Payload:  []byte(`{"type":"Create"}`),
 	}); err != nil {
 		t.Fatalf("EnqueueDelivery: %v", err)
-	}
-	t.Cleanup(func() { _, _ = st.Pool.Exec(ctx, `DELETE FROM federation_deliveries WHERE inbox_url = $1`, inbox) })
-
-	mine := func(rows []sqlcgen.ClaimDueDeliveriesRow) int {
-		n := 0
-		for _, r := range rows {
-			if r.InboxUrl == inbox {
-				n++
-			}
-		}
-		return n
 	}
 
 	// A one-second lease stands in for a worker that claimed and then died.
@@ -250,15 +310,15 @@ func TestExpiredLeaseBecomesClaimableAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
-	if mine(rows) != 1 {
-		t.Fatalf("first claim got %d of our rows, want 1", mine(rows))
+	if len(rows) != 1 {
+		t.Fatalf("first claim got %d rows, want the one delivery", len(rows))
 	}
 	// Immediately: still leased.
 	rows, err = q.ClaimDueDeliveries(ctx, sqlcgen.ClaimDueDeliveriesParams{BatchSize: 10, LeaseSeconds: 300})
 	if err != nil {
 		t.Fatalf("second claim: %v", err)
 	}
-	if mine(rows) != 0 {
+	if len(rows) != 0 {
 		t.Fatalf("the row was re-claimed while its lease was live")
 	}
 	// After the lease elapses: due again, with no sweeper involved.
@@ -267,7 +327,7 @@ func TestExpiredLeaseBecomesClaimableAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("third claim: %v", err)
 	}
-	if mine(rows) != 1 {
+	if len(rows) != 1 {
 		t.Fatalf("the row did not become claimable after its lease expired; a crashed worker would strand it")
 	}
 }
@@ -325,18 +385,16 @@ func TestClaimReturnOrderIsATotalOrder(t *testing.T) {
 
 	const seeded = 8
 
-	// --- federation_deliveries ---
-	inbox := "https://remote.example/inbox/" + uuid.NewString()
-	t.Cleanup(func() { _, _ = st.Pool.Exec(ctx, `DELETE FROM federation_deliveries WHERE inbox_url = $1`, inbox) })
-
-	tx, err := st.Pool.Begin(ctx)
+	// --- federation_deliveries, on a queue of its own: the seeded rows, no others.
+	dst := privateDeliveryQueue(t)
+	tx, err := dst.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	for range seeded {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO federation_deliveries (inbox_url, payload) VALUES ($1, $2)`,
-			inbox, []byte(`{"type":"Create"}`),
+			"https://remote.example/inbox", []byte(`{"type":"Create"}`),
 		); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatalf("enqueue delivery in tx: %v", err)
@@ -345,26 +403,19 @@ func TestClaimReturnOrderIsATotalOrder(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit deliveries: %v", err)
 	}
-	assertTiedCreatedAt(t, st,
-		`SELECT count(DISTINCT created_at) FROM federation_deliveries WHERE inbox_url = $1`, inbox)
+	assertTiedCreatedAt(t, dst,
+		`SELECT count(DISTINCT created_at) FROM federation_deliveries WHERE payload = $1`, []byte(`{"type":"Create"}`))
 
-	rows, err := q.ClaimDueDeliveries(ctx, sqlcgen.ClaimDueDeliveriesParams{BatchSize: 500, LeaseSeconds: 300})
+	rows, err := dst.Queries().ClaimDueDeliveries(ctx, sqlcgen.ClaimDueDeliveriesParams{BatchSize: 500, LeaseSeconds: 300})
 	if err != nil {
 		t.Fatalf("ClaimDueDeliveries: %v", err)
 	}
 	deliveryIDs := make([]uuid.UUID, 0, seeded)
 	for _, r := range rows {
-		if r.InboxUrl == inbox {
-			deliveryIDs = append(deliveryIDs, r.ID)
-		}
+		deliveryIDs = append(deliveryIDs, r.ID)
 	}
-	// A concurrently-running package may have claimed some of ours; a subset of
-	// an ordered sequence is still ordered, so the assertion holds either way.
-	if len(deliveryIDs) < 2 {
-		t.Fatalf("claimed %d of our %d deliveries; too few to prove an ordering", len(deliveryIDs), seeded)
-	}
-	if len(deliveryIDs) < seeded {
-		t.Logf("claimed %d of %d deliveries (a concurrent claimer took the rest)", len(deliveryIDs), seeded)
+	if len(deliveryIDs) != seeded {
+		t.Fatalf("claimed %d deliveries, want the %d seeded", len(deliveryIDs), seeded)
 	}
 	assertClaimIDsAscending(t, "federation_deliveries", deliveryIDs)
 

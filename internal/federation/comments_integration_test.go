@@ -286,7 +286,8 @@ func TestRemoteVideoModerationPersists(t *testing.T) {
 // local comment fans out through the delivery queue as a Create{Note} signed
 // by the commenter's ACCOUNT actor, verified by the remote follower's inbox.
 func TestFederatedCommentFullLoop(t *testing.T) {
-	ctx, q := integrationQueries(t)
+	ctx, st := integrationStore(t) // drains: needs the delivery queue to itself
+	q := st.Queries()
 	suf := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	u := seedUser(t, ctx, q, suf)
 	publishFixtureProfile(t, ctx, q, u.ID)
