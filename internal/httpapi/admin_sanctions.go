@@ -136,12 +136,12 @@ func (s *Server) handleCreateSanction(c *echo.Context) error {
 		" note_len=" + strconv.Itoa(utf8.RuneCountInString(res.Sanction.InternalNote))
 	if in.DurationSeconds != nil {
 		reason += " duration_seconds=" + strconv.FormatInt(*in.DurationSeconds, 10) +
-			" hide_content=" + strconv.FormatBool(in.HideContent)
+			" hide_content=" + strconv.FormatBool(res.Sanction.HideContent)
 	}
 	s.finishSanction(c, observability.ActionAdminUserSanction, callerID, res, reason)
 	if in.Kind != admin.SanctionNote {
 		s.notifySanction(c, res.User, auth.SanctionNotice{
-			Kind: in.Kind, Reason: res.Sanction.Reason, Until: res.Sanction.EndsAt.Time, ContentHidden: in.HideContent,
+			Kind: in.Kind, Reason: res.Sanction.Reason, Until: res.Sanction.EndsAt.Time, ContentHidden: res.Sanction.HideContent,
 		})
 	}
 	return c.NoContent(http.StatusNoContent)

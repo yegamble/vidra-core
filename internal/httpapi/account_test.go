@@ -875,5 +875,3 @@ func TestUserExportQuotaCap(t *testing.T) {
 
 // RenewAccountExportLease is the lease heartbeat; the fake has no leases to keep.
 func (*accountFakeRepo) RenewAccountExportLease(_ context.Context, _ uuid.UUID) error { return nil }
-
-func (f *accountFakeRepo) DeleteAccountSanctions(context.Context, uuid.UUID) error { return nil }

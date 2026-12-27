@@ -244,9 +244,14 @@ RETURNING id, username, email, password_hash, role, email_verified, is_active, c
 -- Guarded on deleted_at IS NULL so it runs at most once (0 rows = already
 -- deleted / unknown id). The self-deactivation marker (0198) goes in the same
 -- statement; reactivation also refuses any row with deleted_at set, so the
--- marker is never what keeps a tombstone shut.
+-- marker is never what keeps a tombstone shut. The enforcement history goes with
+-- it for the reason above and one more: those rows keep a suspended account out,
+-- so they may only go once it can no longer sign in, and a separate step after
+-- this one could never be retried.
 WITH cleared AS (
     DELETE FROM user_self_deactivations WHERE user_id = sqlc.arg('id')
+), sanctions AS (
+    DELETE FROM account_sanctions WHERE user_id = sqlc.arg('id')
 )
 UPDATE users
 SET username      = sqlc.arg('username'),
@@ -258,7 +263,7 @@ SET username      = sqlc.arg('username'),
     is_active     = FALSE,
     deleted_at    = now(),
     updated_at    = now()
-WHERE id = sqlc.arg('id') AND deleted_at IS NULL;
+WHERE users.id = sqlc.arg('id') AND users.deleted_at IS NULL;
 
 -- name: SearchPublicAccounts :many
 -- Account search (GET /api/v1/search/accounts), backed by core's own Postgres:
@@ -335,10 +340,14 @@ WHERE u.is_active = TRUE
 -- is deliberately narrow: role='admin' AND is_active AND not a tombstone —
 -- exactly the set that can hold a session and reach an admin route. A deactivated
 -- admin cannot sign in, and a tombstoned one cannot authenticate at all, so
--- neither counts as the safety net the last-admin guard is protecting.
+-- neither counts as the safety net the last-admin guard is protecting. Nor does
+-- a suspended one (an import can still give a suspended account the role).
 SELECT count(*)::bigint
-FROM users
-WHERE role = 'admin' AND is_active AND deleted_at IS NULL;
+FROM users u
+WHERE u.role = 'admin' AND u.is_active AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                  WHERE x.user_id = u.id AND x.kind = 'suspension'
+                    AND x.lifted_at IS NULL AND x.ends_at > now());
 
 -- name: CountOwnersAndActiveAdmins :one
 -- The two numbers `vidra doctor` needs to say whether this instance's

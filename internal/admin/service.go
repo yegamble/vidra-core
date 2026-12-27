@@ -343,7 +343,8 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 }
 
 // checkUpdate runs every guard on an admin edit against the row the edit has
-// already locked, so a ban or closure that commits first is seen, not undone.
+// already locked, so they judge the account as it is now. It cannot tell a stale
+// is_active=true from a deliberate unban: whoever may lift a ban still can.
 func (s *Service) checkUpdate(ctx context.Context, repo Repository, callerID uuid.UUID, target sqlcgen.User, in UpdateUserInput) error {
 	if in.ActorRole == RoleModerator {
 		onlyBan := in.Role == nil && in.EmailVerified == nil && in.BypassQuarantine == nil && !in.SetStorageQuota && !in.SetDailyQuota
@@ -386,7 +387,7 @@ func (s *Service) checkUpdate(ctx context.Context, repo Repository, callerID uui
 		return ErrOwnerProtected
 	}
 	if demoting || deactivating {
-		if err := s.ensureAdminRemains(ctx, target); err != nil {
+		if err := ensureAdminRemains(ctx, repo, target); err != nil {
 			return err
 		}
 	}
@@ -428,11 +429,11 @@ func (s *Service) checkUpdate(ctx context.Context, repo Repository, callerID uui
 // So the real fix is a transaction seam (or an advisory lock) threaded through
 // admin, auth and account together, which is a structural change, not a
 // surgical one. Recorded, not half-built.
-func (s *Service) ensureAdminRemains(ctx context.Context, target sqlcgen.User) error {
+func ensureAdminRemains(ctx context.Context, repo Repository, target sqlcgen.User) error {
 	if target.Role != RoleAdmin || !target.IsActive || target.DeletedAt.Valid {
 		return nil
 	}
-	n, err := s.repo.CountActiveAdmins(ctx)
+	n, err := repo.CountActiveAdmins(ctx)
 	if err != nil {
 		return err
 	}
@@ -452,7 +453,7 @@ func (s *Service) CheckAdminRemoval(ctx context.Context, targetID uuid.UUID) err
 	if err != nil {
 		return nil
 	}
-	return s.ensureAdminRemains(ctx, target)
+	return ensureAdminRemains(ctx, s.repo, target)
 }
 
 // CheckDelete is the pre-flight for an admin hard-deleting another account
@@ -472,7 +473,7 @@ func (s *Service) CheckDelete(ctx context.Context, callerID, targetID uuid.UUID)
 	if target.IsOwner && callerID != targetID {
 		return ErrOwnerProtected
 	}
-	return s.ensureAdminRemains(ctx, target)
+	return ensureAdminRemains(ctx, s.repo, target)
 }
 
 // DailyOverride returns an account's per-user daily quota override (nil = the

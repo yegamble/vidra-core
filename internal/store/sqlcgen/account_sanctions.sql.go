@@ -77,16 +77,6 @@ func (q *Queries) CreateAccountSanction(ctx context.Context, arg CreateAccountSa
 	return i, err
 }
 
-const deleteAccountSanctions = `-- name: DeleteAccountSanctions :exec
-DELETE FROM account_sanctions WHERE user_id = $1
-`
-
-// Account erasure: the reasons and notes are staff prose about a person.
-func (q *Queries) DeleteAccountSanctions(ctx context.Context, userID uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteAccountSanctions, userID)
-	return err
-}
-
 const expireSuspension = `-- name: ExpireSuspension :one
 WITH closed AS (
     UPDATE account_sanctions
@@ -257,11 +247,13 @@ func (q *Queries) ListExpiredSuspensionUsers(ctx context.Context) ([]uuid.UUID, 
 }
 
 const lockUserForSanction = `-- name: LockUserForSanction :one
-SELECT id FROM users WHERE id = $1 FOR UPDATE
+SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE
 `
 
 // Every writer of is_active takes this row lock first, so sanction writes and
 // the expiry below serialise instead of overtaking each other.
+// NO KEY: rows that merely name this user (created_by, banned_by) must not wait
+// on it, or two admins acting on each other would deadlock.
 func (q *Queries) LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, lockUserForSanction, id)
 	var id_2 uuid.UUID

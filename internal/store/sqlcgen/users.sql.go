@@ -85,6 +85,8 @@ func (q *Queries) AdminUpdateUser(ctx context.Context, arg AdminUpdateUserParams
 const anonymizeDeletedUser = `-- name: AnonymizeDeletedUser :execrows
 WITH cleared AS (
     DELETE FROM user_self_deactivations WHERE user_id = $3
+), sanctions AS (
+    DELETE FROM account_sanctions WHERE user_id = $3
 )
 UPDATE users
 SET username      = $1,
@@ -96,7 +98,7 @@ SET username      = $1,
     is_active     = FALSE,
     deleted_at    = now(),
     updated_at    = now()
-WHERE id = $3 AND deleted_at IS NULL
+WHERE users.id = $3 AND users.deleted_at IS NULL
 `
 
 type AnonymizeDeletedUserParams struct {
@@ -113,7 +115,10 @@ type AnonymizeDeletedUserParams struct {
 // Guarded on deleted_at IS NULL so it runs at most once (0 rows = already
 // deleted / unknown id). The self-deactivation marker (0198) goes in the same
 // statement; reactivation also refuses any row with deleted_at set, so the
-// marker is never what keeps a tombstone shut.
+// marker is never what keeps a tombstone shut. The enforcement history goes with
+// it for the reason above and one more: those rows keep a suspended account out,
+// so they may only go once it can no longer sign in, and a separate step after
+// this one could never be retried.
 func (q *Queries) AnonymizeDeletedUser(ctx context.Context, arg AnonymizeDeletedUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, anonymizeDeletedUser, arg.Username, arg.Email, arg.ID)
 	if err != nil {
@@ -124,15 +129,19 @@ func (q *Queries) AnonymizeDeletedUser(ctx context.Context, arg AnonymizeDeleted
 
 const countActiveAdmins = `-- name: CountActiveAdmins :one
 SELECT count(*)::bigint
-FROM users
-WHERE role = 'admin' AND is_active AND deleted_at IS NULL
+FROM users u
+WHERE u.role = 'admin' AND u.is_active AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                  WHERE x.user_id = u.id AND x.kind = 'suspension'
+                    AND x.lifted_at IS NULL AND x.ends_at > now())
 `
 
 // How many accounts can still administer this instance. "Can still administer"
 // is deliberately narrow: role='admin' AND is_active AND not a tombstone —
 // exactly the set that can hold a session and reach an admin route. A deactivated
 // admin cannot sign in, and a tombstoned one cannot authenticate at all, so
-// neither counts as the safety net the last-admin guard is protecting.
+// neither counts as the safety net the last-admin guard is protecting. Nor does
+// a suspended one (an import can still give a suspended account the role).
 func (q *Queries) CountActiveAdmins(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countActiveAdmins)
 	var column_1 int64

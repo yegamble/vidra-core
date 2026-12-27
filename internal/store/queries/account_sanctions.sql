@@ -33,7 +33,9 @@ WHERE user_id = sqlc.arg('user_id') AND kind = sqlc.arg('kind') AND lifted_at IS
 -- name: LockUserForSanction :one
 -- Every writer of is_active takes this row lock first, so sanction writes and
 -- the expiry below serialise instead of overtaking each other.
-SELECT id FROM users WHERE id = $1 FOR UPDATE;
+-- NO KEY: rows that merely name this user (created_by, banned_by) must not wait
+-- on it, or two admins acting on each other would deadlock.
+SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE;
 
 -- name: ListExpiredSuspensionUsers :many
 SELECT user_id FROM account_sanctions
@@ -60,7 +62,3 @@ WITH closed AS (
     RETURNING u.id
 )
 SELECT count(*) FROM reopened;
-
--- name: DeleteAccountSanctions :exec
--- Account erasure: the reasons and notes are staff prose about a person.
-DELETE FROM account_sanctions WHERE user_id = $1;

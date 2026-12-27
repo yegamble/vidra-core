@@ -74,7 +74,6 @@ type Repository interface {
 	// DeleteUserBan: the ban reason is staff prose about a person; erasure anonymises
 	// the row in place, so the 0155 CASCADE never fires and it must go explicitly.
 	DeleteUserBan(ctx context.Context, userID uuid.UUID) error
-	DeleteAccountSanctions(ctx context.Context, userID uuid.UUID) error
 	DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) error
 	DeleteNotificationsByUser(ctx context.Context, userID uuid.UUID) error
 	DeleteNotificationPrefsByUser(ctx context.Context, userID uuid.UUID) error

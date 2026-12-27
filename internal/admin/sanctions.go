@@ -216,8 +216,11 @@ func (s *Service) LiftSuspension(ctx context.Context, callerID, targetID uuid.UU
 // their own, and never another staff member's.
 func (s *Service) Sanctions(ctx context.Context, callerID, targetID uuid.UUID, actorRole string) ([]sqlcgen.ListAccountSanctionsRow, error) {
 	target, err := s.repo.GetUserByID(ctx, targetID)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := guardSanction(callerID, target, SanctionNote, actorRole); err != nil && !errors.Is(err, ErrDeletedAccount) {
 		return nil, err

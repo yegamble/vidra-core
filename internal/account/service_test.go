@@ -1194,7 +1194,3 @@ func TestDeletePurgesFeedToken(t *testing.T) {
 		t.Errorf("feed token purges = %v, want exactly [%s]", repo.feedTokenPurged, user.ID)
 	}
 }
-
-func (f *fakeRepo) DeleteAccountSanctions(context.Context, uuid.UUID) error {
-	return f.purge("account_sanctions")
-}

@@ -194,11 +194,6 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 			// Deleted concurrently between the initial check and here.
 			return ErrNotFound
 		}
-		// Last, once the account can never sign in: these rows are what keeps a
-		// suspended account out, and the staff text in them must not outlive it.
-		if err := s.repo.DeleteAccountSanctions(ctx, userID); err != nil {
-			return fmt.Errorf("account: delete enforcement history: %w", err)
-		}
 		return nil
 	}
 	return fmt.Errorf("account: anonymize user: %w", lastErr)
