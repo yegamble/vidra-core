@@ -254,7 +254,7 @@ See [Live streaming](docs/features.md#live-streaming).
 
 ### Messaging & E2EE
 
-1:1 direct messages with block enforcement, attachments (ClamAV fail-closed,
+1:1 and group direct messages (groups of up to 20, plaintext only) with block enforcement, attachments (ClamAV fail-closed,
 Messenger-parity limits), async OpenGraph link previews, read receipts, and per-message
 delete/report. Opt-in end-to-end-encrypted conversations use client-side Olm; the
 backend is only a public-key directory + opaque envelope store and cannot decrypt,
