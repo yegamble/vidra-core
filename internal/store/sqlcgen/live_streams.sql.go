@@ -199,9 +199,16 @@ const getLiveStreamByID = `-- name: GetLiveStreamByID :one
 SELECT ls.id, ls.channel_id, ls.title, ls.description, ls.privacy, ls.state, ls.permanent,
        ls.replay_enabled, ls.started_at, ls.created_at, ls.updated_at, ls.scheduled_start_at,
        ls.terminated_at, ls.terminated_by, ls.termination_reason_code, ls.termination_reason,
-       ch.owner_id, ch.handle AS channel_handle, ch.display_name AS channel_display_name
+       ch.owner_id, ch.handle AS channel_handle, ch.display_name AS channel_display_name,
+       -- owner_hidden: the owner's content is not shown to the public.
+       -- owner_barred: that, or suspended, so nothing new may go out either.
+       (NOT u.is_active OR u.deleted_at IS NOT NULL)::boolean AS owner_hidden,
+       ((NOT u.is_active OR u.deleted_at IS NOT NULL) OR EXISTS (SELECT 1 FROM account_sanctions x
+                                              WHERE x.user_id = u.id AND x.kind = 'suspension'
+                                                AND x.lifted_at IS NULL AND x.ends_at > now()))::boolean AS owner_barred
 FROM live_streams ls
 JOIN channels ch ON ch.id = ls.channel_id
+JOIN users u ON u.id = ch.owner_id
 WHERE ls.id = $1
 `
 
@@ -225,6 +232,8 @@ type GetLiveStreamByIDRow struct {
 	OwnerID               uuid.UUID          `json:"owner_id"`
 	ChannelHandle         string             `json:"channel_handle"`
 	ChannelDisplayName    string             `json:"channel_display_name"`
+	OwnerHidden           bool               `json:"owner_hidden"`
+	OwnerBarred           bool               `json:"owner_barred"`
 }
 
 // One live stream joined with its owning channel (owner_id for authz, handle +
@@ -252,6 +261,8 @@ func (q *Queries) GetLiveStreamByID(ctx context.Context, id uuid.UUID) (GetLiveS
 		&i.OwnerID,
 		&i.ChannelHandle,
 		&i.ChannelDisplayName,
+		&i.OwnerHidden,
+		&i.OwnerBarred,
 	)
 	return i, err
 }
@@ -444,25 +455,37 @@ func (q *Queries) ListLiveStreamsByChannel(ctx context.Context, arg ListLiveStre
 }
 
 const listOverdueLiveStreams = `-- name: ListOverdueLiveStreams :many
-SELECT id, permanent, started_at
-FROM live_streams
-WHERE state = 'live' AND started_at IS NOT NULL AND started_at < $1
-ORDER BY started_at, id
+SELECT ls.id, ls.permanent, ls.started_at,
+       ((NOT u.is_active OR u.deleted_at IS NOT NULL) OR EXISTS (SELECT 1 FROM account_sanctions x
+                                              WHERE x.user_id = u.id AND x.kind = 'suspension'
+                                                AND x.lifted_at IS NULL AND x.ends_at > now()))::boolean AS owner_barred
+FROM live_streams ls
+JOIN channels ch ON ch.id = ls.channel_id
+JOIN users u ON u.id = ch.owner_id
+WHERE ls.state = 'live'
+  AND (ls.started_at < $1::timestamptz
+       OR (NOT u.is_active OR u.deleted_at IS NOT NULL) OR EXISTS (SELECT 1 FROM account_sanctions x
+                                              WHERE x.user_id = u.id AND x.kind = 'suspension'
+                                                AND x.lifted_at IS NULL AND x.ends_at > now()))
+ORDER BY ls.started_at, ls.id
 `
 
 type ListOverdueLiveStreamsRow struct {
-	ID        uuid.UUID          `json:"id"`
-	Permanent bool               `json:"permanent"`
-	StartedAt pgtype.Timestamptz `json:"started_at"`
+	ID          uuid.UUID          `json:"id"`
+	Permanent   bool               `json:"permanent"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	OwnerBarred bool               `json:"owner_barred"`
 }
 
 // Currently-live sessions that started before the cutoff — the
 // live_max_duration_secs watchdog force-closes these (config-parity W11).
 // started_at IS NOT NULL guards streams that went live before started_at
 // tracking existed (migration 0076): with no session start there is nothing
-// truthful to measure, so they are never force-closed.
-func (q *Queries) ListOverdueLiveStreams(ctx context.Context, startedAt pgtype.Timestamptz) ([]ListOverdueLiveStreamsRow, error) {
-	rows, err := q.db.Query(ctx, listOverdueLiveStreams, startedAt)
+// truthful to measure, so they are never force-closed for length.
+// Sessions whose owner has been banned, closed or suspended since going live are
+// listed too, whatever their age; a NULL cutoff (no limit set) lists only those.
+func (q *Queries) ListOverdueLiveStreams(ctx context.Context, startedBefore pgtype.Timestamptz) ([]ListOverdueLiveStreamsRow, error) {
+	rows, err := q.db.Query(ctx, listOverdueLiveStreams, startedBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -470,7 +493,12 @@ func (q *Queries) ListOverdueLiveStreams(ctx context.Context, startedAt pgtype.T
 	var items []ListOverdueLiveStreamsRow
 	for rows.Next() {
 		var i ListOverdueLiveStreamsRow
-		if err := rows.Scan(&i.ID, &i.Permanent, &i.StartedAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Permanent,
+			&i.StartedAt,
+			&i.OwnerBarred,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

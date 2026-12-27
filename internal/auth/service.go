@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/pgconv"
@@ -820,6 +821,16 @@ func (s *Service) UserByID(ctx context.Context, id uuid.UUID) (sqlcgen.User, err
 		return sqlcgen.User{}, ErrAccountNotFound
 	}
 	return user, nil
+}
+
+// AccountHidden reports whether the account is banned or closed, so its content
+// is not public. Unlike UserByID it keeps a failed lookup apart from that.
+func (s *Service) AccountHidden(ctx context.Context, id uuid.UUID) (bool, error) {
+	user, err := s.repo.GetUserByID(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	return err == nil && (!user.IsActive || user.DeletedAt.Valid), err
 }
 
 // PublicProfileByUsername resolves only active accounts that explicitly opted

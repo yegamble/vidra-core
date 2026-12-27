@@ -19,6 +19,7 @@ import (
 	"github.com/labstack/echo/v5"
 
 	"github.com/vidra/vidra-core/internal/audit"
+	"github.com/vidra/vidra-core/internal/channel"
 	"github.com/vidra/vidra-core/internal/delivery"
 	"github.com/vidra/vidra-core/internal/imagenorm"
 	"github.com/vidra/vidra-core/internal/ipfsmirror"
@@ -1221,14 +1222,25 @@ func (s *Server) handleListChannelVideos(c *echo.Context) error {
 	if err != nil {
 		return channelError(err) // ErrNotFound -> 404
 	}
+	userID, _, authed := principalFromContext(c)
+	manages := authed && s.canManageChannelContent(ctx, userID, ch.ID)
+	hidden, err := s.authsvc.AccountHidden(ctx, ch.OwnerID)
+	if err != nil {
+		return err
+	}
+	if !manages && ownerHidden(c, hidden, ch.OwnerID) {
+		return channelError(channel.ErrNotFound)
+	}
 
 	page := parsePage(c, defaultVideoFeedLimit, maxVideoFeedLimit)
 	sort := video.NormalizeChannelSort(c.QueryParam("sort"))
 	var items []video.FeedItem
 	var total int64
 	// The owner and editor collaborators (migration 0097) see the full list
-	// (drafts, scheduled, private); everyone else sees only public videos.
-	if userID, _, ok := principalFromContext(c); ok && s.canManageChannelContent(ctx, userID, ch.ID) {
+	// (drafts, scheduled, private); everyone else sees only public videos. Staff
+	// get the full list too once the owner is hidden: the public one is empty
+	// then, and they still have to review the channel.
+	if manages || hidden {
 		items, total, err = s.videosvc.ListByChannel(ctx, ch.ID, sort, page.Limit32(), page.Offset32())
 	} else {
 		// Everyone else gets the PUBLIC list, filtered for THEM: an owner this
@@ -2024,6 +2036,35 @@ func (s *Server) videoHiddenByBlock(c *echo.Context, videoID uuid.UUID) (bool, e
 	return true, nil
 }
 
+// ownerHidden reports whether something is hidden from this caller because its
+// owner is banned or closed. The lists already leave such owners out; this is
+// the same rule for a direct link. Staff still see it, to review it.
+func ownerHidden(c *echo.Context, inactive bool, ownerID uuid.UUID) bool {
+	if !inactive {
+		return false
+	}
+	userID, role, ok := principalFromContext(c)
+	return !ok || (userID != ownerID && !isStaff(role))
+}
+
+// visibleChannel loads the :handle channel for a public read, answering 404 when
+// its owner's content is hidden from this caller.
+func (s *Server) visibleChannel(c *echo.Context) (sqlcgen.Channel, error) {
+	ctx := c.Request().Context()
+	ch, err := s.channelsvc.GetByHandle(ctx, c.Param("handle"))
+	if err != nil {
+		return ch, err
+	}
+	hidden, err := s.authsvc.AccountHidden(ctx, ch.OwnerID)
+	if err != nil {
+		return sqlcgen.Channel{}, err
+	}
+	if ownerHidden(c, hidden, ch.OwnerID) {
+		return sqlcgen.Channel{}, channel.ErrNotFound
+	}
+	return ch, nil
+}
+
 // quarantineHidesVideo reports whether a quarantined video is hidden from this
 // caller. Owners and moderation staff may inspect it.
 func quarantineHidesVideo(c *echo.Context, state string, ownerID uuid.UUID) bool {
@@ -2121,7 +2162,7 @@ func (s *Server) videoReadBase(c *echo.Context, videoID uuid.UUID) (sqlcgen.GetV
 	// cookie too, for the reason an internal one is: a <video> or <img> cannot
 	// send the bearer.
 	gated := s.sensitiveGated(v.IsSensitive)
-	if v.Privacy == "private" || v.Privacy == video.PrivacyInternal || v.State != "published" || gated {
+	if v.Privacy == "private" || v.Privacy == video.PrivacyInternal || v.State != "published" || gated || v.OwnerInactive {
 		s.restoreVideoReadPrincipal(c)
 	}
 	// An internal video refused to an anonymous caller is answered LAST, after
@@ -2137,6 +2178,9 @@ func (s *Server) videoReadBase(c *echo.Context, videoID uuid.UUID) (sqlcgen.GetV
 	if hidden, err := s.videoHiddenByBlock(c, videoID); err != nil {
 		return sqlcgen.GetVideoByIDRow{}, err
 	} else if hidden {
+		return sqlcgen.GetVideoByIDRow{}, echo.NewHTTPError(http.StatusNotFound, "video not found")
+	}
+	if ownerHidden(c, v.OwnerInactive, v.OwnerID) {
 		return sqlcgen.GetVideoByIDRow{}, echo.NewHTTPError(http.StatusNotFound, "video not found")
 	}
 	if quarantineHidesVideo(c, v.State, v.OwnerID) {

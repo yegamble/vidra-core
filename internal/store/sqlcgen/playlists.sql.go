@@ -51,6 +51,7 @@ JOIN channels c ON c.id = v.channel_id
 WHERE pi.playlist_id = $1
   AND v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $2::bool, $3::uuid))
 `
 
@@ -160,8 +161,10 @@ const getPlaylistByID = `-- name: GetPlaylistByID :one
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.id = $1
 `
@@ -247,6 +250,7 @@ LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 WHERE pi.playlist_id = $1
   AND v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $2::bool, $3::uuid))
 ORDER BY pi.position ASC, pi.added_at ASC, pi.video_id ASC
 LIMIT $5 OFFSET $4
@@ -334,8 +338,10 @@ const listPlaylistsByChannel = `-- name: ListPlaylistsByChannel :many
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.channel_id = $1::uuid
   AND (p.visibility = 'public' OR p.owner_id = $2)
@@ -417,8 +423,10 @@ const listPlaylistsByOwner = `-- name: ListPlaylistsByOwner :many
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.owner_id = $1
 ORDER BY p.created_at DESC, p.id DESC
@@ -480,8 +488,10 @@ const listPlaylistsByOwnerForExport = `-- name: ListPlaylistsByOwnerForExport :m
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.owner_id = $1
 ORDER BY p.created_at DESC, p.id DESC

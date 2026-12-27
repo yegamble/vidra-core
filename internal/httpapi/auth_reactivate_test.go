@@ -247,8 +247,8 @@ func TestReactivateQueuesTheIPFSReevaluation(t *testing.T) {
 	if rec := postTo(env.srv, "/api/v1/auth/reactivate", adaCreds); rec.Code != http.StatusNoContent {
 		t.Fatalf("second reactivate = %d", rec.Code)
 	}
-	if mirror.reevalHits != 1 {
-		t.Fatalf("re-evaluations queued = %d, want exactly 1 (none for the no-op)", mirror.reevalHits)
+	if mirror.reevalHits != 2 {
+		t.Fatalf("re-evaluations queued = %d, want 2: one for closing, one for reopening, none for the no-op", mirror.reevalHits)
 	}
 }
 

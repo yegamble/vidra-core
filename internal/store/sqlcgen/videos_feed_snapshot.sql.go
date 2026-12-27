@@ -30,7 +30,7 @@ WITH page AS MATERIALIZED (
           SELECT 1 FROM user_blocks ub
           WHERE ub.blocker_id = $1 AND ub.blocked_id = c.owner_id
       )
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $2::bool, $1::uuid))
     ORDER BY t.position
     LIMIT $4::int OFFSET $3::int
@@ -158,7 +158,7 @@ WITH page AS MATERIALIZED (
           SELECT 1 FROM user_blocks ub
           WHERE ub.blocker_id = $1 AND ub.blocked_id = c.owner_id
       )
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $2::bool, $1::uuid))
     ORDER BY t.position
     LIMIT $4::int OFFSET $3::int
@@ -284,7 +284,7 @@ WITH top AS MATERIALIZED (
           AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
           AND NOT EXISTS (
               SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-              WHERE uc.id = v.channel_id AND u.unlisted
+              WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
           )
         ORDER BY score DESC, v.created_at DESC, v.id DESC
         LIMIT $1::int + 1
@@ -327,7 +327,7 @@ WITH top AS MATERIALIZED (
           AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
           AND NOT EXISTS (
               SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-              WHERE uc.id = v.channel_id AND u.unlisted
+              WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
           )
         ORDER BY score DESC, v.created_at DESC, v.id DESC
         LIMIT $1::int + 1

@@ -705,11 +705,7 @@ func (s *Server) handleReactivateAccount(c *echo.Context) error {
 	}
 	// The same follow-up the admin re-enable queues: the account's content may
 	// be mirrored again. Best-effort — the reactivation is committed.
-	if s.ipfsmirrorsvc != nil {
-		if err := s.ipfsmirrorsvc.EnqueueUserReeval(ctx, res.UserID); err != nil {
-			s.logger.Warn("ipfs mirror reeval enqueue failed", "user_id", res.UserID, "error", err)
-		}
-	}
+	s.accountVisibilityChanged(ctx, res.UserID, false)
 	s.audit(c, observability.ActionAccountReactivate, observability.ResultSuccess, res.UserID.String(), "")
 	return c.NoContent(http.StatusNoContent)
 }
@@ -1102,5 +1098,6 @@ func (s *Server) handleDeactivateAccount(c *echo.Context) error {
 		return err
 	}
 	s.audit(c, observability.ActionAccountDeactivate, observability.ResultSuccess, userID.String(), "")
+	s.accountVisibilityChanged(c.Request().Context(), userID, true)
 	return c.NoContent(http.StatusNoContent)
 }

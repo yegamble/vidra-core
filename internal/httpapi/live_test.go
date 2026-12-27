@@ -102,6 +102,7 @@ func (f *liveFakeRepo) GetLiveStreamByID(_ context.Context, id uuid.UUID) (sqlcg
 		Privacy: r.Privacy, State: r.State, Permanent: r.Permanent, ReplayEnabled: r.ReplayEnabled,
 		StartedAt: r.StartedAt, ScheduledStartAt: r.ScheduledStartAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 		OwnerID: ch.OwnerID, ChannelHandle: ch.Handle, ChannelDisplayName: ch.DisplayName,
+		OwnerHidden: f.channels.users.closed(ch.OwnerID), OwnerBarred: f.channels.users.closed(ch.OwnerID),
 	}
 	if t, ok := f.terminatedAt[id]; ok {
 		p := f.termination[id]

@@ -222,6 +222,11 @@ func (s *Server) handleListUserDonationAddresses(c *echo.Context) error {
 		// An unknown/invalid user simply has no public addresses.
 		return c.JSON(http.StatusOK, donationAddressListResponse{Addresses: []donationAddressView{}})
 	}
+	if hidden, err := s.authsvc.AccountHidden(c.Request().Context(), id); err != nil {
+		return err
+	} else if hidden {
+		return c.JSON(http.StatusOK, donationAddressListResponse{Addresses: []donationAddressView{}})
+	}
 	rows, err := s.donationsvc.ListForUser(c.Request().Context(), id)
 	if err != nil {
 		return err
@@ -233,9 +238,9 @@ func (s *Server) handleListUserDonationAddresses(c *echo.Context) error {
 // addresses, resolved by handle. No auth required.
 func (s *Server) handleListChannelDonationAddresses(c *echo.Context) error {
 	ctx := c.Request().Context()
-	ch, err := s.channelsvc.GetByHandle(ctx, c.Param("handle"))
+	ch, err := s.visibleChannel(c)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "channel not found")
+		return channelError(err)
 	}
 	rows, err := s.donationsvc.ListForChannel(ctx, ch.ID)
 	if err != nil {

@@ -30,6 +30,7 @@ JOIN videos v ON v.id = wh.video_id
 JOIN channels c ON c.id = v.channel_id
 WHERE wh.user_id = $1
   AND v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
 `
 
 // How many rows ListWatchHistory would return, ignoring pagination. The
@@ -50,6 +51,7 @@ JOIN channels c ON c.id = v.channel_id
 LEFT JOIN video_metadata vm ON vm.video_id = v.id
 WHERE wh.user_id = $1
   AND v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND wh.position_seconds >= 5
   AND (vm.duration_seconds IS NULL
        OR vm.duration_seconds <= 0
@@ -127,6 +129,7 @@ LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 LEFT JOIN video_metadata vm ON vm.video_id = v.id
 WHERE wh.user_id = $1
   AND v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
 ORDER BY wh.updated_at DESC, v.id DESC
 LIMIT $3 OFFSET $2
 `
@@ -226,6 +229,7 @@ LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 LEFT JOIN video_metadata vm ON vm.video_id = v.id
 WHERE wh.user_id = $1
   AND v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND wh.position_seconds >= 5
   AND (vm.duration_seconds IS NULL
        OR vm.duration_seconds <= 0

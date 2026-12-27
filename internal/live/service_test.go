@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,8 +143,8 @@ func (f *fakeRepo) CountLiveStreamsLiveByOwner(_ context.Context, ownerID uuid.U
 func (f *fakeRepo) ListOverdueLiveStreams(_ context.Context, cutoff pgtype.Timestamptz) ([]sqlcgen.ListOverdueLiveStreamsRow, error) {
 	var out []sqlcgen.ListOverdueLiveStreamsRow
 	for _, r := range f.rows {
-		if r.State == "live" && r.StartedAt.Valid && r.StartedAt.Time.Before(cutoff.Time) {
-			out = append(out, sqlcgen.ListOverdueLiveStreamsRow{ID: r.ID, Permanent: r.Permanent, StartedAt: r.StartedAt})
+		if r.State == "live" && (r.OwnerBarred || r.StartedAt.Valid && r.StartedAt.Time.Before(cutoff.Time)) {
+			out = append(out, sqlcgen.ListOverdueLiveStreamsRow{ID: r.ID, Permanent: r.Permanent, StartedAt: r.StartedAt, OwnerBarred: r.OwnerBarred})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.Time.Before(out[j].StartedAt.Time) })
@@ -766,4 +767,38 @@ func rawKeyFor(t *testing.T, repo *fakeRepo, id uuid.UUID) string {
 		t.Fatalf("regenerate key: %v", err)
 	}
 	return key
+}
+
+// A broadcast that was already on air when its owner was banned or suspended is
+// cut by the sweep even with no duration limit set, and leaves no replay.
+func TestSweepCutsBarredOwner(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeRepo(uuid.New())
+	auditor, pipe := &fakeAuditor{}, &fakePipeline{}
+	svc := NewService(repo, WithAuditor(auditor), WithReplayPipeline(pipe),
+		WithRecordingStore(&fakeRecordingStore{data: []byte("x"), filename: "r.flv"}))
+	barred, k1, _ := svc.Create(ctx, uuid.New(), CreateInput{Title: "Barred", ReplayEnabled: true})
+	fine, k2, _ := svc.Create(ctx, uuid.New(), CreateInput{Title: "Fine"})
+	for _, k := range []string{k1, k2} {
+		if _, err := svc.StartIngest(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := repo.rows[barred.ID]
+	row.OwnerBarred = true
+	repo.rows[barred.ID] = row
+
+	if n, err := svc.SweepOverdueLive(ctx); err != nil || n != 1 {
+		t.Fatalf("sweep = (%d, %v), want (1, nil)", n, err)
+	}
+	if repo.rows[barred.ID].State != StateEnded || repo.rows[fine.ID].State != StateLive {
+		t.Errorf("states = %q, %q; want ended, live", repo.rows[barred.ID].State, repo.rows[fine.ID].State)
+	}
+	if len(auditor.events) != 1 || !strings.HasPrefix(auditor.events[0].Reason, SystemReasonOwnerBarred) || len(auditor.rejected) != 0 {
+		t.Errorf("audit = %+v (rejected %v), want one %s", auditor.events, auditor.rejected, SystemReasonOwnerBarred)
+	}
+	svc.RunReplay(ctx, barred.ID)
+	if pipe.createCalls != 0 {
+		t.Error("a replay was published for a barred owner")
+	}
 }

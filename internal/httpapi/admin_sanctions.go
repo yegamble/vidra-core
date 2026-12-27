@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -174,10 +175,24 @@ func (s *Server) finishSanction(c *echo.Context, action string, callerID uuid.UU
 		Action: action, Result: observability.ResultSuccess, ActorID: callerID.String(), Reason: reason,
 		ResourceType: auditResourceUser, ResourceID: res.User.ID.String(),
 	})
-	if res.VisibilityChanged && s.ipfsmirrorsvc != nil {
-		if err := s.ipfsmirrorsvc.EnqueueUserReeval(c.Request().Context(), res.User.ID); err != nil {
-			s.logger.Warn("ipfs mirror reeval enqueue failed", "user_id", res.User.ID, "error", err)
+	if res.VisibilityChanged {
+		s.accountVisibilityChanged(c.Request().Context(), res.User.ID, !res.User.IsActive)
+	}
+}
+
+// accountVisibilityChanged tells everything that holds a copy of an account's
+// public content that it has just been hidden or brought back.
+func (s *Server) accountVisibilityChanged(ctx context.Context, userID uuid.UUID, hidden bool) {
+	if s.ipfsmirrorsvc != nil {
+		if err := s.ipfsmirrorsvc.EnqueueUserReeval(ctx, userID); err != nil {
+			s.logger.Warn("ipfs mirror reeval enqueue failed", "user_id", userID, "error", err)
 		}
+	}
+	if s.videosvc != nil {
+		s.videosvc.InvalidateAnonymous()
+	}
+	if hidden {
+		s.purgeHiddenAccount(ctx, userID)
 	}
 }
 

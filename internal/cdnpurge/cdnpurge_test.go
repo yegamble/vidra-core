@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -307,6 +308,30 @@ func TestSnapshotJobPurgesEveryURLOnce(t *testing.T) {
 		if r.purged != 2 {
 			t.Fatalf("purged = %d, want 2", r.purged)
 		}
+	}
+}
+
+// A catalogue larger than one job may carry is split, not cut short.
+func TestSnapshotLargerThanOneJobIsSplit(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC) }
+	repo := newFakeRepo(now)
+	svc := newTestService(t, repo, &recordingEdge{}, now)
+	paths := make([]string, maxJobPaths+1)
+	for i := range paths {
+		paths[i] = "/api/v1/videos/" + strconv.Itoa(i) + "/thumbnail"
+	}
+	svc.EnqueueSnapshot(context.Background(), ReasonAccountHidden, paths, true)
+
+	total := 0
+	for _, r := range repo.rows {
+		total += len(r.urls)
+	}
+	if len(repo.rows) != 2 || total != len(paths) {
+		t.Fatalf("queued %d URLs in %d jobs, want %d in 2", total, len(repo.rows), len(paths))
+	}
+	// The second is not due yet, so a newer purge gets its turn first.
+	if n, err := svc.DrainOnce(context.Background(), 10); err != nil || n != 1 {
+		t.Fatalf("DrainOnce = (%d, %v), want only the first part due", n, err)
 	}
 }
 

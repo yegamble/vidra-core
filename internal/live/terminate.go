@@ -138,6 +138,10 @@ const (
 // told anyway.
 const SystemReasonMaxDuration = "max_duration"
 
+// SystemReasonOwnerBarred is the audit reason code when a broadcast is cut
+// because its owner was banned, suspended or closed while on air.
+const SystemReasonOwnerBarred = "owner_barred"
+
 // maxTerminationReasonLen bounds the moderator's free text. Generous enough for
 // a real explanation, small enough that the column is not a place to paste a
 // log.

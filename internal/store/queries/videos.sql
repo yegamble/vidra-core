@@ -6,8 +6,11 @@ RETURNING id, channel_id, title, description, privacy, state, created_at, update
 -- name: CountPublicVideos :one
 -- Public, published videos — the "local posts" count NodeInfo advertises. Only
 -- these ever federate, so this is the right public-facing total.
-SELECT count(*) FROM videos v WHERE v.privacy = 'public' AND v.state = 'published'
-  AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id);
+SELECT count(*) FROM videos v
+JOIN channels c ON c.id = v.channel_id
+WHERE v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active);
 
 -- name: CountPublicVideosByChannel :one
 -- Public, published videos for one channel — the totalItems of its AP outbox.
@@ -275,6 +278,7 @@ WITH page AS MATERIALIZED (
        AND EXISTS (
            SELECT 1 FROM channels c
            WHERE c.id = sqlc.arg('channel_id')
+             AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
              AND NOT EXISTS (
                  SELECT 1 FROM muted_accounts m
                  WHERE m.muter_id = sqlc.narg('viewer_id') AND m.muted_id = c.owner_id
@@ -297,6 +301,7 @@ WITH page AS MATERIALIZED (
        AND EXISTS (
            SELECT 1 FROM channels c
            WHERE c.id = sqlc.arg('channel_id')
+             AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
              AND NOT EXISTS (
                  SELECT 1 FROM muted_accounts m
                  WHERE m.muter_id = sqlc.narg('viewer_id') AND m.muted_id = c.owner_id
@@ -342,6 +347,7 @@ JOIN channels c ON c.id = v.channel_id
 WHERE v.channel_id = sqlc.arg('channel_id') AND (v.privacy = 'public' OR (v.privacy = 'internal' AND sqlc.narg('viewer_id')::uuid IS NOT NULL))
   AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT EXISTS (
       SELECT 1 FROM muted_accounts m
       WHERE m.muter_id = sqlc.narg('viewer_id') AND m.muted_id = c.owner_id
@@ -377,6 +383,7 @@ LEFT JOIN video_metadata vm ON vm.video_id = v.id
 WHERE c.owner_id = sqlc.arg('owner_id')::uuid AND (v.privacy = 'public' OR (v.privacy = 'internal' AND sqlc.narg('viewer_id')::uuid IS NOT NULL))
   AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   -- A16 ruling: the per-viewer mute/block clause, verbatim from
   -- ListPublicVideosSorted. It was missing here alone, so a muted account's own
   -- channel page kept listing everything the mute hid everywhere else, and an
@@ -414,6 +421,7 @@ JOIN channels c ON c.id = v.channel_id
 WHERE c.owner_id = sqlc.arg('owner_id')::uuid AND (v.privacy = 'public' OR (v.privacy = 'internal' AND sqlc.narg('viewer_id')::uuid IS NOT NULL))
   AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT EXISTS (
       SELECT 1 FROM muted_accounts m
       WHERE m.muter_id = sqlc.narg('viewer_id') AND m.muted_id = c.owner_id
@@ -495,7 +503,7 @@ FROM (
       AND (sqlc.narg('category')::text IS NULL OR v.category = sqlc.narg('category'))
       AND (sqlc.narg('language')::text[] IS NULL OR v.language = ANY(sqlc.narg('language')::text[]))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
@@ -581,7 +589,7 @@ WITH page AS MATERIALIZED (
       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
       AND NOT EXISTS (
           SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-          WHERE uc.id = v.channel_id AND u.unlisted
+          WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND sqlc.arg('hide_sensitive')::bool)
     ORDER BY published_sort DESC, v.id DESC
@@ -629,7 +637,7 @@ WITH page AS MATERIALIZED (
       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
       AND NOT EXISTS (
           SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-          WHERE uc.id = v.channel_id AND u.unlisted
+          WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND sqlc.arg('hide_sensitive')::bool)
     ORDER BY by_views DESC, by_score DESC, by_date DESC, by_name ASC, v.created_at DESC, v.id DESC
@@ -666,7 +674,7 @@ WHERE v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
   AND NOT EXISTS (
       SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-      WHERE uc.id = v.channel_id AND u.unlisted
+      WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
   )
   AND NOT (v.is_sensitive AND sqlc.arg('hide_sensitive')::bool)
 LIMIT sqlc.narg('stop_after')::bigint
@@ -724,7 +732,7 @@ FROM (
       AND (sqlc.narg('category')::text IS NULL OR v.category = sqlc.narg('category'))
       AND (sqlc.narg('language')::text[] IS NULL OR v.language = ANY(sqlc.narg('language')::text[]))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
@@ -806,6 +814,7 @@ WITH page AS MATERIALIZED (
         WHERE cf.follower_id = sqlc.arg('follower_id')
           AND v.privacy IN ('public', 'internal') AND v.state = 'published'
           AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = fc.owner_id AND NOT hu.is_active)
           AND NOT EXISTS (
               SELECT 1 FROM muted_accounts m
               WHERE m.muter_id = sqlc.arg('follower_id') AND m.muted_id = fc.owner_id
@@ -929,6 +938,7 @@ FROM (
     LEFT JOIN video_metadata vm ON vm.video_id = v.id
     WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+      AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
       AND NOT EXISTS (
           SELECT 1 FROM muted_accounts m
           WHERE m.muter_id = sqlc.arg('follower_id') AND m.muted_id = c.owner_id
@@ -1099,7 +1109,7 @@ FROM (
           SELECT count(DISTINCT want) FROM unnest(sqlc.narg('tags_all_of')::text[]) AS want
       ))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       -- A flagless row's answer is hide_sensitive itself (the function's first
@@ -1262,7 +1272,7 @@ FROM (
           SELECT count(DISTINCT want) FROM unnest(sqlc.narg('tags_all_of')::text[]) AS want
       ))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       -- A flagless row's answer is hide_sensitive itself (the function's first
@@ -1371,7 +1381,7 @@ WHERE v.id = ANY (sqlc.arg('ids')::uuid[])
       SELECT 1 FROM user_blocks ub
       WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.owner_id
   )
-  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
   AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid));
 
 -- name: ListRelatedVideosFallback :many
@@ -1407,7 +1417,7 @@ WITH cat_candidates AS NOT MATERIALIZED (
           SELECT 1 FROM user_blocks ub
           WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.owner_id
       )
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
       AND sqlc.narg('category')::text IS NOT NULL AND v.category = sqlc.narg('category')
 ), ch AS MATERIALIZED (
@@ -1429,7 +1439,7 @@ WITH cat_candidates AS NOT MATERIALIZED (
                 SELECT 1 FROM user_blocks ub
                 WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.owner_id
             )
-            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       )
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
     ORDER BY COALESCE(vc.views, 0) DESC, v.created_at DESC, v.id DESC

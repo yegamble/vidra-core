@@ -32,7 +32,7 @@ FROM n;
 --     password-protected video must never be announced to a follower list, and a
 --     video still in draft/processing/transcoding/scheduled/quarantined/failed
 --     state is not published yet;
---   * the video is not under a moderation block;
+--   * the video is not under a moderation block, nor its owner banned or closed;
 --   * the follower's bell for this channel is 'all';
 --   * the follower has not turned the 'new_video' type off globally (ABSENCE of
 --     a notification_prefs row = enabled, matching the rest of the prefs model);
@@ -62,6 +62,9 @@ WHERE v.id = sqlc.arg('video_id')
   AND cf.follower_id <> ch.owner_id
   AND NOT EXISTS (
       SELECT 1 FROM video_blocks vb WHERE vb.video_id = v.id
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM users hu WHERE hu.id = ch.owner_id AND NOT hu.is_active
   )
   AND NOT EXISTS (
       SELECT 1 FROM notification_prefs np

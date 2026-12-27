@@ -107,6 +107,33 @@ func TestLiveStreamQueriesPersist(t *testing.T) {
 		t.Error("session wrongly overdue with a cutoff before its started_at")
 	}
 
+	// Suspending the owner puts the session on the list whatever its age, and
+	// with no limit configured (a NULL cutoff) at all.
+	if overdue, err := q.ListOverdueLiveStreams(ctx, pgtype.Timestamptz{}); err != nil {
+		t.Fatalf("ListOverdueLiveStreams (no limit): %v", err)
+	} else {
+		for _, r := range overdue {
+			if r.ID == created.ID {
+				t.Error("a session in good standing is listed with no limit set")
+			}
+		}
+	}
+	if _, err := q.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{
+		UserID: userID, Kind: "suspension", Reason: "x",
+		EndsAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
+	}); err != nil {
+		t.Fatalf("CreateAccountSanction: %v", err)
+	}
+	if !overdueAt(time.Now().Add(-time.Hour)) {
+		t.Error("a suspended owner's session is not listed")
+	}
+	if st, err := q.GetLiveStreamByID(ctx, created.ID); err != nil || !st.OwnerBarred || st.OwnerHidden {
+		t.Errorf("suspended owner's stream = barred %v hidden %v (%v), want barred and not hidden", st.OwnerBarred, st.OwnerHidden, err)
+	}
+	if _, err := st.Pool.Exec(ctx, `DELETE FROM account_sanctions WHERE user_id = $1`, userID); err != nil {
+		t.Fatalf("clear suspension: %v", err)
+	}
+
 	// Edit: replay on + metadata, state untouched.
 	edited, err := q.UpdateLiveStream(ctx, sqlcgen.UpdateLiveStreamParams{
 		ID: created.ID, Title: "After", Description: "d2", Privacy: "public",

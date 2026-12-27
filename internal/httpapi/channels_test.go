@@ -451,7 +451,9 @@ func channelAliasServer(t *testing.T) (*Server, *channelFakeRepo) {
 func TestGetChannelRedirectsARenamedHandle(t *testing.T) {
 	srv, repo := channelAliasServer(t)
 	live := uuid.New()
-	repo.byHandle["ownera-channel-2"] = sqlcgen.Channel{ID: live, Handle: "ownera-channel-2", DisplayName: "Owner A"}
+	registerAndToken(t, srv, `{"username":"ownera","email":"ownera@example.test","password":"supersecret"}`)
+	owner := repo.users.users["ownera@example.test"].ID
+	repo.byHandle["ownera-channel-2"] = sqlcgen.Channel{ID: live, OwnerID: owner, Handle: "ownera-channel-2", DisplayName: "Owner A"}
 	repo.aliases["ownera"] = sqlcgen.GetChannelHandleAliasRow{
 		HandleLower: "ownera", ChannelID: live, IsActorID: true,
 		ExpiresAt: time.Now().Add(365 * 24 * time.Hour), CurrentHandle: "ownera-channel-2",

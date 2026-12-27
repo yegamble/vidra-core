@@ -26,7 +26,7 @@ SELECT count(*)::bigint FROM (
           WHERE ub.blocker_id = $1::uuid
           UNION ALL
           SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-          WHERE u.unlisted
+          WHERE (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $2::bool, $1::uuid))
     LIMIT $3::bigint
@@ -72,7 +72,7 @@ WITH page AS MATERIALIZED (
           WHERE ub.blocker_id = $2::uuid
           UNION ALL
           SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-          WHERE u.unlisted
+          WHERE (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $3::bool, $2::uuid))
     ORDER BY by_views DESC, by_score DESC, by_date DESC, by_name ASC, v.created_at DESC, v.id DESC
@@ -204,7 +204,7 @@ WITH hidden AS MATERIALIZED (
     WHERE ub.blocker_id = $1::uuid
     UNION ALL
     SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-    WHERE u.unlisted
+    WHERE (u.unlisted OR NOT u.is_active)
 ), page AS MATERIALIZED (
     SELECT e.id, e.published_sort
     FROM (

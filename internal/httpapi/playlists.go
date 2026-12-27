@@ -208,7 +208,7 @@ func (s *Server) handleListMyPlaylists(c *echo.Context) error {
 // also sees their own unlisted/private ones; paginated like every list here.
 func (s *Server) handleListChannelPlaylists(c *echo.Context) error {
 	ctx := c.Request().Context()
-	ch, err := s.channelsvc.GetByHandle(ctx, c.Param("handle"))
+	ch, err := s.visibleChannel(c)
 	if err != nil {
 		return channelError(err)
 	}
@@ -256,6 +256,11 @@ func (s *Server) handleGetPlaylist(c *echo.Context) error {
 		if !authed || userID != p.OwnerID {
 			return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 		}
+	}
+	if hidden, err := s.authsvc.AccountHidden(ctx, p.OwnerID); err != nil {
+		return err
+	} else if ownerHidden(c, hidden, p.OwnerID) {
+		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 	}
 	page := parsePage(c, defaultVideoFeedLimit, maxVideoFeedLimit)
 	// The listing is per viewer: the sensitive "hide" policy (instance default or
@@ -703,6 +708,11 @@ func (s *Server) handleGetPlaylistThumbnail(c *echo.Context) error {
 		if !authed || userID != p.OwnerID {
 			return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 		}
+	}
+	if hidden, err := s.authsvc.AccountHidden(ctx, p.OwnerID); err != nil {
+		return err
+	} else if ownerHidden(c, hidden, p.OwnerID) {
+		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 	}
 	if p.ThumbnailExt == nil || *p.ThumbnailExt == "" {
 		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")

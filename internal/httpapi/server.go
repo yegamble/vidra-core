@@ -1979,7 +1979,7 @@ func (s *Server) routes() {
 		api.POST("/me/donation-addresses/:id/verify", s.handleVerifyDonationAddress, s.requireAuth)
 		api.GET("/users/:id/donation-addresses", s.handleListUserDonationAddresses)
 		if s.channelsvc != nil {
-			api.GET("/channels/:handle/donation-addresses", s.handleListChannelDonationAddresses)
+			api.GET("/channels/:handle/donation-addresses", s.handleListChannelDonationAddresses, s.optionalAuth)
 		}
 	}
 

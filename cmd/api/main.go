@@ -3772,7 +3772,7 @@ func runE2EESweepWorker(ctx context.Context, logger *slog.Logger, svc *e2ee.Serv
 // live_max_duration_secs on a ticker until ctx is canceled (mirrors
 // runE2EESweepWorker; config-parity W11). The limit is read per sweep through
 // the service's provider seam, so admin changes apply without a restart; a
-// 0/unset limit makes each sweep a free no-op. Note the enforcement reality
+// 0/unset limit leaves only the sessions of banned, closed or suspended owners. Note the enforcement reality
 // documented on SweepOverdueLive: with no nginx-rtmp control endpoint in the
 // deployed media config this is a server-side close (HLS serving + listings
 // stop immediately); the publisher's ingest socket lingers until it disconnects,
@@ -3784,7 +3784,7 @@ func runLiveDurationWatchdog(ctx context.Context, logger *slog.Logger, svc *live
 		Leader:   leader,
 		Passes: []jobloop.Pass{{
 			FailMsg: "live duration watchdog sweep failed",
-			DoneMsg: "live duration watchdog force-closed over-limit sessions",
+			DoneMsg: "live watchdog force-closed sessions",
 			Run: func(ctx context.Context, _ time.Time) (int, error) {
 				return svc.SweepOverdueLive(ctx)
 			},

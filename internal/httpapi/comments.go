@@ -107,7 +107,7 @@ func (s *Server) publicVideo(c *echo.Context) (sqlcgen.GetVideoByIDRow, error) {
 		return sqlcgen.GetVideoByIDRow{}, err
 	}
 	v, err := s.videosvc.GetByID(c.Request().Context(), id)
-	if err != nil || v.State != "published" || v.Privacy != "public" {
+	if err != nil || v.State != "published" || v.Privacy != "public" || ownerHidden(c, v.OwnerInactive, v.OwnerID) {
 		return sqlcgen.GetVideoByIDRow{}, echo.NewHTTPError(http.StatusNotFound, "video not found")
 	}
 	if hidden, err := s.videoHiddenByBlock(c, id); err != nil {
