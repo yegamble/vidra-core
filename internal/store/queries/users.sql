@@ -177,6 +177,7 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
        -- that asked per row would issue a query per account on every page.
        EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id AND m.enabled) AS mfa_enabled,
        b.reason AS ban_reason, b.banned_at AS banned_at, b.banned_by AS banned_by,
+       sp.ends_at AS suspended_until,
        -- Per-user rolling-24h quota override (NULL = instance default) and the
        -- bytes ledgered in the trailing window, for the admin quota column.
        dq.daily_quota_bytes AS daily_quota_bytes,
@@ -184,6 +185,8 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
          WHERE e.user_id = u.id AND e.created_at > now() - interval '24 hours') AS daily_used_bytes
 FROM users u
 LEFT JOIN user_bans b ON b.user_id = u.id
+LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
+                              AND sp.lifted_at IS NULL AND sp.ends_at > now()
 LEFT JOIN user_daily_quotas dq ON dq.user_id = u.id
 WHERE (sqlc.arg('query')::text = ''
        OR u.username ILIKE '%' || sqlc.arg('query')::text || '%'
@@ -193,6 +196,7 @@ WHERE (sqlc.arg('query')::text = ''
                        OR ch.display_name ILIKE '%' || sqlc.arg('query')::text || '%'))
   AND (sqlc.arg('user_filter')::text IN ('', 'all')
        OR (sqlc.arg('user_filter')::text = 'staff' AND u.role IN ('admin', 'moderator'))
+       OR (sqlc.arg('user_filter')::text = 'suspended' AND sp.id IS NOT NULL)
        OR (sqlc.arg('user_filter')::text = 'deactivated' AND NOT u.is_active AND u.deleted_at IS NULL))
 ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
@@ -201,7 +205,10 @@ LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 -- All counts use the same search as ListUsers, independently of the selected page.
 SELECT count(*) AS "all",
        count(*) FILTER (WHERE u.role IN ('admin', 'moderator')) AS staff,
-       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated
+       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM account_sanctions sp
+                                      WHERE sp.user_id = u.id AND sp.kind = 'suspension'
+                                        AND sp.lifted_at IS NULL AND sp.ends_at > now())) AS suspended
 FROM users u
 WHERE (sqlc.arg('query')::text = ''
        OR u.username ILIKE '%' || sqlc.arg('query')::text || '%'

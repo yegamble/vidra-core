@@ -15,10 +15,11 @@ import (
 )
 
 type fakeRepo struct {
-	users   map[uuid.UUID]sqlcgen.User
-	used    map[uuid.UUID]int64
-	revoked map[uuid.UUID]bool
-	bans    map[uuid.UUID]sqlcgen.UserBan
+	sanctions []sqlcgen.AccountSanction
+	users     map[uuid.UUID]sqlcgen.User
+	used      map[uuid.UUID]int64
+	revoked   map[uuid.UUID]bool
+	bans      map[uuid.UUID]sqlcgen.UserBan
 	// Instance-wide aggregate stubs for Stats.
 	publicVideos int64
 	comments     int64
@@ -125,7 +126,7 @@ func (f *fakeRepo) GetUserBan(_ context.Context, id uuid.UUID) (sqlcgen.UserBan,
 	if b, ok := f.bans[id]; ok {
 		return b, nil
 	}
-	return sqlcgen.UserBan{}, errors.New("no ban")
+	return sqlcgen.UserBan{}, pgx.ErrNoRows
 }
 func (f *fakeRepo) SumAllStorageUsage(_ context.Context) (int64, error) { return f.storedBytes, nil }
 func (f *fakeRepo) UserHasMFAEnabled(_ context.Context, userID uuid.UUID) (bool, error) {

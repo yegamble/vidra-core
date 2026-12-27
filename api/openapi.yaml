@@ -667,7 +667,9 @@ paths:
         "403":
           description: >-
             Account is disabled (code `forbidden`, message "account is
-            disabled") — or, with the stable code `account_deactivated_self`,
+            disabled") — or `account_suspended`, once the password is proven,
+            with `suspended_until` and `suspension_reason` — or, with the stable
+            code `account_deactivated_self`,
             the account's owner deactivated it and may reactivate it with
             POST /api/v1/auth/reactivate (same identifier and password); that
             code is returned only after the password is proven, and only when
@@ -21074,7 +21076,7 @@ paths:
             belong to both staff and deactivated.
           schema:
             type: string
-            enum: [all, staff, deactivated]
+            enum: [all, staff, deactivated, suspended]
             default: all
         - name: limit
           in: query
@@ -21282,6 +21284,151 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Attempt to hard-delete the caller's own account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/users/{id}/sanctions:
+    get:
+      operationId: listAccountSanctions
+      summary: An account's enforcement history (admin or moderator)
+      description: >-
+        Notes, warnings, suspensions and bans on the account, newest first (at
+        most 200). Includes the staff-only `internal_note`.
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: The account's history.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountSanctionList"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not staff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: createAccountSanction
+      summary: Note, warn, suspend or ban an account (admin or moderator)
+      description: >-
+        Records one action and puts it in force. A `note` is private to staff
+        and changes nothing. A `warning` mails the reason. A `suspension` signs
+        the account out and refuses sign-in for `duration_seconds`, then ends by
+        itself; published content stays up unless `hide_content` is set. A new
+        suspension replaces the one in force. A `ban` has no end and hides the
+        content; lift it with PATCH /admin/users/{id} `is_active=true`.
+        Moderators may act only on ordinary accounts. The owner, administrators
+        and the caller cannot be warned, suspended or banned here. The texts are
+        never written to the audit log, only their lengths.
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAccountSanctionRequest"
+      responses:
+        "204":
+          description: Recorded and in force.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not staff, or a moderator acted on a staff account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Already banned, or banned or deactivated and so not suspendable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed, or the target is the caller, the instance owner, an administrator or a deleted account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/users/{id}/suspension:
+    delete:
+      operationId: liftAccountSuspension
+      summary: End an account's suspension early (admin or moderator)
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "204":
+          description: The suspension ended and the holder was mailed.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not staff, or a moderator acted on a staff account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: The account is not suspended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: The target is the caller, the instance owner, an administrator or a deleted account.
           content:
             application/json:
               schema:
@@ -21797,6 +21944,13 @@ components:
               description: >-
                 The same video's short code, alongside video_id and under the
                 same reasoning. Present ONLY on password_required.
+            suspended_until:
+              type: string
+              format: date-time
+              description: When the suspension ends. Present ONLY on account_suspended.
+            suspension_reason:
+              type: string
+              description: The reason staff gave. Present ONLY on account_suspended.
             reason:
               type: string
               enum: [auth_failed, sender_rejected, rate_limited, provider_unavailable,
@@ -27143,10 +27297,43 @@ components:
           format: uri
           description: PUBLIC_BASE_URL + /reset-password/confirm?token=..., shown once; absent when emailed.
         expires_at: {type: string, format: date-time}
+    AccountSanction:
+      type: object
+      description: One entry of an account's enforcement history. Staff only.
+      required: [id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [note, warning, suspension, ban]}
+        reason: {type: string, description: What the account holder was told.}
+        internal_note: {type: string, description: Staff only; never shown to the account holder.}
+        hide_content: {type: boolean}
+        ends_at: {type: [string, "null"], format: date-time, description: Suspensions only.}
+        created_at: {type: string, format: date-time}
+        created_by: {type: [string, "null"], description: Username of the staff member.}
+        lifted_at: {type: [string, "null"], format: date-time}
+        lifted_by: {type: [string, "null"], description: Null with lifted_at set means it ran out by itself.}
+        acknowledged_at: {type: [string, "null"], format: date-time}
+    AccountSanctionList:
+      type: object
+      required: [sanctions]
+      properties:
+        sanctions:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccountSanction"
+    CreateAccountSanctionRequest:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [note, warning, suspension, ban]}
+        reason: {type: string, maxLength: 500, description: Sent to the account holder. Required except for a note.}
+        internal_note: {type: string, maxLength: 2000, description: Staff only. Required for a note.}
+        duration_seconds: {type: integer, format: int64, minimum: 3600, maximum: 31536000, description: Required for a suspension; refused otherwise.}
+        hide_content: {type: boolean, default: false, description: Suspensions only.}
     AdminUser:
       type: object
       description: Admin projection of an account (never includes the password hash).
-      required: [id, username, email, role, is_active, email_verified, bypass_quarantine, display_name, storage_quota_bytes, storage_used_bytes, daily_quota_bytes, daily_used_bytes, created_at, deleted_at, is_owner, mfa_enabled, ban_reason, banned_at, banned_by]
+      required: [id, username, email, role, is_active, email_verified, bypass_quarantine, display_name, storage_quota_bytes, storage_used_bytes, daily_quota_bytes, daily_used_bytes, created_at, deleted_at, is_owner, mfa_enabled, ban_reason, banned_at, banned_by, suspended_until]
       properties:
         id:
           type: string
@@ -27211,6 +27398,10 @@ components:
             other admin write to a tombstone is refused the same way.
         ban_reason: {type: [string, "null"], description: "Why the account was banned; null when not banned."}
         banned_at: {type: [string, "null"], format: date-time}
+        suspended_until:
+          type: [string, "null"]
+          format: date-time
+          description: When the suspension in force ends; null when there is none.
         banned_by: {type: [string, "null"], format: uuid, description: "The staff account that banned it."}
         is_owner:
           type: boolean
@@ -27241,11 +27432,12 @@ components:
           properties:
             counts:
               type: object
-              required: [all, staff, deactivated]
+              required: [all, staff, deactivated, suspended]
               properties:
                 all: {type: integer, format: int64, minimum: 0}
                 staff: {type: integer, format: int64, minimum: 0}
                 deactivated: {type: integer, format: int64, minimum: 0}
+                suspended: {type: integer, format: int64, minimum: 0}
             users:
               type: array
               items:

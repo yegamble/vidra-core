@@ -3156,6 +3156,7 @@ func run() error {
 		workerCtx, workerCancel := context.WithCancel(context.Background())
 		defer workerCancel()
 		go runOperationalJobRetentionWorker(workerCtx, logger, jobStatusSvc, cronLeader)
+		go runSuspensionExpiryWorker(workerCtx, logger, adminsvc, cronLeader, ipfsMirror.EnqueueUserReeval)
 		logger.Info("operational job retention worker started")
 	}
 
@@ -4494,6 +4495,27 @@ func runPeerTubeImportWorker(ctx context.Context, logger *slog.Logger, svc *peer
 			FailMsg: "peertube import drain failed",
 			Run: func(ctx context.Context, _ time.Time) (int, error) {
 				return svc.DrainDueRuns(ctx, 1)
+			},
+		}},
+	}.Run(ctx, logger)
+}
+
+// runSuspensionExpiryWorker closes suspensions whose time is up and makes hidden
+// content public again, then has the media mirror re-evaluate those accounts.
+func runSuspensionExpiryWorker(ctx context.Context, logger *slog.Logger, svc *admin.Service, leader *leaderlock.Elector, reopened func(context.Context, uuid.UUID) error) {
+	jobloop.Loop{
+		Interval: time.Minute,
+		Leader:   leader,
+		Passes: []jobloop.Pass{{
+			FailMsg: "suspension expiry failed",
+			Run: func(ctx context.Context, _ time.Time) (int, error) {
+				ids, err := svc.ExpireSuspensions(ctx)
+				for _, id := range ids {
+					if merr := reopened(ctx, id); merr != nil {
+						logger.Warn("ipfs mirror reeval enqueue failed", "user_id", id, "error", merr)
+					}
+				}
+				return len(ids), err
 			},
 		}},
 	}.Run(ctx, logger)

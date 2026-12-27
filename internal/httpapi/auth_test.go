@@ -47,6 +47,7 @@ type regReqRow struct {
 
 // authFakeRepo is a tiny in-memory auth.Repository for handler tests.
 type authFakeRepo struct {
+	sanctions []sqlcgen.AccountSanction
 	// requested is every CreateRegistrationRequest argument, in order.
 	requested []sqlcgen.CreateRegistrationRequestParams
 	// created is every CreateUser argument, in order (the consent a signup
@@ -251,7 +252,7 @@ func (f *authFakeRepo) GetUserBan(_ context.Context, id uuid.UUID) (sqlcgen.User
 	if b, ok := f.bans[id]; ok {
 		return b, nil
 	}
-	return sqlcgen.UserBan{}, errors.New("not found")
+	return sqlcgen.UserBan{}, pgx.ErrNoRows
 }
 
 func (f *authFakeRepo) DeactivateUser(_ context.Context, id uuid.UUID) error {

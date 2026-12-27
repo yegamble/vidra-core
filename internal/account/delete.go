@@ -156,6 +156,9 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 	if err := s.repo.DeleteUserBan(ctx, userID); err != nil {
 		return fmt.Errorf("account: delete ban explanation: %w", err)
 	}
+	if err := s.repo.DeleteAccountSanctions(ctx, userID); err != nil {
+		return fmt.Errorf("account: delete enforcement history: %w", err)
+	}
 	// Export rows + their archive blobs (the archive contains account data —
 	// it must not outlive the account).
 	exportKeys, err := s.repo.DeleteAccountExportsByUser(ctx, userID)

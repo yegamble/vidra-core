@@ -611,6 +611,11 @@ func (s *Server) handleLogin(c *echo.Context) error {
 			// caller may have signed in with a username.
 			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "invalid_credentials")
 			return echo.NewHTTPError(http.StatusUnauthorized, "invalid credentials")
+		case errors.As(err, new(*auth.SuspendedError)):
+			// Rendered as account_suspended with the end time and stated reason;
+			// like the case below, only once the password is proven.
+			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "account_suspended")
+			return err
 		case errors.Is(err, auth.ErrAccountDeactivatedSelf):
 			// Checked BEFORE the generic case it wraps. The password is proven
 			// and the owner closed this account themselves, so the login form

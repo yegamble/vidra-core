@@ -1,0 +1,104 @@
+package httpapi
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+func sanction(f *modFixture, tok, id, body string) int {
+	return sendJSONAuth(f.env.srv, http.MethodPost, "/api/v1/admin/users/"+id+"/sanctions", body, tok).Code
+}
+
+func TestSanctionPermissionsAndValidation(t *testing.T) {
+	f := newModFixture(t)
+	ownerID := userIDByName(t, adminUsers(t, f.env.srv, "", f.owner).Users, "mona")
+	const warn = `{"kind":"warning","reason":"spam"}`
+	for _, tc := range []struct {
+		name, tok, target, body string
+		want                    int
+	}{
+		{"user cannot", f.uma, f.vicID, warn, 403},
+		{"moderator warns user", f.mo, f.vicID, warn, 204},
+		{"moderator notes user", f.mo, f.vicID, `{"kind":"note","internal_note":"watch"}`, 204},
+		{"moderator cannot touch moderator", f.mo, f.mo2ID, warn, 403},
+		{"moderator cannot touch self", f.mo, f.moID, warn, 403},
+		{"admin cannot sanction owner", f.ada, ownerID, warn, 422},
+		{"admin cannot sanction admin", f.owner, f.adaID, warn, 422},
+		{"admin cannot sanction self", f.ada, f.adaID, warn, 422},
+		{"unknown kind", f.ada, f.vicID, `{"kind":"shame","reason":"x"}`, 422},
+		{"reason required", f.ada, f.vicID, `{"kind":"ban"}`, 422},
+		{"duration required", f.ada, f.vicID, `{"kind":"suspension","reason":"x"}`, 422},
+		{"too short", f.ada, f.vicID, `{"kind":"suspension","reason":"x","duration_seconds":3599}`, 422},
+		{"overflowing", f.ada, f.vicID, `{"kind":"suspension","reason":"x","duration_seconds":9223372036854775807}`, 422},
+		{"duration on a ban", f.ada, f.vicID, `{"kind":"ban","reason":"x","duration_seconds":3600}`, 422},
+		{"unknown account", f.ada, "00000000-0000-4000-8000-000000000001", warn, 404},
+	} {
+		if got := sanction(f, tc.tok, tc.target, tc.body); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSuspensionLocksOutTellsWhyAndLifts(t *testing.T) {
+	f := newModFixture(t)
+	const login = `{"email":"uma@example.test","password":"supersecret"}`
+	if got := sanction(f, f.mo, f.umaID, `{"kind":"suspension","reason":"cool off","internal_note":"third time","duration_seconds":3600}`); got != 204 {
+		t.Fatalf("suspend = %d", got)
+	}
+	rec := sendJSONAuth(f.env.srv, http.MethodPost, "/api/v1/auth/login", login, "")
+	body := rec.Body.String()
+	if rec.Code != 403 || !strings.Contains(body, `"account_suspended"`) || !strings.Contains(body, "suspended_until") || !strings.Contains(body, "cool off") {
+		t.Fatalf("login = %d %s", rec.Code, body)
+	}
+	if strings.Contains(body, "third time") {
+		t.Fatal("the staff-only note reached the account holder")
+	}
+	wrong := sendJSONAuth(f.env.srv, http.MethodPost, "/api/v1/auth/login", `{"email":"uma@example.test","password":"wrong-password"}`, "")
+	if wrong.Code != 401 || strings.Contains(wrong.Body.String(), "suspend") {
+		t.Fatalf("wrong password = %d %s; must not reveal the suspension", wrong.Code, wrong.Body.String())
+	}
+	if rec := sendJSONAuth(f.env.srv, http.MethodGet, "/api/v1/auth/me", "", f.uma); rec.Code != 401 {
+		t.Errorf("old session = %d, want 401", rec.Code)
+	}
+	if strings.Contains(f.env.logs.String(), "cool off") || strings.Contains(f.env.logs.String(), "third time") {
+		t.Error("sanction prose reached the log")
+	}
+	lift := func() int {
+		return sendJSONAuth(f.env.srv, http.MethodDelete, "/api/v1/admin/users/"+f.umaID+"/suspension", "", f.mo).Code
+	}
+	if got := lift(); got != 204 {
+		t.Fatalf("lift = %d", got)
+	}
+	if got := lift(); got != 409 {
+		t.Errorf("second lift = %d, want 409", got)
+	}
+	if rec := sendJSONAuth(f.env.srv, http.MethodPost, "/api/v1/auth/login", login, ""); rec.Code != 200 {
+		t.Errorf("login after lift = %d", rec.Code)
+	}
+}
+
+func TestBanReplacesASuspensionAndCannotRepeat(t *testing.T) {
+	f := newModFixture(t)
+	for i, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"kind":"suspension","reason":"a","duration_seconds":3600,"hide_content":true}`, 204},
+		{`{"kind":"suspension","reason":"longer","duration_seconds":7200,"hide_content":true}`, 204},
+		{`{"kind":"ban","reason":"b"}`, 204},
+		{`{"kind":"ban","reason":"again"}`, 409},
+		{`{"kind":"suspension","reason":"c","duration_seconds":3600}`, 409},
+	} {
+		if got := sanction(f, f.ada, f.umaID, tc.body); got != tc.want {
+			t.Fatalf("step %d = %d, want %d", i, got, tc.want)
+		}
+	}
+	rec := sendJSONAuth(f.env.srv, http.MethodGet, "/api/v1/admin/users/"+f.umaID+"/sanctions", "", f.mo)
+	if rec.Code != 200 || strings.Count(rec.Body.String(), `"kind":`) != 3 {
+		t.Fatalf("history = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := patchUser(f.env, f.mo, f.umaID, `{"is_active":true}`); rec.Code != 200 {
+		t.Fatalf("unban = %d", rec.Code)
+	}
+}

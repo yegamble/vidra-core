@@ -506,6 +506,14 @@ func (s *Service) CompleteMFAChallenge(ctx context.Context, mfaToken, code, user
 		return sqlcgen.User{}, Tokens{}, "", ErrInvalidMFAToken
 	}
 
+	// Suspended between the password and the code: the pending sign-in is over.
+	if err := s.checkSuspended(ctx, userID); err != nil {
+		if errors.Is(err, ErrAccountDisabled) {
+			err = ErrInvalidMFAToken
+		}
+		return sqlcgen.User{}, Tokens{}, "", err
+	}
+
 	method := MFAMethodTOTP
 	if looksLikeTOTPCode(code) {
 		secret, err := s.openTOTPSecret(userID, row.TotpSecretSealed)

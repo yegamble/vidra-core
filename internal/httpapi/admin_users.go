@@ -61,6 +61,8 @@ type adminUserView struct {
 	BanReason *string    `json:"ban_reason"`
 	BannedAt  *time.Time `json:"banned_at"`
 	BannedBy  *string    `json:"banned_by"`
+	// SuspendedUntil is when the suspension in force ends; null when there is none.
+	SuspendedUntil *time.Time `json:"suspended_until"`
 }
 
 // withDaily attaches the per-user daily quota override and the 24h usage.
@@ -101,13 +103,15 @@ func newAdminUserView(u sqlcgen.User, usedBytes int64, mfaEnabled bool) adminUse
 // newAdminUserViewFromRow builds the view from a ListUsers row (which carries
 // the usage aggregate inline, so the list costs one query).
 func newAdminUserViewFromRow(r sqlcgen.ListUsersRow) adminUserView {
-	return newAdminUserView(sqlcgen.User{
+	v := newAdminUserView(sqlcgen.User{
 		ID: r.ID, Username: r.Username, Email: r.Email, Role: r.Role,
 		IsActive: r.IsActive, EmailVerified: r.EmailVerified,
 		BypassQuarantine: r.BypassQuarantine,
 		DisplayName:      r.DisplayName, StorageQuotaBytes: r.StorageQuotaBytes,
 		CreatedAt: r.CreatedAt, DeletedAt: r.DeletedAt, IsOwner: r.IsOwner,
 	}, r.StorageUsedBytes, r.MfaEnabled).withDaily(r.DailyQuotaBytes, r.DailyUsedBytes).withBan(r.BanReason, pgconv.TimeOrNil(r.BannedAt), r.BannedBy)
+	v.SuspendedUntil = pgconv.TimeOrNil(r.SuspendedUntil)
+	return v
 }
 
 // Page bounds for the admin user list. These are the user list's OWN limits:
@@ -126,7 +130,7 @@ type adminUserListResponse struct {
 }
 
 func (s *Server) handleListUsers(c *echo.Context) error {
-	filter, err := parseEnumParam(c, "filter", []string{"all", "staff", "deactivated"}, "all")
+	filter, err := parseEnumParam(c, "filter", []string{"all", "staff", "deactivated", "suspended"}, "all")
 	if err != nil {
 		return err
 	}
@@ -144,6 +148,8 @@ func (s *Server) handleListUsers(c *echo.Context) error {
 		total = counts.Staff
 	case "deactivated":
 		total = counts.Deactivated
+	case "suspended":
+		total = counts.Suspended
 	}
 	views := make([]adminUserView, 0, len(users))
 	for _, u := range users {
@@ -321,6 +327,9 @@ func (s *Server) handleUpdateUser(c *echo.Context) error {
 	if ban, ok := s.adminsvc.Ban(c.Request().Context(), targetID); ok && !res.After.IsActive {
 		at := ban.BannedAt
 		view = view.withBan(&ban.Reason, &at, ban.BannedBy)
+	}
+	if view.SuspendedUntil, err = s.adminsvc.SuspendedUntil(c.Request().Context(), targetID); err != nil {
+		return err
 	}
 	return c.JSON(http.StatusOK, view)
 }

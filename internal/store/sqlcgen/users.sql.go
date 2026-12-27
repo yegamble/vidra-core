@@ -212,7 +212,10 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 const countUsersMatching = `-- name: CountUsersMatching :one
 SELECT count(*) AS "all",
        count(*) FILTER (WHERE u.role IN ('admin', 'moderator')) AS staff,
-       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated
+       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM account_sanctions sp
+                                      WHERE sp.user_id = u.id AND sp.kind = 'suspension'
+                                        AND sp.lifted_at IS NULL AND sp.ends_at > now())) AS suspended
 FROM users u
 WHERE ($1::text = ''
        OR u.username ILIKE '%' || $1::text || '%'
@@ -226,13 +229,19 @@ type CountUsersMatchingRow struct {
 	All         int64 `json:"all"`
 	Staff       int64 `json:"staff"`
 	Deactivated int64 `json:"deactivated"`
+	Suspended   int64 `json:"suspended"`
 }
 
 // All counts use the same search as ListUsers, independently of the selected page.
 func (q *Queries) CountUsersMatching(ctx context.Context, query string) (CountUsersMatchingRow, error) {
 	row := q.db.QueryRow(ctx, countUsersMatching, query)
 	var i CountUsersMatchingRow
-	err := row.Scan(&i.All, &i.Staff, &i.Deactivated)
+	err := row.Scan(
+		&i.All,
+		&i.Staff,
+		&i.Deactivated,
+		&i.Suspended,
+	)
 	return i, err
 }
 
@@ -658,6 +667,7 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
        -- that asked per row would issue a query per account on every page.
        EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id AND m.enabled) AS mfa_enabled,
        b.reason AS ban_reason, b.banned_at AS banned_at, b.banned_by AS banned_by,
+       sp.ends_at AS suspended_until,
        -- Per-user rolling-24h quota override (NULL = instance default) and the
        -- bytes ledgered in the trailing window, for the admin quota column.
        dq.daily_quota_bytes AS daily_quota_bytes,
@@ -665,6 +675,8 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
          WHERE e.user_id = u.id AND e.created_at > now() - interval '24 hours') AS daily_used_bytes
 FROM users u
 LEFT JOIN user_bans b ON b.user_id = u.id
+LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
+                              AND sp.lifted_at IS NULL AND sp.ends_at > now()
 LEFT JOIN user_daily_quotas dq ON dq.user_id = u.id
 WHERE ($1::text = ''
        OR u.username ILIKE '%' || $1::text || '%'
@@ -674,6 +686,7 @@ WHERE ($1::text = ''
                        OR ch.display_name ILIKE '%' || $1::text || '%'))
   AND ($2::text IN ('', 'all')
        OR ($2::text = 'staff' AND u.role IN ('admin', 'moderator'))
+       OR ($2::text = 'suspended' AND sp.id IS NOT NULL)
        OR ($2::text = 'deactivated' AND NOT u.is_active AND u.deleted_at IS NULL))
 ORDER BY u.created_at DESC, u.id DESC
 LIMIT $4 OFFSET $3
@@ -711,6 +724,7 @@ type ListUsersRow struct {
 	BanReason                *string            `json:"ban_reason"`
 	BannedAt                 pgtype.Timestamptz `json:"banned_at"`
 	BannedBy                 pgtype.UUID        `json:"banned_by"`
+	SuspendedUntil           pgtype.Timestamptz `json:"suspended_until"`
 	DailyQuotaBytes          *int64             `json:"daily_quota_bytes"`
 	DailyUsedBytes           int64              `json:"daily_used_bytes"`
 }
@@ -760,6 +774,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUse
 			&i.BanReason,
 			&i.BannedAt,
 			&i.BannedBy,
+			&i.SuspendedUntil,
 			&i.DailyQuotaBytes,
 			&i.DailyUsedBytes,
 		); err != nil {

@@ -100,6 +100,14 @@ type Repository interface {
 	UpsertUserBan(ctx context.Context, arg sqlcgen.UpsertUserBanParams) error
 	DeleteUserBan(ctx context.Context, userID uuid.UUID) error
 	GetUserBan(ctx context.Context, userID uuid.UUID) (sqlcgen.UserBan, error)
+	// The enforcement history and timed suspensions (0218); see sanctions.go.
+	CreateAccountSanction(ctx context.Context, arg sqlcgen.CreateAccountSanctionParams) (sqlcgen.AccountSanction, error)
+	ListAccountSanctions(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListAccountSanctionsRow, error)
+	GetOpenSuspension(ctx context.Context, userID uuid.UUID) (sqlcgen.AccountSanction, error)
+	CloseOpenSanctions(ctx context.Context, arg sqlcgen.CloseOpenSanctionsParams) error
+	LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	ListExpiredSuspensionUsers(ctx context.Context) ([]uuid.UUID, error)
+	ExpireSuspension(ctx context.Context, userID uuid.UUID) (int64, error)
 	// Per-user rolling-24h upload quota override (user_daily_quotas) and the
 	// ledger it is measured against.
 	GetUserDailyQuota(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -320,6 +328,11 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 		if err := repo.ClearSelfDeactivation(ctx, targetID); err != nil {
 			return err
 		}
+		// Either direction also settles an open suspension: a ban replaces it (so
+		// its expiry can never reopen a banned account) and an unban ends it.
+		if err := closeSanctions(ctx, repo, callerID, targetID, SanctionSuspension); err != nil {
+			return err
+		}
 		if !*in.IsActive {
 			// The explanation is written in the same transaction, BEFORE
 			// sessions are revoked, so a failure here can leave neither a
@@ -332,11 +345,20 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 				if in.BanReason != nil {
 					reason = strings.TrimSpace(*in.BanReason)
 				}
-				return repo.UpsertUserBan(ctx, sqlcgen.UpsertUserBanParams{
+				if err := repo.UpsertUserBan(ctx, sqlcgen.UpsertUserBanParams{
 					UserID: targetID, Reason: reason, BannedBy: pgtype.UUID{Bytes: callerID, Valid: true},
+				}); err != nil {
+					return err
+				}
+				_, err := repo.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{
+					UserID: targetID, Kind: SanctionBan, Reason: reason, CreatedBy: pgtype.UUID{Bytes: callerID, Valid: true},
 				})
+				return err
 			}
 			return nil
+		}
+		if err := closeSanctions(ctx, repo, callerID, targetID, SanctionBan); err != nil {
+			return err
 		}
 		return repo.DeleteUserBan(ctx, targetID)
 	})

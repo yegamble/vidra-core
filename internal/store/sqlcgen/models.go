@@ -32,6 +32,21 @@ type AccountExport struct {
 	UpdatedAt     time.Time          `json:"updated_at"`
 }
 
+type AccountSanction struct {
+	ID             uuid.UUID          `json:"id"`
+	UserID         uuid.UUID          `json:"user_id"`
+	Kind           string             `json:"kind"`
+	Reason         string             `json:"reason"`
+	InternalNote   string             `json:"internal_note"`
+	HideContent    bool               `json:"hide_content"`
+	EndsAt         pgtype.Timestamptz `json:"ends_at"`
+	CreatedAt      time.Time          `json:"created_at"`
+	CreatedBy      pgtype.UUID        `json:"created_by"`
+	LiftedAt       pgtype.Timestamptz `json:"lifted_at"`
+	LiftedBy       pgtype.UUID        `json:"lifted_by"`
+	AcknowledgedAt pgtype.Timestamptz `json:"acknowledged_at"`
+}
+
 type ActorHandle struct {
 	HandleLower   string      `json:"handle_lower"`
 	UserID        pgtype.UUID `json:"user_id"`
