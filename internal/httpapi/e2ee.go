@@ -12,6 +12,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/e2ee"
 	"github.com/vidra/vidra-core/internal/observability"
+	"github.com/vidra/vidra-core/internal/ratelimit"
 )
 
 // e2eeDeviceView is the projection of a registered E2EE device. Only PUBLIC
@@ -36,6 +37,23 @@ func newE2EEDeviceView(d e2ee.Device) e2eeDeviceView {
 		CreatedAt:   d.CreatedAt,
 		LastSeenAt:  d.LastSeenAt,
 	}
+}
+
+// e2eePeerDeviceView is a device as SOMEONE ELSE may see it: what encrypting
+// to it needs and nothing more. A device's name is free text its owner typed
+// ("Ana's work laptop") and its last activity says when they were online;
+// neither is the other person's to read. created_at stays: clients order a
+// person's devices by it.
+type e2eePeerDeviceView struct {
+	ID          string    `json:"id"`
+	UserID      string    `json:"user_id"`
+	IdentityKey string    `json:"identity_key"`
+	SigningKey  string    `json:"signing_key"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type e2eePeerDeviceListResponse struct {
+	Devices []e2eePeerDeviceView `json:"devices"`
 }
 
 type e2eeDeviceListResponse struct {
@@ -238,11 +256,14 @@ func (s *Server) handleListUserE2EEDevices(c *echo.Context) error {
 		}
 		return err
 	}
-	views := make([]e2eeDeviceView, 0, len(devices))
+	views := make([]e2eePeerDeviceView, 0, len(devices))
 	for _, d := range devices {
-		views = append(views, newE2EEDeviceView(d))
+		views = append(views, e2eePeerDeviceView{
+			ID: d.ID.String(), UserID: d.UserID.String(),
+			IdentityKey: d.IdentityKey, SigningKey: d.SigningKey, CreatedAt: d.CreatedAt,
+		})
 	}
-	return c.JSON(http.StatusOK, e2eeDeviceListResponse{Devices: views})
+	return c.JSON(http.StatusOK, e2eePeerDeviceListResponse{Devices: views})
 }
 
 // handleUploadOneTimeKeys stores a batch of public one-time prekeys for one of
@@ -300,6 +321,35 @@ func (s *Server) handleCountOneTimeKeys(c *echo.Context) error {
 // target user. Behind requireAuth and participant-gated like the peer device
 // listing. Audited with COUNTS ONLY — key material never reaches the audit
 // trail or logs.
+// defaultE2EEClaimRateLimit: claims by one caller from one target, per hour.
+const defaultE2EEClaimRateLimit = 30
+
+// e2eeClaimRateLimit bounds how often one caller may claim one target's keys.
+// A claim takes a single-use key from every device of the target, and a device
+// replaces them only while it is online, so without a bound one account could
+// spend them all. Keyed by caller AND target, so reaching the bound for one
+// person never stands between the caller and anyone else. A target that is not
+// an id is left to the handler, which answers 404.
+func (s *Server) e2eeClaimRateLimit() echo.MiddlewareFunc {
+	return s.limitBy(limitRule{
+		resolve: func(c *echo.Context) (*ratelimit.Limiter, string, bool) {
+			callerID, _, ok := principalFromContext(c)
+			targetID, err := uuid.Parse(c.Param("id"))
+			if !ok || err != nil || s.e2eeClaimLimit == nil {
+				return nil, "", false
+			}
+			return s.e2eeClaimLimit, "e2ee-claim:" + callerID.String() + ":" + targetID.String(), true
+		},
+		unavailable: "e2ee claim rate limiter unavailable, failing open",
+		denied:      "you have asked for this person's encryption keys too often; wait before trying again",
+		auditReason: "e2ee_claim_rate_limited",
+		auditActor: func(c *echo.Context) string {
+			callerID, _, _ := principalFromContext(c)
+			return callerID.String()
+		},
+	})
+}
+
 func (s *Server) handleClaimOneTimeKeys(c *echo.Context) error {
 	callerID, _, err := mustPrincipal(c)
 	if err != nil {

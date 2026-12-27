@@ -351,6 +351,11 @@ func (s *Service) checkUpdate(ctx context.Context, repo Repository, callerID uui
 		if !onlyBan || target.Role != RoleUser || target.IsOwner || callerID == target.ID {
 			return ErrModeratorForbidden
 		}
+		if in.IsActive != nil && !*in.IsActive {
+			if err := guardClosedAccount(ctx, repo, target); err != nil {
+				return err
+			}
+		}
 		// A moderator lifts BANS only: an account its owner closed (or a staff
 		// action with no ban row) is not theirs to reopen.
 		if in.IsActive != nil && *in.IsActive && !target.IsActive {
@@ -431,6 +436,14 @@ func (s *Service) checkUpdate(ctx context.Context, repo Repository, callerID uui
 // surgical one. Recorded, not half-built.
 func ensureAdminRemains(ctx context.Context, repo Repository, target sqlcgen.User) error {
 	if target.Role != RoleAdmin || !target.IsActive || target.DeletedAt.Valid {
+		return nil
+	}
+	// A suspended admin is not in the count below, so losing one costs nothing.
+	open, err := openSuspension(ctx, repo, target.ID)
+	if err != nil {
+		return err
+	}
+	if open != nil && open.EndsAt.Time.After(time.Now()) {
 		return nil
 	}
 	n, err := repo.CountActiveAdmins(ctx)

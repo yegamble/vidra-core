@@ -194,6 +194,10 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 			// Deleted concurrently between the initial check and here.
 			return ErrNotFound
 		}
+		// Only for a sanction written at this very moment; the statement above
+		// removed the rest. The account is gone either way, and a retry would
+		// find nothing to delete, so a failure here must not report one.
+		_ = s.repo.DeleteAccountSanctions(ctx, userID)
 		return nil
 	}
 	return fmt.Errorf("account: anonymize user: %w", lastErr)
