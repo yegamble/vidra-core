@@ -2667,6 +2667,7 @@ func (s *Server) routes() {
 		api.POST("/conversations/:id/read", s.handleMarkConversationRead, s.requireAuth, s.requireMessaging)
 		api.POST("/conversations/:id/members", s.handleAddConversationMember, s.requireAuth, s.requireMessaging, s.groupChangeRateLimit())
 		api.DELETE("/conversations/:id/members/:userId", s.handleRemoveConversationMember, s.requireAuth, s.requireMessaging)
+		api.PUT("/conversations/:id/mute", s.handleMuteConversation, s.requireAuth, s.requireMessaging)
 		api.DELETE("/messages/:id", s.handleDeleteMessage, s.requireAuth, s.requireMessaging)
 		api.POST("/messages/:id/report", s.handleReportMessage, s.requireAuth, s.requireMessaging)
 		api.GET("/me/messaging-prefs", s.handleGetMessagingPrefs, s.requireAuth, s.requireMessaging)

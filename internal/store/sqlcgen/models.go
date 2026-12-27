@@ -313,6 +313,7 @@ type ConversationParticipant struct {
 	LastReadMessageID pgtype.UUID        `json:"last_read_message_id"`
 	LastReadAt        pgtype.Timestamptz `json:"last_read_at"`
 	JoinedAt          time.Time          `json:"joined_at"`
+	Muted             bool               `json:"muted"`
 }
 
 type CurrentRetainedScanRecovery struct {

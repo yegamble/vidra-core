@@ -216,6 +216,7 @@ type Repository interface {
 	CountConversations(ctx context.Context, arg sqlcgen.CountConversationsParams) (int64, error)
 	ListConversationMembers(ctx context.Context, conversationIds []uuid.UUID) ([]sqlcgen.ListConversationMembersRow, error)
 	LeaveConversation(ctx context.Context, arg sqlcgen.LeaveConversationParams) (int64, error)
+	SetConversationMuted(ctx context.Context, arg sqlcgen.SetConversationMutedParams) (int64, error)
 	memberWriter
 	groupWriter
 	RemoveConversationParticipant(ctx context.Context, arg sqlcgen.RemoveConversationParticipantParams) (int64, error)
@@ -343,6 +344,9 @@ type Summary struct {
 	Kind      string   // KindDirect or KindGroup
 	Title     string   // a group's name; "" when it has none, and for a pair
 	Members   []Member // a group's members, longest-standing first; nil for a pair
+	// Muted is the caller's own switch on a group: they are not notified of
+	// its messages. Always false for a pair.
+	Muted bool
 	// Who can remove members from a group: its creator while they are a
 	// member, otherwise its longest-standing member. uuid.Nil for a pair.
 	OwnerID uuid.UUID
@@ -574,7 +578,7 @@ func (s *Service) ListConversations(ctx context.Context, meID uuid.UUID, include
 
 func summaryFromRow(r sqlcgen.ListConversationsRow) Summary {
 	return Summary{
-		ID: r.ID, UpdatedAt: r.UpdatedAt, Encrypted: r.Encrypted, Kind: r.Kind, Title: r.Title,
+		ID: r.ID, UpdatedAt: r.UpdatedAt, Encrypted: r.Encrypted, Kind: r.Kind, Title: r.Title, Muted: r.Muted,
 		OtherUserID: r.OtherUserID, OtherUsername: r.OtherUsername, OtherDisplayName: r.OtherDisplayName,
 		OtherHasAvatar:  r.OtherHasAvatar,
 		LastMessageBody: r.LastMessageBody, LastMessageAt: r.LastMessageAt,
@@ -762,6 +766,32 @@ func (s *Service) AddMember(ctx context.Context, actorID, conversationID, target
 	return write(s.repo)
 }
 
+// SetMuted turns the caller's notifications for a group off or on. It is the
+// member's own setting and changes nothing for anyone else. A caller who is not
+// in the conversation gets ErrNotParticipant; a pair cannot be muted this way.
+func (s *Service) SetMuted(ctx context.Context, meID, conversationID uuid.UUID, muted bool) error {
+	members, err := s.repo.ListConversationMembers(ctx, []uuid.UUID{conversationID})
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(members, func(m sqlcgen.ListConversationMembersRow) bool { return m.UserID == meID }) {
+		return ErrNotParticipant
+	}
+	if members[0].Kind != KindGroup {
+		return ErrNotGroup
+	}
+	n, err := s.repo.SetConversationMuted(ctx, sqlcgen.SetConversationMutedParams{
+		ConversationID: conversationID, UserID: meID, Muted: muted,
+	})
+	if err != nil {
+		return err
+	}
+	if n == 0 { // they left between the check and the write
+		return ErrNotParticipant
+	}
+	return nil
+}
+
 // RemoveMember takes targetID out of a group. Taking yourself out is leaving:
 // any member may, and it is recorded so the others cannot add them back.
 // Taking someone else out is for the group's owner alone. Either way the
@@ -913,13 +943,24 @@ func (s *Service) SendMessage(ctx context.Context, meID, conversationID uuid.UUI
 }
 
 // Recipients returns who a message from senderID should be announced to: every
-// other member, less anyone with a block between them and the sender in either
-// direction. A member whose block cannot be checked is left out; a missing
+// other member, less anyone who muted the conversation and anyone with a block
+// between them and the sender in either direction. A member whose block cannot be checked is left out; a missing
 // notification is the smaller harm.
 func (s *Service) Recipients(ctx context.Context, conversationID, senderID uuid.UUID) ([]uuid.UUID, error) {
-	others, _, err := s.others(ctx, conversationID, senderID)
-	if err != nil || s.blocker == nil {
-		return others, err
+	rows, err := s.repo.ListOtherParticipants(ctx, sqlcgen.ListOtherParticipantsParams{
+		ConversationID: conversationID, UserID: senderID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	others := make([]uuid.UUID, 0, len(rows))
+	for _, r := range rows {
+		if !r.Muted { // a member who muted the group is not notified of it
+			others = append(others, r.UserID)
+		}
+	}
+	if s.blocker == nil {
+		return others, nil
 	}
 	out := make([]uuid.UUID, 0, len(others))
 	for _, other := range others {

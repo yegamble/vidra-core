@@ -87,6 +87,7 @@ type conversationSummaryView struct {
 	Title            string                   `json:"title,omitempty"`
 	Members          []conversationMemberView `json:"members,omitempty"`
 	OwnerID          string                   `json:"owner_id,omitempty"`
+	Muted            bool                     `json:"muted"`
 	OtherUserID      string                   `json:"other_user_id"`
 	OtherUsername    string                   `json:"other_username"`
 	OtherDisplayName string                   `json:"other_display_name"`
@@ -109,7 +110,7 @@ func newConversationSummaryView(it messaging.Summary) conversationSummaryView {
 	}
 	return conversationSummaryView{
 		ID: it.ID.String(), UpdatedAt: it.UpdatedAt, Encrypted: it.Encrypted,
-		Kind: it.Kind, Title: it.Title, Members: members, OwnerID: owner, OtherUserID: it.OtherUserID.String(),
+		Kind: it.Kind, Title: it.Title, Members: members, OwnerID: owner, Muted: it.Muted, OtherUserID: it.OtherUserID.String(),
 		OtherUsername: it.OtherUsername, OtherDisplayName: it.OtherDisplayName,
 		OtherHasAvatar:  it.OtherHasAvatar,
 		LastMessageBody: it.LastMessageBody, LastMessageAt: it.LastMessageAt,

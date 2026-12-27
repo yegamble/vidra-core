@@ -17,6 +17,7 @@ import (
 type fakeGroupInfo struct {
 	title     string
 	createdBy uuid.UUID
+	muted     map[uuid.UUID]bool
 }
 
 func (f *messagingFakeRepo) kind(conv uuid.UUID) string {
@@ -52,6 +53,23 @@ func (f *messagingFakeRepo) ListConversationMembers(ctx context.Context, ids []u
 		}
 	}
 	return rows, nil
+}
+
+func (f *messagingFakeRepo) SetConversationMuted(_ context.Context, a sqlcgen.SetConversationMutedParams) (int64, error) {
+	if f.groups[a.ConversationID] == nil || !f.participants[a.ConversationID][a.UserID] {
+		return 0, nil
+	}
+	if f.groups[a.ConversationID].muted == nil {
+		f.groups[a.ConversationID].muted = map[uuid.UUID]bool{}
+	}
+	f.groups[a.ConversationID].muted[a.UserID] = a.Muted
+	return 1, nil
+}
+
+// mutedBy reports whether user muted the conversation.
+func (f *messagingFakeRepo) mutedBy(conv, user uuid.UUID) bool {
+	g := f.groups[conv]
+	return g != nil && g.muted[user]
 }
 
 func (f *messagingFakeRepo) LockGroupConversation(_ context.Context, id uuid.UUID) (uuid.UUID, error) {

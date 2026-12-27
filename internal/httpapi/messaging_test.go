@@ -329,7 +329,7 @@ func (f *messagingFakeRepo) ListOtherParticipants(_ context.Context, a sqlcgen.L
 	var rows []sqlcgen.ListOtherParticipantsRow
 	for _, uid := range f.joined[a.ConversationID] {
 		if uid != a.UserID {
-			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: f.kind(a.ConversationID)})
+			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: f.kind(a.ConversationID), Muted: f.mutedBy(a.ConversationID, uid)})
 		}
 	}
 	return rows, nil
@@ -474,7 +474,7 @@ func (f *messagingFakeRepo) conversationRows(ctx context.Context, a sqlcgen.List
 			title = g.title
 		}
 		row := sqlcgen.ListConversationsRow{
-			ID: id, UpdatedAt: updated, Encrypted: f.encrypted[id], Kind: f.kind(id), Title: title, OtherUserID: other,
+			ID: id, UpdatedAt: updated, Encrypted: f.encrypted[id], Kind: f.kind(id), Title: title, Muted: f.mutedBy(id, a.UserID), OtherUserID: other,
 			OtherUsername: u.Username, OtherDisplayName: u.DisplayName, LastMessageAt: updated,
 			OtherHasAvatar: f.avatars[other],
 		}

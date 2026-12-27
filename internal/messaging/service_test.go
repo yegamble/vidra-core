@@ -62,6 +62,7 @@ type fakeRepo struct {
 	joined       map[uuid.UUID][]uuid.UUID             // conv -> members, longest-standing first
 	departed     map[uuid.UUID]map[uuid.UUID]bool      // conv -> user -> left on their own
 	readers      []uuid.UUID                           // the viewer each message read was made for
+	muted        map[uuid.UUID]map[uuid.UUID]bool      // conv -> user -> muted it
 }
 
 func newFakeRepo(users ...uuid.UUID) *fakeRepo {
@@ -103,6 +104,20 @@ func (f *fakeRepo) LeaveConversation(_ context.Context, a sqlcgen.LeaveConversat
 		f.departed[a.ConversationID][a.UserID] = true
 	}
 	return n, nil
+}
+
+func (f *fakeRepo) SetConversationMuted(_ context.Context, a sqlcgen.SetConversationMutedParams) (int64, error) {
+	if c := f.convs[a.ConversationID]; c == nil || !c.group || !f.participants[a.ConversationID][a.UserID] {
+		return 0, nil
+	}
+	if f.muted == nil {
+		f.muted = map[uuid.UUID]map[uuid.UUID]bool{}
+	}
+	if f.muted[a.ConversationID] == nil {
+		f.muted[a.ConversationID] = map[uuid.UUID]bool{}
+	}
+	f.muted[a.ConversationID][a.UserID] = a.Muted
+	return 1, nil
 }
 
 func (f *fakeRepo) LockGroupConversation(_ context.Context, id uuid.UUID) (uuid.UUID, error) {
@@ -204,7 +219,7 @@ func (f *fakeRepo) ListOtherParticipants(_ context.Context, a sqlcgen.ListOtherP
 	var rows []sqlcgen.ListOtherParticipantsRow
 	for uid := range f.participants[a.ConversationID] {
 		if uid != a.UserID {
-			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: kind})
+			rows = append(rows, sqlcgen.ListOtherParticipantsRow{UserID: uid, Kind: kind, Muted: f.muted[a.ConversationID][uid]})
 		}
 	}
 	return rows, nil
@@ -335,7 +350,7 @@ func (f *fakeRepo) conversationRows(a sqlcgen.ListConversationsParams, includeUn
 			kind = KindGroup
 		}
 		row := sqlcgen.ListConversationsRow{
-			ID: c.id, UpdatedAt: c.updatedAt, Kind: kind, Title: c.title, OtherUserID: other,
+			ID: c.id, UpdatedAt: c.updatedAt, Kind: kind, Title: c.title, Muted: f.muted[id][a.UserID], OtherUserID: other,
 			OtherUsername: "u-" + other.String()[:8], LastMessageAt: c.updatedAt,
 			OtherHasAvatar: f.avatars[other],
 		}
