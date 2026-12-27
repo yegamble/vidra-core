@@ -329,6 +329,10 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 					return err
 				}
 				banned = true
+				// As in Sanction: no older ban row may outlive this one.
+				if err := closeSanctions(ctx, repo, callerID, targetID, SanctionBan); err != nil {
+					return err
+				}
 				_, err := repo.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{
 					UserID: targetID, Kind: SanctionBan, Reason: reason, CreatedBy: pgtype.UUID{Bytes: callerID, Valid: true},
 				})

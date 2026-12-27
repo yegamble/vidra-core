@@ -241,6 +241,36 @@ func TestAcceptingAStaleBanLeavesAClosedAccountClosed(t *testing.T) {
 	}
 }
 
+// The same stale row must not become a way around a newer ban.
+func TestANewBanClosesAnAppealAgainstAStaleOne(t *testing.T) {
+	for name, ban := range map[string]func(*modFixture) int{
+		"sanction route": func(f *modFixture) int { return sanction(f, f.ada, f.umaID, `{"kind":"ban","reason":"again"}`) },
+		"account edit": func(f *modFixture) int {
+			return patchUser(f.env, f.ada, f.umaID, `{"is_active":false,"ban_reason":"again"}`).Code
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newModFixture(t)
+			uma := uuid.MustParse(f.umaID)
+			sanction(f, f.ada, f.umaID, `{"kind":"ban","reason":"r"}`)
+			if _, err := f.env.srv.adminsvc.Appeal(t.Context(), uma, f.env.authRepo.sanctions[0].ID, "m"); err != nil {
+				t.Fatal(err)
+			}
+			id := appealQueue(t, f, f.ada, "")[0].ID
+			_ = f.env.authRepo.DeleteUserBan(t.Context(), uma)
+			if got := ban(f); got >= 300 {
+				t.Fatalf("second ban = %d", got)
+			}
+			if got := f.post(f.ada, "/api/v1/admin/appeals/"+id+"/decision", `{"decision":"accept"}`); got != 409 {
+				t.Errorf("accept = %d, want 409", got)
+			}
+			if f.env.authRepo.users["uma@example.test"].IsActive {
+				t.Error("the newer ban was undone")
+			}
+		})
+	}
+}
+
 func TestAppealDecisionRefusals(t *testing.T) {
 	f := newModFixture(t)
 	appeal := func(id, body string) string {

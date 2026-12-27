@@ -150,6 +150,11 @@ func (s *Service) Sanction(ctx context.Context, callerID, targetID uuid.UUID, in
 			if err := closeSanctions(ctx, repo, callerID, targetID, SanctionSuspension); err != nil {
 				return err
 			}
+			// A row left open by a ban that was lifted without history (see
+			// withdrawSanction) must not keep an appeal alive against this one.
+			if err := closeSanctions(ctx, repo, callerID, targetID, SanctionBan); err != nil {
+				return err
+			}
 			if err := setActive(ctx, repo, &res, false); err != nil {
 				return err
 			}
