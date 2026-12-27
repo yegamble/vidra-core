@@ -204,14 +204,14 @@ const createNotification = `-- name: CreateNotification :one
 WITH n AS (
     INSERT INTO notifications (user_id, type, actor_id, channel_id, video_id, comment_id, conversation_id, report_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-    RETURNING id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id
+    RETURNING id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id, appeal_id
 ), owed AS (
     INSERT INTO notification_emails (notification_id)
     SELECT n.id FROM n
     JOIN notification_prefs np ON np.user_id = n.user_id AND np.type = n.type
     WHERE np.email_enabled
 )
-SELECT id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id
+SELECT id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id, appeal_id
 FROM n
 `
 
@@ -241,6 +241,7 @@ type CreateNotificationRow struct {
 	RegistrationRequestID pgtype.UUID        `json:"registration_request_id"`
 	RemoteFollowID        pgtype.UUID        `json:"remote_follow_id"`
 	ReportMessageID       pgtype.UUID        `json:"report_message_id"`
+	AppealID              pgtype.UUID        `json:"appeal_id"`
 }
 
 // Record a notification for a recipient (user_id). Context columns are optional
@@ -279,6 +280,7 @@ func (q *Queries) CreateNotification(ctx context.Context, arg CreateNotification
 		&i.RegistrationRequestID,
 		&i.RemoteFollowID,
 		&i.ReportMessageID,
+		&i.AppealID,
 	)
 	return i, err
 }
@@ -352,7 +354,7 @@ func (q *Queries) FollowNotificationRecipient(ctx context.Context, arg FollowNot
 
 const listNotifications = `-- name: ListNotifications :many
 SELECT n.id, n.type, n.actor_id, n.channel_id, n.video_id, n.comment_id,
-       n.conversation_id, n.report_id, n.read_at, n.created_at,
+       n.conversation_id, n.report_id, n.appeal_id, n.read_at, n.created_at,
        a.username AS actor_username, a.display_name AS actor_display_name,
        c.handle AS channel_handle, c.display_name AS channel_display_name,
        v.title AS video_title,
@@ -398,6 +400,7 @@ type ListNotificationsRow struct {
 	CommentID          pgtype.UUID        `json:"comment_id"`
 	ConversationID     pgtype.UUID        `json:"conversation_id"`
 	ReportID           pgtype.UUID        `json:"report_id"`
+	AppealID           pgtype.UUID        `json:"appeal_id"`
 	ReadAt             pgtype.Timestamptz `json:"read_at"`
 	CreatedAt          time.Time          `json:"created_at"`
 	ActorUsername      *string            `json:"actor_username"`
@@ -438,6 +441,7 @@ func (q *Queries) ListNotifications(ctx context.Context, arg ListNotificationsPa
 			&i.CommentID,
 			&i.ConversationID,
 			&i.ReportID,
+			&i.AppealID,
 			&i.ReadAt,
 			&i.CreatedAt,
 			&i.ActorUsername,
@@ -506,6 +510,30 @@ type MarkNotificationReadParams struct {
 // not found / not theirs) from success.
 func (q *Queries) MarkNotificationRead(ctx context.Context, arg MarkNotificationReadParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markNotificationRead, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const notifyAppealDecided = `-- name: NotifyAppealDecided :execrows
+INSERT INTO notifications (user_id, type, appeal_id)
+SELECT s.user_id, 'appeal_decided', ap.id
+FROM account_appeals ap
+JOIN account_sanctions s ON s.id = ap.sanction_id
+WHERE ap.id = $1
+  AND ap.status <> 'open'
+  AND NOT EXISTS (
+      SELECT 1 FROM notification_prefs np
+      WHERE np.user_id = s.user_id AND np.type = 'appeal_decided' AND np.enabled = FALSE
+  )
+ON CONFLICT (user_id, appeal_id, type) WHERE appeal_id IS NOT NULL DO NOTHING
+`
+
+// Tells the account holder their appeal was answered. No actor: like every
+// moderation outcome, the staff member is never named.
+func (q *Queries) NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, notifyAppealDecided, appealID)
 	if err != nil {
 		return 0, err
 	}
@@ -829,6 +857,36 @@ DO NOTHING
 // notifications_federation_instance_follower_request_unread_idx.
 func (q *Queries) NotifyStaffOfInstanceFollowerRequest(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, notifyStaffOfInstanceFollowerRequest)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const notifyStaffOfNewAppeal = `-- name: NotifyStaffOfNewAppeal :execrows
+INSERT INTO notifications (user_id, type, actor_id, appeal_id)
+SELECT u.id, 'new_appeal', s.user_id, ap.id
+FROM account_appeals ap
+JOIN account_sanctions s ON s.id = ap.sanction_id
+JOIN users t ON t.id = s.user_id
+JOIN users u ON u.role = 'admin' OR (u.role = 'moderator' AND t.role = 'user' AND NOT t.is_owner)
+WHERE ap.id = $1
+  AND ap.status = 'open'
+  AND u.id <> s.user_id
+  AND u.is_active
+  AND u.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM notification_prefs np
+      WHERE np.user_id = u.id AND np.type = 'new_appeal' AND np.enabled = FALSE
+  )
+ON CONFLICT (user_id, appeal_id, type) WHERE appeal_id IS NOT NULL DO NOTHING
+`
+
+// Tells the staff who may decide it that an account holder appealed (0220).
+// Moderators cannot act on staff accounts, so those appeals reach only admins.
+// The appellant is the actor and is never told about their own appeal.
+func (q *Queries) NotifyStaffOfNewAppeal(ctx context.Context, appealID uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, notifyStaffOfNewAppeal, appealID)
 	if err != nil {
 		return 0, err
 	}

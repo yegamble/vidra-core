@@ -108,6 +108,16 @@ type Repository interface {
 	LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
 	ListExpiredSuspensionUsers(ctx context.Context) ([]uuid.UUID, error)
 	ExpireSuspension(ctx context.Context, userID uuid.UUID) (int64, error)
+	LiftSanction(ctx context.Context, arg sqlcgen.LiftSanctionParams) error
+	// Appeals and the holder's own view of their record (0220); see appeals.go.
+	ListHolderSanctions(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListHolderSanctionsRow, error)
+	AcknowledgeWarning(ctx context.Context, arg sqlcgen.AcknowledgeWarningParams) (int64, error)
+	GetHolderSanctionForAppeal(ctx context.Context, arg sqlcgen.GetHolderSanctionForAppealParams) (sqlcgen.GetHolderSanctionForAppealRow, error)
+	CreateAccountAppeal(ctx context.Context, arg sqlcgen.CreateAccountAppealParams) (sqlcgen.AccountAppeal, error)
+	ListAccountAppeals(ctx context.Context, arg sqlcgen.ListAccountAppealsParams) ([]sqlcgen.ListAccountAppealsRow, error)
+	CountAccountAppeals(ctx context.Context, arg sqlcgen.CountAccountAppealsParams) (int64, error)
+	GetAccountAppeal(ctx context.Context, id uuid.UUID) (sqlcgen.GetAccountAppealRow, error)
+	DecideAccountAppeal(ctx context.Context, arg sqlcgen.DecideAccountAppealParams) (int64, error)
 	// Per-user rolling-24h upload quota override (user_daily_quotas) and the
 	// ledger it is measured against.
 	GetUserDailyQuota(ctx context.Context, userID uuid.UUID) (int64, error)

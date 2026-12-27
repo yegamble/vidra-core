@@ -36,6 +36,7 @@ type notificationView struct {
 	// Report-resolution context. The moderator's identity is never exposed.
 	ReportID         string `json:"report_id,omitempty"`
 	ReportStatus     string `json:"report_status,omitempty"`
+	AppealID         string `json:"appeal_id,omitempty"`
 	ReportTargetType string `json:"report_target_type,omitempty"`
 	// Moderation context. Only video_rejected carries a note (migration 0130):
 	// the moderator's own words about why the upload was refused, which is what
@@ -58,6 +59,7 @@ func newNotificationView(it notification.Item) notificationView {
 		ConversationID:     it.ConversationID,
 		ReportID:           it.ReportID,
 		ReportStatus:       it.ReportStatus,
+		AppealID:           it.AppealID,
 		ReportTargetType:   it.ReportTargetType,
 		ModerationNote:     it.ModerationNote,
 	}

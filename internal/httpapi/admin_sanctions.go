@@ -23,17 +23,18 @@ import (
 // sanctionView is one row of an account's enforcement history. Staff only: it
 // carries the internal note.
 type sanctionView struct {
-	ID             string     `json:"id"`
-	Kind           string     `json:"kind"`
-	Reason         string     `json:"reason"`
-	InternalNote   string     `json:"internal_note"`
-	HideContent    bool       `json:"hide_content"`
-	EndsAt         *time.Time `json:"ends_at"`
-	CreatedAt      time.Time  `json:"created_at"`
-	CreatedBy      *string    `json:"created_by"`
-	LiftedAt       *time.Time `json:"lifted_at"`
-	LiftedBy       *string    `json:"lifted_by"`
-	AcknowledgedAt *time.Time `json:"acknowledged_at"`
+	ID             string           `json:"id"`
+	Kind           string           `json:"kind"`
+	Reason         string           `json:"reason"`
+	InternalNote   string           `json:"internal_note"`
+	HideContent    bool             `json:"hide_content"`
+	EndsAt         *time.Time       `json:"ends_at"`
+	CreatedAt      time.Time        `json:"created_at"`
+	CreatedBy      *string          `json:"created_by"`
+	LiftedAt       *time.Time       `json:"lifted_at"`
+	LiftedBy       *string          `json:"lifted_by"`
+	AcknowledgedAt *time.Time       `json:"acknowledged_at"`
+	Appeal         *staffAppealView `json:"appeal"`
 }
 
 type sanctionListResponse struct {
@@ -106,6 +107,7 @@ func (s *Server) handleListSanctions(c *echo.Context) error {
 			HideContent: r.HideContent, EndsAt: pgconv.TimeOrNil(r.EndsAt), CreatedAt: r.CreatedAt,
 			CreatedBy: r.CreatedByUsername, LiftedAt: pgconv.TimeOrNil(r.LiftedAt),
 			LiftedBy: r.LiftedByUsername, AcknowledgedAt: pgconv.TimeOrNil(r.AcknowledgedAt),
+			Appeal: sanctionAppeal(r),
 		})
 	}
 	return c.JSON(http.StatusOK, sanctionListResponse{Sanctions: views})

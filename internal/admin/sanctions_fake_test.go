@@ -57,3 +57,30 @@ func (f *fakeRepo) LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.
 
 func (f *fakeRepo) ListExpiredSuspensionUsers(context.Context) ([]uuid.UUID, error) { return nil, nil }
 func (f *fakeRepo) ExpireSuspension(context.Context, uuid.UUID) (int64, error)      { return 0, nil }
+
+// Appeals are proven over HTTP and in the store; this fake only satisfies the interface.
+func (f *fakeRepo) LiftSanction(context.Context, sqlcgen.LiftSanctionParams) error { return nil }
+func (f *fakeRepo) ListHolderSanctions(context.Context, uuid.UUID) ([]sqlcgen.ListHolderSanctionsRow, error) {
+	return nil, nil
+}
+func (f *fakeRepo) AcknowledgeWarning(context.Context, sqlcgen.AcknowledgeWarningParams) (int64, error) {
+	return 0, nil
+}
+func (f *fakeRepo) GetHolderSanctionForAppeal(context.Context, sqlcgen.GetHolderSanctionForAppealParams) (sqlcgen.GetHolderSanctionForAppealRow, error) {
+	return sqlcgen.GetHolderSanctionForAppealRow{}, pgx.ErrNoRows
+}
+func (f *fakeRepo) CreateAccountAppeal(context.Context, sqlcgen.CreateAccountAppealParams) (sqlcgen.AccountAppeal, error) {
+	return sqlcgen.AccountAppeal{}, pgx.ErrNoRows
+}
+func (f *fakeRepo) ListAccountAppeals(context.Context, sqlcgen.ListAccountAppealsParams) ([]sqlcgen.ListAccountAppealsRow, error) {
+	return nil, nil
+}
+func (f *fakeRepo) CountAccountAppeals(context.Context, sqlcgen.CountAccountAppealsParams) (int64, error) {
+	return 0, nil
+}
+func (f *fakeRepo) GetAccountAppeal(context.Context, uuid.UUID) (sqlcgen.GetAccountAppealRow, error) {
+	return sqlcgen.GetAccountAppealRow{}, pgx.ErrNoRows
+}
+func (f *fakeRepo) DecideAccountAppeal(context.Context, sqlcgen.DecideAccountAppealParams) (int64, error) {
+	return 0, nil
+}

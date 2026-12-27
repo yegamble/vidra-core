@@ -1278,3 +1278,8 @@ func TestCommentMentionsReachTheFanOut(t *testing.T) {
 		t.Fatalf("edit must re-run the (idempotent) fan-out; calls = %+v", notifRepo.mentionCalls)
 	}
 }
+
+func (f *notifFakeRepo) NotifyStaffOfNewAppeal(context.Context, uuid.UUID) (int64, error) {
+	return 0, nil
+}
+func (f *notifFakeRepo) NotifyAppealDecided(context.Context, uuid.UUID) (int64, error) { return 0, nil }

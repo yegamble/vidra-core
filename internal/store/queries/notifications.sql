@@ -11,14 +11,14 @@
 WITH n AS (
     INSERT INTO notifications (user_id, type, actor_id, channel_id, video_id, comment_id, conversation_id, report_id)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-    RETURNING id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id
+    RETURNING id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id, appeal_id
 ), owed AS (
     INSERT INTO notification_emails (notification_id)
     SELECT n.id FROM n
     JOIN notification_prefs np ON np.user_id = n.user_id AND np.type = n.type
     WHERE np.email_enabled
 )
-SELECT id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id
+SELECT id, user_id, type, actor_id, channel_id, video_id, comment_id, read_at, created_at, conversation_id, report_id, registration_request_id, remote_follow_id, report_message_id, appeal_id
 FROM n;
 
 -- name: NotifyFollowersOfNewVideo :one
@@ -290,7 +290,7 @@ DO NOTHING;
 -- the context depends on the type. When unread_only is true, only unread
 -- (read_at IS NULL) rows are returned.
 SELECT n.id, n.type, n.actor_id, n.channel_id, n.video_id, n.comment_id,
-       n.conversation_id, n.report_id, n.read_at, n.created_at,
+       n.conversation_id, n.report_id, n.appeal_id, n.read_at, n.created_at,
        a.username AS actor_username, a.display_name AS actor_display_name,
        c.handle AS channel_handle, c.display_name AS channel_display_name,
        v.title AS video_title,
@@ -586,3 +586,39 @@ WHERE ch.id = sqlc.arg('channel_id')
       WHERE (ub.blocker_id = ch.owner_id AND ub.blocked_id = sqlc.arg('follower_id'))
          OR (ub.blocker_id = sqlc.arg('follower_id') AND ub.blocked_id = ch.owner_id)
   );
+
+-- name: NotifyStaffOfNewAppeal :execrows
+-- Tells the staff who may decide it that an account holder appealed (0220).
+-- Moderators cannot act on staff accounts, so those appeals reach only admins.
+-- The appellant is the actor and is never told about their own appeal.
+INSERT INTO notifications (user_id, type, actor_id, appeal_id)
+SELECT u.id, 'new_appeal', s.user_id, ap.id
+FROM account_appeals ap
+JOIN account_sanctions s ON s.id = ap.sanction_id
+JOIN users t ON t.id = s.user_id
+JOIN users u ON u.role = 'admin' OR (u.role = 'moderator' AND t.role = 'user' AND NOT t.is_owner)
+WHERE ap.id = sqlc.arg('appeal_id')
+  AND ap.status = 'open'
+  AND u.id <> s.user_id
+  AND u.is_active
+  AND u.deleted_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM notification_prefs np
+      WHERE np.user_id = u.id AND np.type = 'new_appeal' AND np.enabled = FALSE
+  )
+ON CONFLICT (user_id, appeal_id, type) WHERE appeal_id IS NOT NULL DO NOTHING;
+
+-- name: NotifyAppealDecided :execrows
+-- Tells the account holder their appeal was answered. No actor: like every
+-- moderation outcome, the staff member is never named.
+INSERT INTO notifications (user_id, type, appeal_id)
+SELECT s.user_id, 'appeal_decided', ap.id
+FROM account_appeals ap
+JOIN account_sanctions s ON s.id = ap.sanction_id
+WHERE ap.id = sqlc.arg('appeal_id')
+  AND ap.status <> 'open'
+  AND NOT EXISTS (
+      SELECT 1 FROM notification_prefs np
+      WHERE np.user_id = s.user_id AND np.type = 'appeal_decided' AND np.enabled = FALSE
+  )
+ON CONFLICT (user_id, appeal_id, type) WHERE appeal_id IS NOT NULL DO NOTHING;

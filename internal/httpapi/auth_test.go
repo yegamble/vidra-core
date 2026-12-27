@@ -48,6 +48,7 @@ type regReqRow struct {
 // authFakeRepo is a tiny in-memory auth.Repository for handler tests.
 type authFakeRepo struct {
 	sanctions []sqlcgen.AccountSanction
+	appeals   []*sqlcgen.AccountAppeal
 	// requested is every CreateRegistrationRequest argument, in order.
 	requested []sqlcgen.CreateRegistrationRequestParams
 	// created is every CreateUser argument, in order (the consent a signup

@@ -410,6 +410,31 @@ func (s *Composer) SendSanction(ctx context.Context, email string, n SanctionNot
 	return s.send(ctx, email, "", subject, body)
 }
 
+// AppealNotice is staff's answer to an appeal, as the account holder reads it.
+type AppealNotice struct {
+	Kind     string // what was appealed: warning, suspension or ban
+	Accepted bool
+	Reply    string
+}
+
+// SendAppealDecided tells a user how their appeal ended. It names no one.
+func (s *Composer) SendAppealDecided(ctx context.Context, email string, n AppealNotice) error {
+	name := s.cfg.InstanceName
+	subject := "Your appeal to " + name + " was declined"
+	body := "Hi,\n\nThe people who run " + name + " read your appeal and decided to keep the " + n.Kind + " in place.\n\n"
+	if n.Accepted {
+		subject = "Your appeal to " + name + " was accepted"
+		body = "Hi,\n\nThe people who run " + name + " accepted your appeal and withdrew the " + n.Kind + ".\n\n"
+		if n.Kind != "warning" {
+			body += "You can sign in again.\n\n"
+		}
+	}
+	if n.Reply != "" {
+		body += "Their answer:\n\n    " + n.Reply + "\n"
+	}
+	return s.send(ctx, email, "", subject, body)
+}
+
 // SendAccountReinstated tells a user a ban was lifted.
 func (s *Composer) SendAccountReinstated(ctx context.Context, email string) error {
 	subject := "Your " + s.cfg.InstanceName + " account was reinstated"
