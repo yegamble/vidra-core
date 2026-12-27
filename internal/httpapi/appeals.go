@@ -119,6 +119,22 @@ func sanctionAppeal(r sqlcgen.ListAccountSanctionsRow) *staffAppealView {
 	}
 }
 
+func newMySanctionView(r sqlcgen.ListHolderSanctionsRow) mySanctionView {
+	v := mySanctionView{
+		ID: r.ID.String(), Kind: r.Kind, Reason: r.Reason, HideContent: r.HideContent, InForce: r.InForce,
+		EndsAt: pgconv.TimeOrNil(r.EndsAt), CreatedAt: r.CreatedAt, LiftedAt: pgconv.TimeOrNil(r.LiftedAt),
+		AcknowledgedAt: pgconv.TimeOrNil(r.AcknowledgedAt),
+	}
+	if r.AppealID.Valid {
+		v.Appeal = &appealView{
+			ID: uuid.UUID(r.AppealID.Bytes).String(), Message: pgconv.Deref(r.AppealMessage),
+			Status: admin.AppealStatus(pgconv.Deref(r.AppealStatus), r.InForce), Reply: pgconv.Deref(r.AppealReply),
+			CreatedAt: r.AppealedAt.Time, DecidedAt: pgconv.TimeOrNil(r.AppealDecidedAt),
+		}
+	}
+	return v
+}
+
 // handleListMySanctions returns the caller's own warnings, suspensions and bans.
 func (s *Server) handleListMySanctions(c *echo.Context) error {
 	userID, _, err := mustPrincipal(c)
@@ -131,19 +147,7 @@ func (s *Server) handleListMySanctions(c *echo.Context) error {
 	}
 	views := make([]mySanctionView, 0, len(rows))
 	for _, r := range rows {
-		v := mySanctionView{
-			ID: r.ID.String(), Kind: r.Kind, Reason: r.Reason, HideContent: r.HideContent, InForce: r.InForce,
-			EndsAt: pgconv.TimeOrNil(r.EndsAt), CreatedAt: r.CreatedAt, LiftedAt: pgconv.TimeOrNil(r.LiftedAt),
-			AcknowledgedAt: pgconv.TimeOrNil(r.AcknowledgedAt),
-		}
-		if r.AppealID.Valid {
-			v.Appeal = &appealView{
-				ID: uuid.UUID(r.AppealID.Bytes).String(), Message: pgconv.Deref(r.AppealMessage),
-				Status: admin.AppealStatus(pgconv.Deref(r.AppealStatus), r.InForce), Reply: pgconv.Deref(r.AppealReply),
-				CreatedAt: r.AppealedAt.Time, DecidedAt: pgconv.TimeOrNil(r.AppealDecidedAt),
-			}
-		}
-		views = append(views, v)
+		views = append(views, newMySanctionView(r))
 	}
 	return c.JSON(http.StatusOK, mySanctionListResponse{Sanctions: views})
 }
@@ -208,6 +212,66 @@ func (s *Server) fileAppeal(c *echo.Context, userID, sanctionID uuid.UUID, messa
 		}
 	}
 	return c.NoContent(http.StatusNoContent)
+}
+
+type appealTokenRequest struct {
+	Token string `json:"token"`
+}
+
+func (r appealTokenRequest) Validate() []FieldError {
+	if r.Token == "" {
+		return []FieldError{{Field: "token", Message: "is required"}}
+	}
+	return nil
+}
+
+type tokenAppealRequest struct {
+	Token   string `json:"token"`
+	Message string `json:"message"`
+}
+
+func (r tokenAppealRequest) Validate() []FieldError {
+	return append(appealTokenRequest{r.Token}.Validate(), createAppealRequest{r.Message}.Validate()...)
+}
+
+// appealTokenError is one answer for a bad token and for a record that is gone.
+func appealTokenError() error {
+	return echo.NewHTTPError(http.StatusBadRequest, "invalid or expired appeal link")
+}
+
+// handleLookupAppealToken shows the one sanction a token was made for.
+func (s *Server) handleLookupAppealToken(c *echo.Context) error {
+	var in appealTokenRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	userID, sanctionID, err := s.authsvc.ParseAppealToken(in.Token)
+	if err != nil {
+		return appealTokenError()
+	}
+	rows, err := s.adminsvc.HolderSanctions(c.Request().Context(), userID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.ID == sanctionID {
+			return c.JSON(http.StatusOK, newMySanctionView(r))
+		}
+	}
+	return appealTokenError()
+}
+
+func (s *Server) handleAppealWithToken(c *echo.Context) error {
+	var in tokenAppealRequest
+	if err := bindAndValidate(c, &in); err != nil {
+		return err
+	}
+	userID, sanctionID, err := s.authsvc.ParseAppealToken(in.Token)
+	if err != nil {
+		s.audit(c, observability.ActionAccountAppeal, observability.ResultFailure, "", "invalid_token")
+		return appealTokenError()
+	}
+	return s.fileAppeal(c, userID, sanctionID, in.Message)
 }
 
 func (s *Server) handleListAppeals(c *echo.Context) error {

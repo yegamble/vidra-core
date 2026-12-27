@@ -178,6 +178,14 @@ func TestAcceptedAppealReopensTheAccount(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", in.Kind, err)
 		}
+		// What a refused login asks. A suspension is not a ban, hidden or not.
+		ban, err := q.GetBanInForce(ctx, user)
+		if in.Kind == admin.SanctionBan && (err != nil || ban.Reason != "r" || uuid.UUID(ban.SanctionID.Bytes) != res.Sanction.ID) {
+			t.Errorf("ban in force = %+v, %v", ban, err)
+		}
+		if in.Kind != admin.SanctionBan && !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("%s reads as a ban: %+v, %v", in.Kind, ban, err)
+		}
 		ap, err := svc.Appeal(ctx, user, res.Sanction.ID, "m")
 		if err != nil {
 			t.Fatalf("%s appeal: %v", in.Kind, err)
@@ -192,6 +200,9 @@ func TestAcceptedAppealReopensTheAccount(t *testing.T) {
 		}
 		if _, err := q.GetUserBan(ctx, user); !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("%s: ban row = %v, want none", in.Kind, err)
+		}
+		if _, err := q.GetBanInForce(ctx, user); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("%s: ban in force after reopening = %v", in.Kind, err)
 		}
 		if _, err := svc.DecideAppeal(ctx, adm, ap.ID, "admin", false, ""); !errors.Is(err, admin.ErrAppealSettled) {
 			t.Errorf("%s: second decision = %v", in.Kind, err)

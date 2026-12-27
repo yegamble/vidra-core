@@ -178,8 +178,15 @@ func TestReactivateRefusesAccountsItsOwnerCannotReopen(t *testing.T) {
 			if c, m := errorEnvelope(t, got); got.Code != http.StatusForbidden || c != "forbidden" || m != "account is disabled" {
 				t.Fatalf("refusal = %d %s %q, want the generic 403", got.Code, c, m)
 			}
-			// Login's answer is today's generic one, byte for byte bar the request id.
-			assertSameAnswer(t, "login", login, got)
+			// Login says "banned" to whoever proves the password, so they can appeal.
+			// Every other answer is the generic one, byte for byte bar the request id.
+			if tc.reason == auth.ReactivationRefusedBanned {
+				if c, _ := errorEnvelope(t, login); login.Code != http.StatusForbidden || c != "account_banned" {
+					t.Fatalf("login = %d %s, want 403 account_banned", login.Code, c)
+				}
+			} else {
+				assertSameAnswer(t, "login", login, got)
+			}
 			if env.authRepo.users["ada@example.test"].IsActive {
 				t.Fatal("a refused reactivation must leave the account inactive")
 			}

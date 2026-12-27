@@ -616,6 +616,9 @@ func (s *Server) handleLogin(c *echo.Context) error {
 			// like the case below, only once the password is proven.
 			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "account_suspended")
 			return err
+		case errors.As(err, new(*auth.BannedError)):
+			s.audit(c, observability.ActionLogin, observability.ResultFailure, "", "account_banned")
+			return err
 		case errors.Is(err, auth.ErrAccountDeactivatedSelf):
 			// Checked BEFORE the generic case it wraps. The password is proven
 			// and the owner closed this account themselves, so the login form

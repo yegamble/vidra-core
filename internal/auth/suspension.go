@@ -16,6 +16,10 @@ import (
 type SuspendedError struct {
 	Until  time.Time
 	Reason string
+	// AppealToken is set by login only; see appealtoken.go.
+	AppealToken string
+
+	sanctionID uuid.UUID
 }
 
 func (e *SuspendedError) Error() string { return "auth: account is suspended" }
@@ -31,5 +35,5 @@ func (s *Service) checkSuspended(ctx context.Context, userID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	return &SuspendedError{Until: row.EndsAt.Time, Reason: row.Reason}
+	return &SuspendedError{Until: row.EndsAt.Time, Reason: row.Reason, sanctionID: row.ID}
 }

@@ -668,18 +668,117 @@ paths:
           description: >-
             Account is disabled (code `forbidden`, message "account is
             disabled") — or `account_suspended`, once the password is proven,
-            with `suspended_until` and `suspension_reason` — or, with the stable
+            with `suspended_until` and `suspension_reason` — or `account_banned`,
+            likewise, with `ban_reason`; both carry `appeal_token` when an appeal
+            can be written from here (POST /api/v1/auth/appeals; not for a
+            two-factor account, whose link is in the mail) — or, with the stable
             code `account_deactivated_self`,
             the account's owner deactivated it and may reactivate it with
             POST /api/v1/auth/reactivate (same identifier and password); that
             code is returned only after the password is proven, and only when
             the reactivation would be accepted, so every other disabled account
-            (suspended, deleted, deactivated by staff or before self-service
+            (deleted, deactivated by staff or before self-service
             reactivation existed, or two-factor-enrolled) keeps the generic
             answer — or, with the stable code `email_verification_required`,
             the account was created behind the registration email-verification
             gate and its email is still unverified (confirm the emailed link,
             then retry).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/appeals/lookup:
+    post:
+      operationId: lookupAppealToken
+      summary: Read the action an appeal token was made for
+      description: >-
+        For someone who cannot sign in. The token comes from the link in their
+        suspension or ban notice, or from a refused login. It shows that one
+        action and its appeal, never the rest of the record, and opens no
+        session. A POST, so the token stays out of URLs and logs.
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string}
+      responses:
+        "200":
+          description: The action, with the appeal if one was written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MySanction"
+        "400":
+          description: The token is invalid or expired, or the record is gone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Missing token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many attempts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/auth/appeals:
+    post:
+      operationId: appealWithToken
+      summary: Appeal a suspension or ban without signing in
+      description: >-
+        The same one appeal per action as POST /api/v1/me/sanctions/{id}/appeal,
+        with an appeal token (see POST /api/v1/auth/appeals/lookup) instead of a
+        session.
+      tags: [auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, message]
+              properties:
+                token: {type: string}
+                message: {type: string, minLength: 1, maxLength: 2000}
+      responses:
+        "204":
+          description: Filed.
+        "400":
+          description: The token is invalid or expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: The record is gone.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Already appealed, or no longer in force.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Missing token, or an empty or too long message.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many attempts.
           content:
             application/json:
               schema:
@@ -22165,6 +22264,15 @@ components:
             suspension_reason:
               type: string
               description: The reason staff gave. Present ONLY on account_suspended.
+            ban_reason:
+              type: string
+              description: The reason staff gave. Present ONLY on account_banned.
+            appeal_token:
+              type: string
+              description: >-
+                Opens POST /api/v1/auth/appeals for this one action, for an hour.
+                Present ONLY on account_suspended and account_banned from login,
+                and only when an appeal can be written from here.
             reason:
               type: string
               enum: [auth_failed, sender_rejected, rate_limited, provider_unavailable,

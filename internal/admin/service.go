@@ -230,6 +230,8 @@ type UpdateResult struct {
 	// Banned: this edit put a ban in force. SuspensionEnded: it closed an open
 	// suspension. Either can happen without IsActive changing.
 	Banned, SuspensionEnded bool
+	// BanID is the history row of the ban this edit made.
+	BanID uuid.UUID
 }
 
 // UpdateUser edits a user's role, active flag, and/or storage quota. An admin
@@ -253,6 +255,7 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 	var updated sqlcgen.User
 	var target sqlcgen.User
 	var banned, suspensionEnded bool
+	var banID uuid.UUID
 	err := s.inTx(ctx, pgx.TxOptions{}, func(repo Repository) error {
 		var terr error
 		if target, terr = lockTarget(ctx, repo, targetID); terr != nil {
@@ -333,9 +336,10 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 				if err := closeSanctions(ctx, repo, callerID, targetID, SanctionBan); err != nil {
 					return err
 				}
-				_, err := repo.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{
+				ban, err := repo.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{
 					UserID: targetID, Kind: SanctionBan, Reason: reason, CreatedBy: pgtype.UUID{Bytes: callerID, Valid: true},
 				})
+				banID = ban.ID
 				return err
 			}
 			return nil
@@ -353,7 +357,7 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 		_ = s.repo.RevokeAllUserSessions(ctx, targetID)
 	}
 	return UpdateResult{Before: target, After: updated, DailyBefore: dailyBefore, DailyAfter: dailyAfter,
-		Banned: banned, SuspensionEnded: suspensionEnded}, nil
+		Banned: banned, SuspensionEnded: suspensionEnded, BanID: banID}, nil
 }
 
 // checkUpdate runs every guard on an admin edit against the row the edit has

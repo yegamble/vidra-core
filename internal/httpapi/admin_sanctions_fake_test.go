@@ -71,3 +71,7 @@ func (f *authFakeRepo) GetActiveSuspension(ctx context.Context, id uuid.UUID) (s
 func (contractAuthRepo) GetActiveSuspension(context.Context, uuid.UUID) (sqlcgen.AccountSanction, error) {
 	return sqlcgen.AccountSanction{}, pgx.ErrNoRows
 }
+
+func (contractAuthRepo) GetBanInForce(context.Context, uuid.UUID) (sqlcgen.GetBanInForceRow, error) {
+	return sqlcgen.GetBanInForceRow{}, pgx.ErrNoRows
+}

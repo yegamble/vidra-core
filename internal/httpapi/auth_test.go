@@ -1357,6 +1357,7 @@ func TestLogoutEndpointRevokes(t *testing.T) {
 // handler tests can drive the confirm step.
 type captureResetMailer struct {
 	appealAnswers []mail.AppealNotice
+	sanctions     []mail.SanctionNotice
 	calls         int
 	token         string
 	// changedEmail records the address the "your password was changed" notice

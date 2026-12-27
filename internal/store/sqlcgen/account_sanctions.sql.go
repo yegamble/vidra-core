@@ -142,6 +142,30 @@ func (q *Queries) GetActiveSuspension(ctx context.Context, userID uuid.UUID) (Ac
 	return i, err
 }
 
+const getBanInForce = `-- name: GetBanInForce :one
+SELECT b.reason, s.id AS sanction_id
+FROM user_bans b
+JOIN users u ON u.id = b.user_id
+LEFT JOIN account_sanctions s ON s.user_id = b.user_id AND s.kind = 'ban' AND s.lifted_at IS NULL
+WHERE b.user_id = $1 AND NOT u.is_active AND u.deleted_at IS NULL
+ORDER BY s.created_at DESC NULLS LAST
+LIMIT 1
+`
+
+type GetBanInForceRow struct {
+	Reason     string      `json:"reason"`
+	SanctionID pgtype.UUID `json:"sanction_id"`
+}
+
+// The ban in force right now, if any, and its history row: none when an older
+// version made the ban, and then there is nothing for an appeal to belong to.
+func (q *Queries) GetBanInForce(ctx context.Context, userID uuid.UUID) (GetBanInForceRow, error) {
+	row := q.db.QueryRow(ctx, getBanInForce, userID)
+	var i GetBanInForceRow
+	err := row.Scan(&i.Reason, &i.SanctionID)
+	return i, err
+}
+
 const getOpenSuspension = `-- name: GetOpenSuspension :one
 SELECT id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at FROM account_sanctions
 WHERE user_id = $1 AND kind = 'suspension' AND lifted_at IS NULL

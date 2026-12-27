@@ -143,7 +143,7 @@ func (s *Server) handleCreateSanction(c *echo.Context) error {
 	}
 	s.finishSanction(c, observability.ActionAdminUserSanction, callerID, res, reason)
 	if in.Kind != admin.SanctionNote {
-		s.notifySanction(c, res.User, auth.SanctionNotice{
+		s.notifySanction(c, res.User, res.Sanction.ID, auth.SanctionNotice{
 			Kind: in.Kind, Reason: res.Sanction.Reason, Until: res.Sanction.EndsAt.Time, ContentHidden: res.Sanction.HideContent,
 		})
 	}
@@ -198,7 +198,16 @@ func (s *Server) accountVisibilityChanged(ctx context.Context, userID uuid.UUID,
 	}
 }
 
-func (s *Server) notifySanction(c *echo.Context, u sqlcgen.User, n auth.SanctionNotice) {
+// notifySanction mails the account holder, best-effort. A suspended or banned
+// one also gets a private link to appeal, because they can no longer sign in.
+func (s *Server) notifySanction(c *echo.Context, u sqlcgen.User, sanctionID uuid.UUID, n auth.SanctionNotice) {
+	if n.Kind != admin.SanctionWarning {
+		token, err := s.authsvc.MailedAppealToken(u.ID, sanctionID)
+		if err != nil {
+			s.logger.WarnContext(c.Request().Context(), "appeal link not made", "error", err, "target", u.ID.String())
+		}
+		n.AppealToken = token
+	}
 	if err := s.authsvc.NotifySanction(c.Request().Context(), u.Email, n); err != nil {
 		s.logger.WarnContext(c.Request().Context(), "sanction notice not delivered", "error", err, "target", u.ID.String())
 	}

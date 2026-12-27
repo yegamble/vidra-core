@@ -18,3 +18,10 @@ func (f *fakeRepo) GetActiveSuspension(_ context.Context, id uuid.UUID) (sqlcgen
 	}
 	return sqlcgen.AccountSanction{}, pgx.ErrNoRows
 }
+
+func (f *fakeRepo) GetBanInForce(_ context.Context, id uuid.UUID) (sqlcgen.GetBanInForceRow, error) {
+	if b, ok := f.bans[id]; ok {
+		return b, nil
+	}
+	return sqlcgen.GetBanInForceRow{}, pgx.ErrNoRows
+}

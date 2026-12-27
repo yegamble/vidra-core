@@ -379,10 +379,13 @@ type SanctionNotice struct {
 	Reason        string
 	Until         time.Time // suspension only
 	ContentHidden bool      // suspension only
+	// AppealToken makes the appeal link for someone who can no longer sign in.
+	// Empty for a warning, which is appealed from the account's settings.
+	AppealToken string
 }
 
 // SendSanction tells a user about a warning, suspension or ban, with the stated
-// reason. It carries no token or link.
+// reason and how to appeal.
 func (s *Composer) SendSanction(ctx context.Context, email string, n SanctionNotice) error {
 	name := s.cfg.InstanceName
 	var subject, body string
@@ -406,7 +409,20 @@ func (s *Composer) SendSanction(ctx context.Context, email string, n SanctionNot
 	if n.Reason != "" {
 		body += "The reason given:\n\n    " + n.Reason + "\n\n"
 	}
-	body += "If you think this is a mistake, reply to whoever runs this instance.\n"
+	const mistake = "If you think this is a mistake, you can appeal once. "
+	link := ""
+	if n.AppealToken != "" {
+		link = s.redemptionLink(appealPath, n.AppealToken)
+	}
+	switch {
+	case link != "":
+		body += mistake + "Open this link to write your appeal and, later, to read the answer:\n\n    " + link +
+			"\n\nThe link is private to you. Do not forward this message.\n"
+	case n.Kind == "warning":
+		body += mistake + "Sign in and go to Settings, then Account status.\n"
+	default:
+		body += mistake + "Try to sign in, and you will be offered to write one.\n"
+	}
 	return s.send(ctx, email, "", subject, body)
 }
 
@@ -613,6 +629,7 @@ const (
 	resetPasswordPath = "/reset-password/confirm"
 	verifyEmailPath   = "/verify-email/confirm"
 	emailChangePath   = "/email-change/confirm"
+	appealPath        = "/appeal"
 )
 
 // redemptionLink builds the URL that spends a token, or "" when the instance

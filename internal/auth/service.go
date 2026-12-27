@@ -133,6 +133,8 @@ type Repository interface {
 	GetActiveSessionForAccessToken(ctx context.Context, id uuid.UUID) (sqlcgen.GetActiveSessionForAccessTokenRow, error)
 	// GetActiveSuspension returns the suspension in force, or pgx.ErrNoRows.
 	GetActiveSuspension(ctx context.Context, userID uuid.UUID) (sqlcgen.AccountSanction, error)
+	// GetBanInForce returns the ban in force, or pgx.ErrNoRows.
+	GetBanInForce(ctx context.Context, userID uuid.UUID) (sqlcgen.GetBanInForceRow, error)
 	RevokeSession(ctx context.Context, id uuid.UUID) error
 	// RotateSession revokes a session because its refresh token was exchanged.
 	// The reason matters: only a REPLAYED rotated token is the compromise
@@ -646,17 +648,22 @@ func (s *Service) Login(ctx context.Context, in LoginInput, userAgent string) (L
 	// Before the inactive check: a suspension that hides content is inactive too,
 	// and before MFA, so a suspended holder is told so without a second factor.
 	if err := s.checkSuspended(ctx, user.ID); err != nil {
+		var sus *SuspendedError
+		if errors.As(err, &sus) {
+			sus.AppealToken = s.loginAppealToken(ctx, user.ID, sus.sanctionID)
+		}
 		return LoginResult{}, err
 	}
 	if !user.IsActive {
 		// The password is proven, so the account holder may learn that THEY
-		// closed this account and can reopen it (POST /auth/reactivate). Every
-		// other inactive account — banned, deleted, imported suspended, closed
-		// before 0198 — keeps the one generic answer.
+		// closed this account and can reopen it (POST /auth/reactivate), or that
+		// staff banned it and how to appeal. Every other inactive account —
+		// deleted, imported suspended, closed before 0198 — keeps the one generic
+		// answer.
 		if s.selfReactivationRefusal(ctx, user) == "" {
 			return LoginResult{}, ErrAccountDeactivatedSelf
 		}
-		return LoginResult{}, ErrAccountDisabled
+		return LoginResult{}, s.bannedRefusal(ctx, user.ID)
 	}
 	// Email-verification hold (config-parity W7): an account created while the
 	// registration verification gate was active stays sessionless until its
