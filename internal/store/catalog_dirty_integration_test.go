@@ -65,16 +65,44 @@ func TestCatalogDirtyHintsAreTransactionalStatementChangesBeforeBootstrap(t *tes
 	change(1, `INSERT INTO channels(id,owner_id,handle,display_name) VALUES ($1,$2,$3,'channel')`, channel, owner, channel.String())
 	// One bulk statement creates one hint, including private drafts. Filtering
 	// by present eligibility could miss a concurrent publication transaction.
+	//
+	// The bulk rows live in a savepoint and leave by its rollback. Deleting
+	// them instead scans, once per row, every table that references videos
+	// without an index on that column (notifications is the large one). Those
+	// tables keep what earlier runs left in a database that is not fresh, so
+	// the DELETE grew with every run until it passed this test's deadline.
+	const seedVideos = `INSERT INTO videos(id,channel_id,title) SELECT CASE WHEN n=1 THEN $1::uuid ELSE uuid_generate_v4() END,$2,'draft' FROM generate_series(1,$3::int) n`
+	bulk, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
-	change(1, `INSERT INTO videos(id,channel_id,title) SELECT CASE WHEN n=1 THEN $1::uuid ELSE uuid_generate_v4() END,$2,'draft' FROM generate_series(1,15492) n`, video, channel)
+	change(1, seedVideos, video, channel, 15492) // tx statements run inside the open savepoint
 	t.Logf("15,492 synthetic video INSERTs coalesced to one hint in %s", time.Since(started))
+	for _, s := range []struct {
+		want int64
+		sql  string
+	}{
+		{0, `UPDATE videos SET title=title WHERE channel_id=$1`},
+		{1, `UPDATE videos SET sensitive_flags=ARRAY['sex'] WHERE channel_id=$1`},
+		{1, `UPDATE videos SET privacy='public',state='published' WHERE channel_id=$1`},
+		{1, `UPDATE videos SET description='changed',updated_at=clock_timestamp() WHERE channel_id=$1`},
+	} {
+		change(s.want, s.sql, channel)
+	}
+	if err := bulk.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The rest runs on three videos: still several rows per statement, so a
+	// hint per row would still show, and few enough to delete at the end.
+	change(1, seedVideos, video, channel, 3)
 	change(1, `INSERT INTO video_metadata(video_id,duration_seconds) VALUES ($1,1)`, video)
 	change(1, `INSERT INTO video_tags(video_id,tag) VALUES ($1,'first'),($1,'second')`, video)
 	change(1, `INSERT INTO video_blocks(video_id) VALUES ($1)`, video)
 	// Every statement names this test's own rows: a table-wide UPDATE inside
 	// this REPEATABLE READ transaction fails with 40001 the moment another
 	// package deletes or updates a user or video it created. The videos
-	// statements stay multi-row (all 15,492), so coalescing is still proven.
+	// statements stay multi-row, so coalescing is still proven.
 	type statement struct {
 		sql  string
 		args []any
