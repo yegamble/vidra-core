@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -26,8 +27,11 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	defer st.Close()
-	// One transaction, so other packages' rows and snapshots stay out of it.
-	tx, err := st.Pool.Begin(ctx)
+	// One REPEATABLE READ transaction, so the rows other packages commit while
+	// this runs stay out of it. READ COMMITTED would not do that: each statement
+	// there sees whatever was committed before it, and the totals below would
+	// be compared across two different sets of other packages' videos.
+	tx, err := st.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +57,10 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 	exec(`INSERT INTO videos (channel_id, title, privacy, state) SELECT $1, 'other', 'public', 'published' FROM generate_series(1, 2)`, viewer)
 	// Enough views to lead the ranked lists whatever else the database holds.
 	exec(`INSERT INTO video_view_counts (video_id, views) VALUES ($1, 4000000000000)`, video)
+	// And enough on the others to lead once the owner is hidden. A refresh
+	// stores whichever video leads; were that another package's, its test
+	// could delete it under the refresh and the snapshot's foreign key fail.
+	exec(`INSERT INTO video_view_counts (video_id, views) SELECT id, 3000000000000 FROM videos WHERE channel_id = $1`, viewer)
 	exec(`INSERT INTO channel_follows (follower_id, channel_id) VALUES ($1, $2)`, viewer, channel)
 	exec(`INSERT INTO playlists (id, owner_id, channel_id, title, visibility) VALUES ($1, $2, $2, 'p', 'public')`, playlist, viewer)
 	exec(`INSERT INTO playlist_items (playlist_id, video_id, position) VALUES ($1, $2, 0)`, playlist, video)
