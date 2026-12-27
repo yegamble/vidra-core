@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/vidra/vidra-core/internal/notification"
 )
 
 func sanction(f *modFixture, tok, id, body string) int {
@@ -157,5 +160,38 @@ func TestModeratorCannotBanAClosedAccount(t *testing.T) {
 	}
 	if got := sanction(f, f.mo, f.vicID, `{"kind":"ban","reason":"x"}`); got != 204 {
 		t.Errorf("moderator bans a hide-suspended account = %d, want 204", got)
+	}
+}
+
+// A warning reaches the person inside the site too, without naming who sent it.
+// The other kinds do not: they sign the person out, and a note is staff-only.
+func TestOnlyAWarningIsAnnouncedInApp(t *testing.T) {
+	f := newModFixture(t)
+	told := &notifFakeRepo{}
+	f.env.srv.notifsvc = notification.NewService(told)
+	for _, body := range []string{
+		`{"kind":"note","internal_note":"watch this one"}`,
+		`{"kind":"warning","reason":"off topic"}`,
+		`{"kind":"suspension","reason":"r","duration_seconds":3600}`,
+		`{"kind":"ban","reason":"r"}`,
+	} {
+		if got := sanction(f, f.mo, f.umaID, body); got != 204 {
+			t.Fatalf("%s = %d, want 204", body, got)
+		}
+	}
+	if len(told.notifs) != 1 {
+		t.Fatalf("notices = %+v, want one", told.notifs)
+	}
+	if n := told.notifs[0]; n.Type != notification.TypeAccountWarning || n.UserID.String() != f.umaID || n.ActorID.Valid {
+		t.Errorf("notice = %+v, want an unsigned warning to the account holder", n)
+	}
+}
+
+// The notice is a side effect: losing it must not fail the warning.
+func TestWarningStandsWhenItsNoticeFails(t *testing.T) {
+	f := newModFixture(t)
+	f.env.srv.notifsvc = notification.NewService(&notifFakeRepo{createErr: errors.New("down")})
+	if got := sanction(f, f.mo, f.umaID, `{"kind":"warning","reason":"r"}`); got != 204 {
+		t.Errorf("warning = %d, want 204", got)
 	}
 }
