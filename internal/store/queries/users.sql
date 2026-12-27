@@ -177,6 +177,7 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
        -- that asked per row would issue a query per account on every page.
        EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id AND m.enabled) AS mfa_enabled,
        b.reason AS ban_reason, b.banned_at AS banned_at, b.banned_by AS banned_by,
+       sp.ends_at AS suspended_until,
        -- Per-user rolling-24h quota override (NULL = instance default) and the
        -- bytes ledgered in the trailing window, for the admin quota column.
        dq.daily_quota_bytes AS daily_quota_bytes,
@@ -184,6 +185,8 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
          WHERE e.user_id = u.id AND e.created_at > now() - interval '24 hours') AS daily_used_bytes
 FROM users u
 LEFT JOIN user_bans b ON b.user_id = u.id
+LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
+                              AND sp.lifted_at IS NULL AND sp.ends_at > now()
 LEFT JOIN user_daily_quotas dq ON dq.user_id = u.id
 WHERE (sqlc.arg('query')::text = ''
        OR u.username ILIKE '%' || sqlc.arg('query')::text || '%'
@@ -193,6 +196,7 @@ WHERE (sqlc.arg('query')::text = ''
                        OR ch.display_name ILIKE '%' || sqlc.arg('query')::text || '%'))
   AND (sqlc.arg('user_filter')::text IN ('', 'all')
        OR (sqlc.arg('user_filter')::text = 'staff' AND u.role IN ('admin', 'moderator'))
+       OR (sqlc.arg('user_filter')::text = 'suspended' AND sp.id IS NOT NULL)
        OR (sqlc.arg('user_filter')::text = 'deactivated' AND NOT u.is_active AND u.deleted_at IS NULL))
 ORDER BY u.created_at DESC, u.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
@@ -201,7 +205,10 @@ LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 -- All counts use the same search as ListUsers, independently of the selected page.
 SELECT count(*) AS "all",
        count(*) FILTER (WHERE u.role IN ('admin', 'moderator')) AS staff,
-       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated
+       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM account_sanctions sp
+                                      WHERE sp.user_id = u.id AND sp.kind = 'suspension'
+                                        AND sp.lifted_at IS NULL AND sp.ends_at > now())) AS suspended
 FROM users u
 WHERE (sqlc.arg('query')::text = ''
        OR u.username ILIKE '%' || sqlc.arg('query')::text || '%'
@@ -237,9 +244,14 @@ RETURNING id, username, email, password_hash, role, email_verified, is_active, c
 -- Guarded on deleted_at IS NULL so it runs at most once (0 rows = already
 -- deleted / unknown id). The self-deactivation marker (0198) goes in the same
 -- statement; reactivation also refuses any row with deleted_at set, so the
--- marker is never what keeps a tombstone shut.
+-- marker is never what keeps a tombstone shut. The enforcement history goes with
+-- it for the reason above and one more: those rows keep a suspended account out,
+-- so they may only go once it can no longer sign in, and a separate step after
+-- this one could never be retried.
 WITH cleared AS (
     DELETE FROM user_self_deactivations WHERE user_id = sqlc.arg('id')
+), sanctions AS (
+    DELETE FROM account_sanctions WHERE user_id = sqlc.arg('id')
 )
 UPDATE users
 SET username      = sqlc.arg('username'),
@@ -251,7 +263,7 @@ SET username      = sqlc.arg('username'),
     is_active     = FALSE,
     deleted_at    = now(),
     updated_at    = now()
-WHERE id = sqlc.arg('id') AND deleted_at IS NULL;
+WHERE users.id = sqlc.arg('id') AND users.deleted_at IS NULL;
 
 -- name: SearchPublicAccounts :many
 -- Account search (GET /api/v1/search/accounts), backed by core's own Postgres:
@@ -328,10 +340,14 @@ WHERE u.is_active = TRUE
 -- is deliberately narrow: role='admin' AND is_active AND not a tombstone —
 -- exactly the set that can hold a session and reach an admin route. A deactivated
 -- admin cannot sign in, and a tombstoned one cannot authenticate at all, so
--- neither counts as the safety net the last-admin guard is protecting.
+-- neither counts as the safety net the last-admin guard is protecting. Nor does
+-- a suspended one (an import can still give a suspended account the role).
 SELECT count(*)::bigint
-FROM users
-WHERE role = 'admin' AND is_active AND deleted_at IS NULL;
+FROM users u
+WHERE u.role = 'admin' AND u.is_active AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                  WHERE x.user_id = u.id AND x.kind = 'suspension'
+                    AND x.lifted_at IS NULL AND x.ends_at > now());
 
 -- name: CountOwnersAndActiveAdmins :one
 -- The two numbers `vidra doctor` needs to say whether this instance's

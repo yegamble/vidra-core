@@ -7,6 +7,7 @@ import (
 	netmail "net/mail"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // ComposerConfig is what the composer needs that no transport does: the
@@ -367,6 +368,43 @@ func (s *Composer) SendAccountSuspended(ctx context.Context, email, reason strin
 		"and you have been signed out.\n\n"
 	if reason != "" {
 		body += "The reason given:\n\n    " + reason + "\n\n"
+	}
+	body += "If you think this is a mistake, reply to whoever runs this instance.\n"
+	return s.send(ctx, email, "", subject, body)
+}
+
+// SanctionNotice describes a warning, suspension or ban to its account holder.
+type SanctionNotice struct {
+	Kind          string // warning, suspension or ban
+	Reason        string
+	Until         time.Time // suspension only
+	ContentHidden bool      // suspension only
+}
+
+// SendSanction tells a user about a warning, suspension or ban, with the stated
+// reason. It carries no token or link.
+func (s *Composer) SendSanction(ctx context.Context, email string, n SanctionNotice) error {
+	name := s.cfg.InstanceName
+	var subject, body string
+	switch n.Kind {
+	case "warning":
+		subject = "A warning about your " + name + " account"
+		body = "Hi,\n\nThe people who run " + name + " sent you a warning. You can still use your account.\n\n"
+	case "suspension":
+		subject = "Your " + name + " account is suspended"
+		body = "Hi,\n\nYour " + name + " account is suspended until " +
+			n.Until.UTC().Format("2 January 2006 at 15:04 UTC") + ", and you have been signed out. " +
+			"You can sign in again after that.\n\n"
+		if n.ContentHidden {
+			body += "Your videos and channels are hidden until then.\n\n"
+		}
+	default:
+		subject = "Your " + name + " account was banned"
+		body = "Hi,\n\nYour " + name + " account was banned by the people who run it, " +
+			"and you have been signed out.\n\n"
+	}
+	if n.Reason != "" {
+		body += "The reason given:\n\n    " + n.Reason + "\n\n"
 	}
 	body += "If you think this is a mistake, reply to whoever runs this instance.\n"
 	return s.send(ctx, email, "", subject, body)

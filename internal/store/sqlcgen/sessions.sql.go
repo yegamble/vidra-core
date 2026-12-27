@@ -80,6 +80,9 @@ WHERE s.id = $1
   AND s.expires_at > now()
   AND u.is_active
   AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                  WHERE x.user_id = u.id AND x.kind = 'suspension'
+                    AND x.lifted_at IS NULL AND x.ends_at > now())
 `
 
 type GetActiveSessionForAccessTokenRow struct {

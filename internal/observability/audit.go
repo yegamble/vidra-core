@@ -164,6 +164,10 @@ const (
 	ActionRemoteVideoBlock        = "moderation.remote_video.block"
 	ActionRemoteVideoUnblock      = "moderation.remote_video.unblock"
 	ActionAdminUserUpdate         = "admin.user.update"
+	// A note, warning, suspension or ban on an account, and a suspension ended
+	// early. The texts never appear, only their lengths.
+	ActionAdminUserSanction       = "admin.user.sanction"
+	ActionAdminUserSuspensionLift = "admin.user.suspension_lift"
 	// ActionOwnerTransfer records the instance-owner marker moving from one
 	// administrator to another (0131 + the A16 ruling). Before it existed the
 	// marker had one writer — the first-run claim — and no way to move, so an

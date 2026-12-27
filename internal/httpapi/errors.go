@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"github.com/vidra/vidra-core/internal/auth"
 	"net/http"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
@@ -53,6 +55,11 @@ type ErrorBody struct {
 	// the unlock prompt on a /v/{code} page has nowhere to post.
 	VideoID   string `json:"video_id,omitempty"`
 	ShortCode string `json:"short_code,omitempty"`
+	// SuspendedUntil and SuspensionReason are present ONLY on account_suspended,
+	// which login answers after the password is proven: when the suspension ends
+	// and the reason staff gave the account holder.
+	SuspendedUntil   *time.Time `json:"suspended_until,omitempty"`
+	SuspensionReason string     `json:"suspension_reason,omitempty"`
 	// StepUpProviders names the sign-in providers that can satisfy a
 	// `step_up_required` 403, and is present ONLY on that code. It is the
 	// caller's OWN linked identities — the same list GET /me/oauth-identities
@@ -107,6 +114,7 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var dqe *DailyQuotaExceededError
 	var evr *EmailVerificationRequiredError
 	var ads *AccountDeactivatedSelfError
+	var sus *auth.SuspendedError
 	var ocr *OwnerClaimRequiredError
 	var oci *OwnerClaimInvalidError
 	var fd *FeatureDisabledError
@@ -120,6 +128,8 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var fml *ForeignMediaLayoutError
 	var videoID, shortCode string
 	var stepUpProviders []string
+	var suspendedUntil *time.Time
+	var suspensionReason string
 	// mailReason/mailPort are the safe, machine-readable half of a mail_test_failed
 	// 502 (see ErrorBody.Reason).
 	var mailReason string
@@ -311,6 +321,11 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 		status = http.StatusForbidden
 		message = "you deactivated this account; confirm your password to reactivate it"
 		code = "account_deactivated_self"
+	case errors.As(err, &sus):
+		status = http.StatusForbidden
+		message = "this account is suspended"
+		code = "account_suspended"
+		suspendedUntil, suspensionReason = &sus.Until, sus.Reason
 	case errors.As(err, &ocr):
 		status = http.StatusForbidden
 		message = "this instance is awaiting its owner; sign-ups open once first-run setup is complete"
@@ -463,6 +478,9 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 		Fields:    fields,
 		VideoID:   videoID,
 		ShortCode: shortCode,
+
+		SuspendedUntil:   suspendedUntil,
+		SuspensionReason: suspensionReason,
 
 		Reason:          mailReason,
 		Port:            mailPort,

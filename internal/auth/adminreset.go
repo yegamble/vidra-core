@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/vidra/vidra-core/internal/mail"
 	"strings"
 	"time"
 
@@ -140,6 +141,24 @@ func (s *Service) AdminCreateAccount(ctx context.Context, adminID uuid.UUID, adm
 // the address or reason) and must not fail the action.
 func (s *Service) NotifyAccountSuspended(ctx context.Context, email, reason string) error {
 	return s.mailer.SendAccountSuspended(ctx, email, reason)
+}
+
+// SanctionNotice is what an account holder is told about a warning, suspension
+// or ban. It never carries the staff-only note.
+type SanctionNotice = mail.SanctionNotice
+
+// NotifySanction mails a SanctionNotice, best-effort like its neighbours. A
+// mailer without the detailed form still sends the plain suspension notice.
+func (s *Service) NotifySanction(ctx context.Context, email string, n SanctionNotice) error {
+	if m, ok := s.mailer.(interface {
+		SendSanction(ctx context.Context, email string, n mail.SanctionNotice) error
+	}); ok {
+		return m.SendSanction(ctx, email, n)
+	}
+	if n.Kind == "warning" {
+		return nil
+	}
+	return s.mailer.SendAccountSuspended(ctx, email, n.Reason)
 }
 
 func (s *Service) NotifyAccountReinstated(ctx context.Context, email string) error {

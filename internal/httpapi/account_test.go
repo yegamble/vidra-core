@@ -142,6 +142,8 @@ func (f *accountFakeRepo) DeleteUserBlocksByUser(context.Context, uuid.UUID) err
 func (f *accountFakeRepo) DeleteOAuthIdentitiesByUser(context.Context, uuid.UUID) error {
 	return nil
 }
+func (f *accountFakeRepo) DeleteAccountSanctions(context.Context, uuid.UUID) error { return nil }
+
 func (f *accountFakeRepo) DeleteUserBan(context.Context, uuid.UUID) error { return nil }
 func (f *accountFakeRepo) ClearSelfDeactivation(ctx context.Context, id uuid.UUID) error {
 	return f.authRepo.ClearSelfDeactivation(ctx, id)

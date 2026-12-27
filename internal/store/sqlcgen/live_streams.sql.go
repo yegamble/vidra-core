@@ -257,7 +257,10 @@ func (q *Queries) GetLiveStreamByID(ctx context.Context, id uuid.UUID) (GetLiveS
 }
 
 const getLiveStreamByKeyHash = `-- name: GetLiveStreamByKeyHash :one
-SELECT ls.id, ls.channel_id, ls.permanent, ls.state, ch.owner_id, u.is_active AS owner_active
+SELECT ls.id, ls.channel_id, ls.permanent, ls.state, ch.owner_id,
+       (u.is_active AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                                    WHERE x.user_id = u.id AND x.kind = 'suspension'
+                                      AND x.lifted_at IS NULL AND x.ends_at > now()))::boolean AS owner_active
 FROM live_streams ls
 JOIN channels ch ON ch.id = ls.channel_id
 JOIN users u ON u.id = ch.owner_id

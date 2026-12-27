@@ -100,6 +100,14 @@ type Repository interface {
 	UpsertUserBan(ctx context.Context, arg sqlcgen.UpsertUserBanParams) error
 	DeleteUserBan(ctx context.Context, userID uuid.UUID) error
 	GetUserBan(ctx context.Context, userID uuid.UUID) (sqlcgen.UserBan, error)
+	// The enforcement history and timed suspensions (0218); see sanctions.go.
+	CreateAccountSanction(ctx context.Context, arg sqlcgen.CreateAccountSanctionParams) (sqlcgen.AccountSanction, error)
+	ListAccountSanctions(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListAccountSanctionsRow, error)
+	GetOpenSuspension(ctx context.Context, userID uuid.UUID) (sqlcgen.AccountSanction, error)
+	CloseOpenSanctions(ctx context.Context, arg sqlcgen.CloseOpenSanctionsParams) error
+	LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.UUID, error)
+	ListExpiredSuspensionUsers(ctx context.Context) ([]uuid.UUID, error)
+	ExpireSuspension(ctx context.Context, userID uuid.UUID) (int64, error)
 	// Per-user rolling-24h upload quota override (user_daily_quotas) and the
 	// ledger it is measured against.
 	GetUserDailyQuota(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -209,6 +217,9 @@ type UpdateResult struct {
 	// of the edit (nil = instance default); only meaningful with SetDailyQuota.
 	DailyBefore *int64
 	DailyAfter  *int64
+	// Banned: this edit put a ban in force. SuspensionEnded: it closed an open
+	// suspension. Either can happen without IsActive changing.
+	Banned, SuspensionEnded bool
 }
 
 // UpdateUser edits a user's role, active flag, and/or storage quota. An admin
@@ -225,61 +236,21 @@ func (s *Service) UpdateUser(ctx context.Context, callerID, targetID uuid.UUID, 
 
 // UpdateUserDetailed is UpdateUser plus the row as it was before the write.
 func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uuid.UUID, in UpdateUserInput) (UpdateResult, error) {
-	target, err := s.repo.GetUserByID(ctx, targetID)
-	if err != nil {
-		return UpdateResult{}, ErrNotFound
-	}
-	if in.ActorRole == RoleModerator {
-		onlyBan := in.Role == nil && in.EmailVerified == nil && in.BypassQuarantine == nil && !in.SetStorageQuota && !in.SetDailyQuota
-		if !onlyBan || target.Role != RoleUser || target.IsOwner || callerID == targetID {
-			return UpdateResult{}, ErrModeratorForbidden
-		}
-		// A moderator lifts BANS only: an account its owner closed (or a staff
-		// action with no ban row) is not theirs to reopen.
-		if in.IsActive != nil && *in.IsActive && !target.IsActive {
-			if _, err := s.repo.GetUserBan(ctx, targetID); err != nil {
-				return UpdateResult{}, ErrModeratorForbidden
-			}
-		}
-	}
-	if in.BanReason != nil && utf8.RuneCountInString(*in.BanReason) > MaxBanReasonLen {
-		return UpdateResult{}, ErrBanReasonTooLong
-	}
-	// A tombstone accepts NO admin write. Reactivation is refused because
-	// deletion is the one admin action with no inverse — it anonymises the row
-	// in place, so "Reactivate" would restore a public profile for
-	// `deleted-<suffix>` and nothing else. The rest (role, quota, both flags)
-	// is refused because those writes are inert: the session lookup requires
-	// deleted_at IS NULL, so the row can never authenticate and no rule they
-	// set can ever apply. Accepting them made the console report a change that
-	// would never take effect, which is worse than refusing the write.
-	if target.DeletedAt.Valid {
-		return UpdateResult{}, ErrDeletedAccount
-	}
-	// What this edit takes away, in the two senses that can lock an instance
-	// out: the admin role, and the ability to sign in at all.
-	demoting := in.Role != nil && *in.Role != RoleAdmin
-	deactivating := in.IsActive != nil && !*in.IsActive
-	if callerID == targetID {
-		if demoting || deactivating {
-			return UpdateResult{}, ErrSelfChange
-		}
-	} else if target.IsOwner && (demoting || deactivating) {
-		// Checked AFTER the self guard so the owner keeps reading the message it
-		// always read for its own edits.
-		return UpdateResult{}, ErrOwnerProtected
-	}
-	if demoting || deactivating {
-		if err := s.ensureAdminRemains(ctx, target); err != nil {
-			return UpdateResult{}, err
-		}
-	}
 	// The daily-quota override and the users row are ONE edit: a failure of the
 	// second write must not leave the first applied, so both run in a single
 	// transaction when one is wired (boot) and sequentially otherwise (fakes).
 	var dailyBefore, dailyAfter *int64
 	var updated sqlcgen.User
-	err = s.inTx(ctx, pgx.TxOptions{}, func(repo Repository) error {
+	var target sqlcgen.User
+	var banned, suspensionEnded bool
+	err := s.inTx(ctx, pgx.TxOptions{}, func(repo Repository) error {
+		var terr error
+		if target, terr = lockTarget(ctx, repo, targetID); terr != nil {
+			return terr
+		}
+		if err := s.checkUpdate(ctx, repo, callerID, target, in); err != nil {
+			return err
+		}
 		if in.SetDailyQuota {
 			var derr error
 			if dailyBefore, derr = dailyOverride(ctx, repo, targetID); derr != nil {
@@ -320,6 +291,16 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 		if err := repo.ClearSelfDeactivation(ctx, targetID); err != nil {
 			return err
 		}
+		// Either direction also settles an open suspension: a ban replaces it (so
+		// its expiry can never reopen a banned account) and an unban ends it.
+		open, err := openSuspension(ctx, repo, targetID)
+		if err != nil {
+			return err
+		}
+		suspensionEnded = open != nil
+		if err := closeSanctions(ctx, repo, callerID, targetID, SanctionSuspension); err != nil {
+			return err
+		}
 		if !*in.IsActive {
 			// The explanation is written in the same transaction, BEFORE
 			// sessions are revoked, so a failure here can leave neither a
@@ -332,11 +313,21 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 				if in.BanReason != nil {
 					reason = strings.TrimSpace(*in.BanReason)
 				}
-				return repo.UpsertUserBan(ctx, sqlcgen.UpsertUserBanParams{
+				if err := repo.UpsertUserBan(ctx, sqlcgen.UpsertUserBanParams{
 					UserID: targetID, Reason: reason, BannedBy: pgtype.UUID{Bytes: callerID, Valid: true},
+				}); err != nil {
+					return err
+				}
+				banned = true
+				_, err := repo.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{
+					UserID: targetID, Kind: SanctionBan, Reason: reason, CreatedBy: pgtype.UUID{Bytes: callerID, Valid: true},
 				})
+				return err
 			}
 			return nil
+		}
+		if err := closeSanctions(ctx, repo, callerID, targetID, SanctionBan); err != nil {
+			return err
 		}
 		return repo.DeleteUserBan(ctx, targetID)
 	})
@@ -347,7 +338,75 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 		// Best-effort: a disabled account's tokens stop resolving anyway.
 		_ = s.repo.RevokeAllUserSessions(ctx, targetID)
 	}
-	return UpdateResult{Before: target, After: updated, DailyBefore: dailyBefore, DailyAfter: dailyAfter}, nil
+	return UpdateResult{Before: target, After: updated, DailyBefore: dailyBefore, DailyAfter: dailyAfter,
+		Banned: banned, SuspensionEnded: suspensionEnded}, nil
+}
+
+// checkUpdate runs every guard on an admin edit against the row the edit has
+// already locked, so they judge the account as it is now. It cannot tell a stale
+// is_active=true from a deliberate unban: whoever may lift a ban still can.
+func (s *Service) checkUpdate(ctx context.Context, repo Repository, callerID uuid.UUID, target sqlcgen.User, in UpdateUserInput) error {
+	if in.ActorRole == RoleModerator {
+		onlyBan := in.Role == nil && in.EmailVerified == nil && in.BypassQuarantine == nil && !in.SetStorageQuota && !in.SetDailyQuota
+		if !onlyBan || target.Role != RoleUser || target.IsOwner || callerID == target.ID {
+			return ErrModeratorForbidden
+		}
+		if in.IsActive != nil && !*in.IsActive {
+			if err := guardClosedAccount(ctx, repo, target); err != nil {
+				return err
+			}
+		}
+		// A moderator lifts BANS only: an account its owner closed (or a staff
+		// action with no ban row) is not theirs to reopen.
+		if in.IsActive != nil && *in.IsActive && !target.IsActive {
+			if _, err := repo.GetUserBan(ctx, target.ID); err != nil {
+				return ErrModeratorForbidden
+			}
+		}
+	}
+	if in.BanReason != nil && utf8.RuneCountInString(*in.BanReason) > MaxBanReasonLen {
+		return ErrBanReasonTooLong
+	}
+	// A tombstone accepts NO admin write. Reactivation is refused because
+	// deletion is the one admin action with no inverse — it anonymises the row
+	// in place, so "Reactivate" would restore a public profile for
+	// `deleted-<suffix>` and nothing else. The rest (role, quota, both flags)
+	// is refused because those writes are inert: the session lookup requires
+	// deleted_at IS NULL, so the row can never authenticate and no rule they
+	// set can ever apply. Accepting them made the console report a change that
+	// would never take effect, which is worse than refusing the write.
+	if target.DeletedAt.Valid {
+		return ErrDeletedAccount
+	}
+	// What this edit takes away, in the two senses that can lock an instance
+	// out: the admin role, and the ability to sign in at all.
+	demoting := in.Role != nil && *in.Role != RoleAdmin
+	deactivating := in.IsActive != nil && !*in.IsActive
+	if callerID == target.ID {
+		if demoting || deactivating {
+			return ErrSelfChange
+		}
+	} else if target.IsOwner && (demoting || deactivating) {
+		// Checked AFTER the self guard so the owner keeps reading the message it
+		// always read for its own edits.
+		return ErrOwnerProtected
+	}
+	if demoting || deactivating {
+		if err := ensureAdminRemains(ctx, repo, target); err != nil {
+			return err
+		}
+	}
+	if in.Role != nil && *in.Role == RoleAdmin && target.Role != RoleAdmin {
+		// An administrator who cannot sign in would still count as the last one.
+		open, err := openSuspension(ctx, repo, target.ID)
+		if err != nil {
+			return err
+		}
+		if open != nil {
+			return ErrSuspendedPromotion
+		}
+	}
+	return nil
 }
 
 // ensureAdminRemains refuses a change that would strip the last active admin of
@@ -375,11 +434,19 @@ func (s *Service) UpdateUserDetailed(ctx context.Context, callerID, targetID uui
 // So the real fix is a transaction seam (or an advisory lock) threaded through
 // admin, auth and account together, which is a structural change, not a
 // surgical one. Recorded, not half-built.
-func (s *Service) ensureAdminRemains(ctx context.Context, target sqlcgen.User) error {
+func ensureAdminRemains(ctx context.Context, repo Repository, target sqlcgen.User) error {
 	if target.Role != RoleAdmin || !target.IsActive || target.DeletedAt.Valid {
 		return nil
 	}
-	n, err := s.repo.CountActiveAdmins(ctx)
+	// A suspended admin is not in the count below, so losing one costs nothing.
+	open, err := openSuspension(ctx, repo, target.ID)
+	if err != nil {
+		return err
+	}
+	if open != nil && open.EndsAt.Time.After(time.Now()) {
+		return nil
+	}
+	n, err := repo.CountActiveAdmins(ctx)
 	if err != nil {
 		return err
 	}
@@ -399,7 +466,7 @@ func (s *Service) CheckAdminRemoval(ctx context.Context, targetID uuid.UUID) err
 	if err != nil {
 		return nil
 	}
-	return s.ensureAdminRemains(ctx, target)
+	return ensureAdminRemains(ctx, s.repo, target)
 }
 
 // CheckDelete is the pre-flight for an admin hard-deleting another account
@@ -419,7 +486,7 @@ func (s *Service) CheckDelete(ctx context.Context, callerID, targetID uuid.UUID)
 	if target.IsOwner && callerID != targetID {
 		return ErrOwnerProtected
 	}
-	return s.ensureAdminRemains(ctx, target)
+	return ensureAdminRemains(ctx, s.repo, target)
 }
 
 // DailyOverride returns an account's per-user daily quota override (nil = the

@@ -86,6 +86,9 @@ WITH reactivated AS (
       AND EXISTS (SELECT 1 FROM user_self_deactivations d WHERE d.user_id = u.id)
       AND NOT EXISTS (SELECT 1 FROM user_bans b WHERE b.user_id = u.id)
       AND NOT EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id AND m.enabled)
+      AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                      WHERE x.user_id = u.id AND x.kind = 'suspension'
+                        AND x.lifted_at IS NULL AND x.ends_at > now())
     RETURNING u.id
 ), consumed AS (
     DELETE FROM user_self_deactivations d

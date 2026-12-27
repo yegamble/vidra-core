@@ -85,6 +85,8 @@ func (q *Queries) AdminUpdateUser(ctx context.Context, arg AdminUpdateUserParams
 const anonymizeDeletedUser = `-- name: AnonymizeDeletedUser :execrows
 WITH cleared AS (
     DELETE FROM user_self_deactivations WHERE user_id = $3
+), sanctions AS (
+    DELETE FROM account_sanctions WHERE user_id = $3
 )
 UPDATE users
 SET username      = $1,
@@ -96,7 +98,7 @@ SET username      = $1,
     is_active     = FALSE,
     deleted_at    = now(),
     updated_at    = now()
-WHERE id = $3 AND deleted_at IS NULL
+WHERE users.id = $3 AND users.deleted_at IS NULL
 `
 
 type AnonymizeDeletedUserParams struct {
@@ -113,7 +115,10 @@ type AnonymizeDeletedUserParams struct {
 // Guarded on deleted_at IS NULL so it runs at most once (0 rows = already
 // deleted / unknown id). The self-deactivation marker (0198) goes in the same
 // statement; reactivation also refuses any row with deleted_at set, so the
-// marker is never what keeps a tombstone shut.
+// marker is never what keeps a tombstone shut. The enforcement history goes with
+// it for the reason above and one more: those rows keep a suspended account out,
+// so they may only go once it can no longer sign in, and a separate step after
+// this one could never be retried.
 func (q *Queries) AnonymizeDeletedUser(ctx context.Context, arg AnonymizeDeletedUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, anonymizeDeletedUser, arg.Username, arg.Email, arg.ID)
 	if err != nil {
@@ -124,15 +129,19 @@ func (q *Queries) AnonymizeDeletedUser(ctx context.Context, arg AnonymizeDeleted
 
 const countActiveAdmins = `-- name: CountActiveAdmins :one
 SELECT count(*)::bigint
-FROM users
-WHERE role = 'admin' AND is_active AND deleted_at IS NULL
+FROM users u
+WHERE u.role = 'admin' AND u.is_active AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM account_sanctions x
+                  WHERE x.user_id = u.id AND x.kind = 'suspension'
+                    AND x.lifted_at IS NULL AND x.ends_at > now())
 `
 
 // How many accounts can still administer this instance. "Can still administer"
 // is deliberately narrow: role='admin' AND is_active AND not a tombstone —
 // exactly the set that can hold a session and reach an admin route. A deactivated
 // admin cannot sign in, and a tombstoned one cannot authenticate at all, so
-// neither counts as the safety net the last-admin guard is protecting.
+// neither counts as the safety net the last-admin guard is protecting. Nor does
+// a suspended one (an import can still give a suspended account the role).
 func (q *Queries) CountActiveAdmins(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countActiveAdmins)
 	var column_1 int64
@@ -212,7 +221,10 @@ func (q *Queries) CountUsers(ctx context.Context) (int64, error) {
 const countUsersMatching = `-- name: CountUsersMatching :one
 SELECT count(*) AS "all",
        count(*) FILTER (WHERE u.role IN ('admin', 'moderator')) AS staff,
-       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated
+       count(*) FILTER (WHERE NOT u.is_active AND u.deleted_at IS NULL) AS deactivated,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM account_sanctions sp
+                                      WHERE sp.user_id = u.id AND sp.kind = 'suspension'
+                                        AND sp.lifted_at IS NULL AND sp.ends_at > now())) AS suspended
 FROM users u
 WHERE ($1::text = ''
        OR u.username ILIKE '%' || $1::text || '%'
@@ -226,13 +238,19 @@ type CountUsersMatchingRow struct {
 	All         int64 `json:"all"`
 	Staff       int64 `json:"staff"`
 	Deactivated int64 `json:"deactivated"`
+	Suspended   int64 `json:"suspended"`
 }
 
 // All counts use the same search as ListUsers, independently of the selected page.
 func (q *Queries) CountUsersMatching(ctx context.Context, query string) (CountUsersMatchingRow, error) {
 	row := q.db.QueryRow(ctx, countUsersMatching, query)
 	var i CountUsersMatchingRow
-	err := row.Scan(&i.All, &i.Staff, &i.Deactivated)
+	err := row.Scan(
+		&i.All,
+		&i.Staff,
+		&i.Deactivated,
+		&i.Suspended,
+	)
 	return i, err
 }
 
@@ -658,6 +676,7 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
        -- that asked per row would issue a query per account on every page.
        EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id AND m.enabled) AS mfa_enabled,
        b.reason AS ban_reason, b.banned_at AS banned_at, b.banned_by AS banned_by,
+       sp.ends_at AS suspended_until,
        -- Per-user rolling-24h quota override (NULL = instance default) and the
        -- bytes ledgered in the trailing window, for the admin quota column.
        dq.daily_quota_bytes AS daily_quota_bytes,
@@ -665,6 +684,8 @@ SELECT u.id, u.username, u.email, u.password_hash, u.role, u.email_verified, u.i
          WHERE e.user_id = u.id AND e.created_at > now() - interval '24 hours') AS daily_used_bytes
 FROM users u
 LEFT JOIN user_bans b ON b.user_id = u.id
+LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
+                              AND sp.lifted_at IS NULL AND sp.ends_at > now()
 LEFT JOIN user_daily_quotas dq ON dq.user_id = u.id
 WHERE ($1::text = ''
        OR u.username ILIKE '%' || $1::text || '%'
@@ -674,6 +695,7 @@ WHERE ($1::text = ''
                        OR ch.display_name ILIKE '%' || $1::text || '%'))
   AND ($2::text IN ('', 'all')
        OR ($2::text = 'staff' AND u.role IN ('admin', 'moderator'))
+       OR ($2::text = 'suspended' AND sp.id IS NOT NULL)
        OR ($2::text = 'deactivated' AND NOT u.is_active AND u.deleted_at IS NULL))
 ORDER BY u.created_at DESC, u.id DESC
 LIMIT $4 OFFSET $3
@@ -711,6 +733,7 @@ type ListUsersRow struct {
 	BanReason                *string            `json:"ban_reason"`
 	BannedAt                 pgtype.Timestamptz `json:"banned_at"`
 	BannedBy                 pgtype.UUID        `json:"banned_by"`
+	SuspendedUntil           pgtype.Timestamptz `json:"suspended_until"`
 	DailyQuotaBytes          *int64             `json:"daily_quota_bytes"`
 	DailyUsedBytes           int64              `json:"daily_used_bytes"`
 }
@@ -760,6 +783,7 @@ func (q *Queries) ListUsers(ctx context.Context, arg ListUsersParams) ([]ListUse
 			&i.BanReason,
 			&i.BannedAt,
 			&i.BannedBy,
+			&i.SuspendedUntil,
 			&i.DailyQuotaBytes,
 			&i.DailyUsedBytes,
 		); err != nil {

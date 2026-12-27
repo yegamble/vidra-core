@@ -2516,6 +2516,11 @@ func (s *Server) routes() {
 		// Moderators reach PATCH too, but only to ban/unban ordinary accounts:
 		// the service enforces that per action (PeerTube MANAGE_USERS).
 		api.PATCH("/admin/users/:id", s.handleUpdateUser, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		// Notes, warnings, suspensions and bans, with their history. Same
+		// moderator rule: ordinary accounts only, enforced in the service.
+		api.GET("/admin/users/:id/sanctions", s.handleListSanctions, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.POST("/admin/users/:id/sanctions", s.handleCreateSanction, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.DELETE("/admin/users/:id/suspension", s.handleLiftSuspension, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		// Administrator removal of a user's second factor (A05 ruling 2): the
 		// operator answer to a lost authenticator AND lost recovery codes,
 		// which self-service cannot reach by construction. Admin-only, and it
