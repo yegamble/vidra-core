@@ -16964,7 +16964,9 @@ paths:
         Returns the PUBLIC keys of a user's devices. Participant-gated to limit
         enumeration: unless the target is the caller, the two must share at
         least one conversation — otherwise 404 (indistinguishable from an
-        unknown user). A block in either direction is 403.
+        unknown user). A block in either direction is 403. Carries ids and
+        public keys only: a device's name and last activity are on its owner's
+        own listing (GET /api/v1/e2ee/devices), never here.
       tags: [e2ee]
       security:
         - bearerAuth: []
@@ -16981,7 +16983,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/E2EEDeviceListResponse"
+                $ref: "#/components/schemas/E2EEPeerDeviceListResponse"
         "401":
           description: Missing, invalid, or expired token.
           content:
@@ -28668,6 +28670,34 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/E2EEDevice"
+    E2EEPeerDevice:
+      type: object
+      description: >-
+        A device as someone other than its owner may see it: what encrypting
+        to it needs. No name and no last activity.
+      required: [id, user_id, identity_key, signing_key, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        identity_key:
+          type: string
+        signing_key:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    E2EEPeerDeviceListResponse:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: "#/components/schemas/E2EEPeerDevice"
     E2EEOneTimeKey:
       type: object
       description: One public one-time prekey (client-assigned key_id).
