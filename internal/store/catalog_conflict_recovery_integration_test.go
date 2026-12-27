@@ -62,9 +62,14 @@ func TestCatalogDurableEpochConflictRequiresExplicitNewEpochAndCurrentToken(t *t
 	if _, err := s.Pool.Exec(ctx, `UPDATE search_catalog_state SET force_full=false,last_error_code='epoch_conflict',last_error_id=$1 WHERE epoch=$2`, oldToken, current); err != nil {
 		t.Fatal(err)
 	}
-	var dirty int64
-	if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM search_catalog_dirty`).Scan(&dirty); err != nil {
-		t.Fatal(err)
+	// Hints are compared by id, not counted. Other packages' integration tests
+	// commit catalog rows to this database while this runs, and every such
+	// commit adds a hint, so a table-wide count moves under a correct capture.
+	// A capture only ever removes hints: "each hint that was here is still
+	// here" is the whole claim, however many arrive meanwhile.
+	var hints []uuid.UUID
+	if err := s.Pool.QueryRow(ctx, `SELECT array_agg(id) FROM search_catalog_dirty`).Scan(&hints); err != nil || len(hints) == 0 {
+		t.Fatalf("no dirty hint for the refused capture to keep: %d/%v", len(hints), err)
 	}
 	if id, err := s.CaptureCatalog(ctx, current, p.Receiver.Limits); !errors.Is(err, catalog.ErrEpochConflict) || id != (catalog.Identity{}) {
 		t.Fatalf("capture crossed durable epoch conflict: %+v/%v", id, err)
@@ -72,8 +77,9 @@ func TestCatalogDurableEpochConflictRequiresExplicitNewEpochAndCurrentToken(t *t
 	var untouched bool
 	if err := s.Pool.QueryRow(ctx, `SELECT allocated_generation=0 AND last_error_id=$2
 		AND NOT EXISTS(SELECT 1 FROM search_catalog_snapshots WHERE epoch=$1)
-		AND (SELECT count(*) FROM search_catalog_dirty)=$3 FROM search_catalog_state WHERE epoch=$1`,
-		current, oldToken, dirty).Scan(&untouched); err != nil || !untouched {
+		AND (SELECT count(*) FROM search_catalog_dirty WHERE id=ANY($3::uuid[]))=$4::bigint
+		FROM search_catalog_state WHERE epoch=$1`,
+		current, oldToken, hints, len(hints)).Scan(&untouched); err != nil || !untouched {
 		t.Fatalf("refused capture changed state or hints: %v/%v", untouched, err)
 	}
 	if coalesced, err := s.AcceptCatalogFullRequest(ctx, catalog.FullRequest{Scope: "local", ExpectedEpoch: current}, actor); err == nil || coalesced {
