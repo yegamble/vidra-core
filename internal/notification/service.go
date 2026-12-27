@@ -86,10 +86,14 @@ const (
 	// suspension or ban; TypeAppealDecided tells the holder it was answered.
 	TypeNewAppeal     = "new_appeal"
 	TypeAppealDecided = "appeal_decided"
+	// TypeAccountWarning tells someone staff warned them. Deliberately absent
+	// from KnownTypes: a warning nobody sees is no warning, so it has no switch.
+	TypeAccountWarning = "account_warning"
 )
 
-// KnownTypes lists every notification type, in stable order. Preferences may
-// target exactly these; every type defaults to enabled.
+// KnownTypes lists every notification type a user may switch off, in stable
+// order: all of them but TypeAccountWarning. Preferences may target exactly
+// these; every type defaults to enabled.
 func KnownTypes() []string {
 	return []string{TypeAppealDecided, TypeCaptionReady, TypeComment, TypeCommentHeld, TypeCommentMention, TypeCommentReply, TypeFederationFollowerRequest, TypeFollow, TypeMessage, TypeNewAppeal, TypeNewRegistrationRequest, TypeNewReport, TypeNewVideo, TypeReportMessage, TypeReportResolved, TypeUploadQuarantined, TypeVideoBlocked, TypeVideoOwnershipRequest, TypeVideoRejected, TypeVideoUnblocked}
 }
@@ -110,7 +114,7 @@ func emailType(t string) bool {
 	return t == TypeComment || t == TypeCommentReply || t == TypeNewVideo
 }
 
-// knownType reports whether t is a recognised notification type.
+// knownType reports whether t is one of KnownTypes.
 func knownType(t string) bool {
 	switch t {
 	case TypeFollow, TypeComment, TypeCommentReply, TypeCommentHeld, TypeCommentMention, TypeMessage, TypeReportResolved, TypeVideoRejected, TypeVideoBlocked, TypeVideoUnblocked, TypeCaptionReady, TypeNewVideo, TypeNewReport,
@@ -835,4 +839,11 @@ func (s *Service) NotifyNewAppeal(ctx context.Context, appealID uuid.UUID) (int6
 // NotifyAppealDecided tells the account holder their appeal was answered.
 func (s *Service) NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (int64, error) {
 	return s.repo.NotifyAppealDecided(ctx, appealID)
+}
+
+// NotifyAccountWarning tells the account holder that staff warned them. It
+// carries no actor (staff are never named) and ignores preferences.
+func (s *Service) NotifyAccountWarning(ctx context.Context, userID uuid.UUID) error {
+	_, err := s.repo.CreateNotification(ctx, sqlcgen.CreateNotificationParams{UserID: userID, Type: TypeAccountWarning})
+	return err
 }

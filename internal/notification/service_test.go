@@ -1335,3 +1335,24 @@ func TestReportMessageIsAKnownPreferenceType(t *testing.T) {
 
 func (f *fakeRepo) NotifyStaffOfNewAppeal(context.Context, uuid.UUID) (int64, error) { return 0, nil }
 func (f *fakeRepo) NotifyAppealDecided(context.Context, uuid.UUID) (int64, error)    { return 0, nil }
+
+// A warning is not a switch: it is absent from the preferences, cannot be set
+// there, and arrives even if a row for it exists.
+func TestAccountWarningCannotBeMuted(t *testing.T) {
+	user := uuid.New()
+	repo := &fakeRepo{prefs: map[string]bool{prefKey(user, TypeAccountWarning): false}}
+	svc := NewService(repo)
+	prefs, err := svc.Prefs(t.Context(), user)
+	if _, listed := prefs[TypeAccountWarning]; err != nil || listed {
+		t.Errorf("prefs = %v, %v; want no warning switch", prefs, err)
+	}
+	if err := svc.SetPrefs(t.Context(), user, map[string]bool{TypeAccountWarning: false}); !errors.Is(err, ErrUnknownType) {
+		t.Errorf("set = %v, want ErrUnknownType", err)
+	}
+	if err := svc.NotifyAccountWarning(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.notifs) != 1 || repo.notifs[0].UserID != user || repo.notifs[0].Type != TypeAccountWarning {
+		t.Errorf("created = %+v", repo.notifs)
+	}
+}

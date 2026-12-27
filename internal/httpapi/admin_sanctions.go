@@ -199,7 +199,8 @@ func (s *Server) accountVisibilityChanged(ctx context.Context, userID uuid.UUID,
 }
 
 // notifySanction mails the account holder, best-effort. A suspended or banned
-// one also gets a private link to appeal, because they can no longer sign in.
+// one also gets a private link to appeal, because they can no longer sign in; a
+// warned one still can, and is told inside the site as well.
 func (s *Server) notifySanction(c *echo.Context, u sqlcgen.User, sanctionID uuid.UUID, n auth.SanctionNotice) {
 	if n.Kind != admin.SanctionWarning {
 		token, err := s.authsvc.MailedAppealToken(u.ID, sanctionID)
@@ -207,6 +208,10 @@ func (s *Server) notifySanction(c *echo.Context, u sqlcgen.User, sanctionID uuid
 			s.logger.WarnContext(c.Request().Context(), "appeal link not made", "error", err, "target", u.ID.String())
 		}
 		n.AppealToken = token
+	} else if s.notifsvc != nil {
+		if err := s.notifsvc.NotifyAccountWarning(c.Request().Context(), u.ID); err != nil {
+			s.logger.WarnContext(c.Request().Context(), "in-app warning not delivered", "error", err, "target", u.ID.String())
+		}
 	}
 	if err := s.authsvc.NotifySanction(c.Request().Context(), u.Email, n); err != nil {
 		s.logger.WarnContext(c.Request().Context(), "sanction notice not delivered", "error", err, "target", u.ID.String())
