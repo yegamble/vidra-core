@@ -152,7 +152,9 @@ func TestWatchedWordListsScopingAndHoldOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Registered first so it runs last: the cleanups below need the pool. A
+	// deferred Close would run before them and leave every seeded row behind.
+	t.Cleanup(st.Close)
 	svc := watchword.NewService(st.Queries())
 
 	suffix := uuid.NewString()[:8]
