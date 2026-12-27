@@ -10208,14 +10208,14 @@ paths:
       summary: Get the caller's notification preferences
       description: >-
         Returns the caller's per-type notification switchboard: every known
-        notification type (caption_ready, comment, comment_held, comment_mention, comment_reply,
-        federation_follower_request, follow, message, new_registration_request,
+        notification type (appeal_decided, caption_ready, comment, comment_held, comment_mention, comment_reply,
+        federation_follower_request, follow, message, new_appeal, new_registration_request,
         new_report, new_video, report_message, report_resolved,
         upload_quarantined, video_blocked, video_ownership_request, video_rejected,
         video_unblocked)
         mapped to whether it
         is delivered. Types never configured default to enabled. The new_report,
-        new_registration_request, upload_quarantined and
+        new_appeal, new_registration_request, upload_quarantined and
         federation_follower_request types are only ever delivered to staff
         (the last to admins only), but the switches are visible to everyone. Alongside it, `email` maps each type that can ALSO
         be delivered by email (comment, comment_reply, new_video) to whether
@@ -11345,6 +11345,106 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Malformed report id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/sanctions:
+    get:
+      operationId: listMySanctions
+      summary: The caller's own warnings, suspensions and bans
+      description: >-
+        Newest first, at most 50, each with the caller's appeal if there is one.
+        Never includes staff notes or who acted.
+      tags: [moderation]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The caller's record (possibly empty).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MySanctionList"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/sanctions/{id}/acknowledge:
+    post:
+      operationId: acknowledgeMyWarning
+      summary: Confirm having read a warning
+      description: Idempotent; the first time is kept and shown to staff.
+      tags: [moderation]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        "204":
+          description: Acknowledged.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not one of the caller's warnings.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/me/sanctions/{id}/appeal:
+    post:
+      operationId: appealMySanction
+      summary: Appeal a warning, suspension or ban
+      description: >-
+        Files the one appeal allowed per action and tells staff. The action stays
+        in force until staff accept the appeal. The message is never written to
+        the audit log, only its length.
+      tags: [moderation]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAppealRequest"
+      responses:
+        "204":
+          description: Filed.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Not an action on the caller's account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Already appealed, or no longer in force.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed.
           content:
             application/json:
               schema:
@@ -21305,6 +21405,103 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/appeals:
+    get:
+      operationId: listAppeals
+      summary: The appeals queue (admin or moderator)
+      description: >-
+        `waiting` (the default) lists open appeals whose action is still in
+        force, oldest first; `all` lists every appeal, newest first. A moderator
+        sees only appeals from ordinary accounts.
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema: {type: string, enum: [waiting, all], default: waiting}
+        - $ref: "#/components/parameters/PageLimit"
+        - $ref: "#/components/parameters/PageOffset"
+      responses:
+        "200":
+          description: A page of appeals.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppealListResponse"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not staff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "400":
+          description: Unknown status filter.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/appeals/{id}/decision:
+    post:
+      operationId: decideAppeal
+      summary: Accept or decline an appeal (admin or moderator)
+      description: >-
+        Accepting also withdraws the warning, suspension or ban. Either way the
+        account holder is told, with `reply` if one is given, and never who
+        decided.
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecideAppealRequest"
+      responses:
+        "204":
+          description: Decided.
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not staff, or a moderator acted on a staff account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: No such appeal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Already decided, or the action has ended.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Validation failed, the caller's own appeal, or a deleted account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/users/{id}/sanctions:
     get:
       operationId: listAccountSanctions
@@ -25980,8 +26177,8 @@ components:
           format: uuid
         type:
           type: string
-          enum: [follow, comment, comment_held, comment_reply, comment_mention, message, new_video, new_report, new_registration_request, upload_quarantined, federation_follower_request, report_resolved, report_message, video_rejected, video_blocked, video_unblocked, caption_ready, video_ownership_request]
-          description: What happened. follow = someone followed your channel; comment = someone commented on your video (addressed to the video's OWNER); comment_held = a comment on a requires_approval video you manage (as its channel owner or an editor) awaits your approval (actor = the commenter, absent for a federated one; video_id/video_title/comment_id carry which; one per comment, re-surfaced unread when an edit sends an approved comment back for review); comment_reply = someone replied to a comment you wrote (addressed to the comment's AUTHOR, who is usually not the video's owner; actor = the replier, video_id/video_title = the video the thread lives on, comment_id = the reply). A reply to a comment written by the video's own owner delivers comment_reply only, never both; message = someone sent you a direct message; new_video = a channel you follow published a new public video (actor = the channel owner, channel_handle/channel_display_name = the channel, video_id/video_title = the video; sent only while your bell for that channel is "all"); new_report = a user filed an abuse report (delivered only to admins/moderators; actor = the reporter, report_id/report_status/report_target_type carry the report); new_registration_request = a registration request awaits approval (delivered only to admins/moderators; no actor, the applicant has no account yet); upload_quarantined = an upload entered the quarantine review queue (delivered only to admins/moderators; actor = the uploader, video_id/video_title/channel_handle carry which one); federation_follower_request = a remote actor asked to follow a channel while follower approval is on (delivered only to admins; channel_handle/channel_display_name = the followed channel) — or, with no channel, a remote INSTANCE asked to follow this instance (at most one unread; decided at /admin/federation/instance-followers); report_resolved = a moderator resolved an abuse report you filed; report_message = a new message on an abuse report's thread (the reporter is told when staff write, with no actor — the moderator is never named; staff who receive new_report are told when the reporter writes, actor = the reporter; report_id/report_status/report_target_type carry the report, and the message body is never included); video_rejected = a moderator rejected your quarantined upload (video_id/video_title carry which one, moderation_note carries the moderator's written reason when they gave one; the moderator's identity is never included); video_blocked = a moderator blocked one of your PUBLISHED videos, so it is no longer available to viewers (video_id/video_title carry which one; distinct from video_rejected, which is the quarantine outcome for an upload that never published — a block takes down live content and is reversible). The moderator's identity is never included, but moderation_note carries their block reason while the block stands (the A16 ruling made it creator-facing) and is absent once the block is lifted; video_unblocked = a moderator LIFTED the block on one of your videos, so it is available again (video_id/video_title carry which one; no moderator identity and no prose — there is nothing to explain about a restoration). It closes the loop video_blocked opens, and a repeated unblock of the same video delivers only one; caption_ready = an auto-generated caption track finished for your video (video_id/video_title carry which one). video_ownership_request = a local owner or staff member offered you a video (actor = the sender; the title is on the request, not on the notification); answer it from GET /me/video-ownership-changes.
+          enum: [follow, comment, comment_held, comment_reply, comment_mention, message, new_video, new_report, new_registration_request, upload_quarantined, federation_follower_request, report_resolved, report_message, video_rejected, video_blocked, video_unblocked, caption_ready, video_ownership_request, new_appeal, appeal_decided]
+          description: What happened. follow = someone followed your channel; comment = someone commented on your video (addressed to the video's OWNER); comment_held = a comment on a requires_approval video you manage (as its channel owner or an editor) awaits your approval (actor = the commenter, absent for a federated one; video_id/video_title/comment_id carry which; one per comment, re-surfaced unread when an edit sends an approved comment back for review); comment_reply = someone replied to a comment you wrote (addressed to the comment's AUTHOR, who is usually not the video's owner; actor = the replier, video_id/video_title = the video the thread lives on, comment_id = the reply). A reply to a comment written by the video's own owner delivers comment_reply only, never both; message = someone sent you a direct message; new_video = a channel you follow published a new public video (actor = the channel owner, channel_handle/channel_display_name = the channel, video_id/video_title = the video; sent only while your bell for that channel is "all"); new_report = a user filed an abuse report (delivered only to admins/moderators; actor = the reporter, report_id/report_status/report_target_type carry the report); new_registration_request = a registration request awaits approval (delivered only to admins/moderators; no actor, the applicant has no account yet); upload_quarantined = an upload entered the quarantine review queue (delivered only to admins/moderators; actor = the uploader, video_id/video_title/channel_handle carry which one); federation_follower_request = a remote actor asked to follow a channel while follower approval is on (delivered only to admins; channel_handle/channel_display_name = the followed channel) — or, with no channel, a remote INSTANCE asked to follow this instance (at most one unread; decided at /admin/federation/instance-followers); report_resolved = a moderator resolved an abuse report you filed; report_message = a new message on an abuse report's thread (the reporter is told when staff write, with no actor — the moderator is never named; staff who receive new_report are told when the reporter writes, actor = the reporter; report_id/report_status/report_target_type carry the report, and the message body is never included); video_rejected = a moderator rejected your quarantined upload (video_id/video_title carry which one, moderation_note carries the moderator's written reason when they gave one; the moderator's identity is never included); video_blocked = a moderator blocked one of your PUBLISHED videos, so it is no longer available to viewers (video_id/video_title carry which one; distinct from video_rejected, which is the quarantine outcome for an upload that never published — a block takes down live content and is reversible). The moderator's identity is never included, but moderation_note carries their block reason while the block stands (the A16 ruling made it creator-facing) and is absent once the block is lifted; video_unblocked = a moderator LIFTED the block on one of your videos, so it is available again (video_id/video_title carry which one; no moderator identity and no prose — there is nothing to explain about a restoration). It closes the loop video_blocked opens, and a repeated unblock of the same video delivers only one; caption_ready = an auto-generated caption track finished for your video (video_id/video_title carry which one). video_ownership_request = a local owner or staff member offered you a video (actor = the sender; the title is on the request, not on the notification); answer it from GET /me/video-ownership-changes. new_appeal = an account holder appealed a warning, suspension or ban (delivered only to staff who may decide it; actor = the appellant, appeal_id); appeal_decided = staff answered your appeal (appeal_id; no actor, the staff member is never named).
         read:
           type: boolean
         created_at:
@@ -26014,6 +26211,10 @@ components:
           type: string
           format: uuid
           description: The report's id (new_report, report_resolved and report_message notifications). On report_resolved the resolving moderator's identity is never included (actor is absent); on new_report the actor is the reporter.
+        appeal_id:
+          type: string
+          format: uuid
+          description: The appeal's id (new_appeal and appeal_decided notifications).
         report_status:
           type: string
           enum: [open, accepted, rejected]
@@ -26065,7 +26266,7 @@ components:
             this user. Types with no stored preference default to true.
           additionalProperties:
             type: boolean
-          example: { caption_ready: true, comment: true, comment_held: true, comment_mention: true, comment_reply: true, federation_follower_request: true, follow: false, message: true, new_registration_request: true, new_report: true, new_video: true, report_message: true, report_resolved: true, upload_quarantined: true, video_blocked: true, video_ownership_request: true, video_rejected: true, video_unblocked: true }
+          example: { appeal_decided: true, caption_ready: true, comment: true, comment_held: true, comment_mention: true, comment_reply: true, federation_follower_request: true, follow: false, message: true, new_appeal: true, new_registration_request: true, new_report: true, new_video: true, report_message: true, report_resolved: true, upload_quarantined: true, video_blocked: true, video_ownership_request: true, video_rejected: true, video_unblocked: true }
         email:
           type: object
           description: >-
@@ -26087,8 +26288,8 @@ components:
           type: object
           description: >-
             Partial map of notification type -> enabled. Only the types present
-            are changed. Known types: caption_ready, comment, comment_held, comment_mention, comment_reply,
-            federation_follower_request, follow, message,
+            are changed. Known types: appeal_decided, caption_ready, comment, comment_held, comment_mention, comment_reply,
+            federation_follower_request, follow, message, new_appeal,
             new_registration_request, new_report, new_video, report_message,
             report_resolved, upload_quarantined, video_blocked, video_ownership_request,
             video_rejected, video_unblocked. An unknown
@@ -27314,10 +27515,92 @@ components:
           format: uri
           description: PUBLIC_BASE_URL + /reset-password/confirm?token=..., shown once; absent when emailed.
         expires_at: {type: string, format: date-time}
+    Appeal:
+      type: object
+      description: An account holder's appeal, as they see it.
+      required: [id, message, status, reply, created_at, decided_at]
+      properties:
+        id: {type: string, format: uuid}
+        message: {type: string}
+        status:
+          type: string
+          enum: [open, accepted, declined, closed]
+          description: closed means the action ended some other way before anyone answered.
+        reply: {type: string, description: "Staff's answer to the account holder; may be empty."}
+        created_at: {type: string, format: date-time}
+        decided_at: {type: [string, "null"], format: date-time}
+    StaffAppeal:
+      allOf:
+        - $ref: "#/components/schemas/Appeal"
+        - type: object
+          required: [decided_by]
+          properties:
+            decided_by: {type: [string, "null"], description: Username of the staff member.}
+    MySanction:
+      type: object
+      description: One entry of the caller's own record.
+      required: [id, kind, reason, hide_content, in_force, ends_at, created_at, lifted_at, acknowledged_at, appeal]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [warning, suspension, ban]}
+        reason: {type: string}
+        hide_content: {type: boolean}
+        in_force: {type: boolean, description: False once it was withdrawn or ran out.}
+        ends_at: {type: [string, "null"], format: date-time, description: Suspensions only.}
+        created_at: {type: string, format: date-time}
+        lifted_at: {type: [string, "null"], format: date-time}
+        acknowledged_at: {type: [string, "null"], format: date-time}
+        appeal:
+          oneOf:
+            - $ref: "#/components/schemas/Appeal"
+            - type: "null"
+    MySanctionList:
+      type: object
+      required: [sanctions]
+      properties:
+        sanctions:
+          type: array
+          items:
+            $ref: "#/components/schemas/MySanction"
+    CreateAppealRequest:
+      type: object
+      required: [message]
+      properties:
+        message: {type: string, minLength: 1, maxLength: 2000}
+    DecideAppealRequest:
+      type: object
+      required: [decision]
+      properties:
+        decision: {type: string, enum: [accept, decline]}
+        reply: {type: string, maxLength: 1000, description: Sent to the account holder.}
+    QueuedAppeal:
+      allOf:
+        - $ref: "#/components/schemas/StaffAppeal"
+        - type: object
+          required: [user_id, username, display_name, kind, reason, ends_at, sanctioned_at, sanctioned_by]
+          properties:
+            user_id: {type: string, format: uuid}
+            username: {type: string}
+            display_name: {type: string}
+            kind: {type: string, enum: [warning, suspension, ban]}
+            reason: {type: string, description: What the account holder was told.}
+            ends_at: {type: [string, "null"], format: date-time}
+            sanctioned_at: {type: string, format: date-time}
+            sanctioned_by: {type: [string, "null"], description: Username of the staff member.}
+    AppealListResponse:
+      allOf:
+        - $ref: "#/components/schemas/PageMeta"
+        - type: object
+          required: [appeals]
+          properties:
+            appeals:
+              type: array
+              items:
+                $ref: "#/components/schemas/QueuedAppeal"
     AccountSanction:
       type: object
       description: One entry of an account's enforcement history. Staff only.
-      required: [id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at]
+      required: [id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at, appeal]
       properties:
         id: {type: string, format: uuid}
         kind: {type: string, enum: [note, warning, suspension, ban]}
@@ -27330,6 +27613,10 @@ components:
         lifted_at: {type: [string, "null"], format: date-time}
         lifted_by: {type: [string, "null"], description: Null with lifted_at set means it ran out by itself.}
         acknowledged_at: {type: [string, "null"], format: date-time}
+        appeal:
+          oneOf:
+            - $ref: "#/components/schemas/StaffAppeal"
+            - type: "null"
     AccountSanctionList:
       type: object
       required: [sanctions]

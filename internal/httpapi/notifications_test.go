@@ -25,14 +25,15 @@ import (
 // notify side effects are best-effort. prefs maps "userID\x00type" → enabled
 // (absent = default enabled), mirroring notification_prefs.
 type notifFakeRepo struct {
-	auth      *authFakeRepo
-	channels  *channelFakeRepo
-	videos    *videoFakeRepo
-	reports   *moderationFakeRepo
-	comments  *commentFakeRepo
-	notifs    []sqlcgen.Notification
-	prefs     map[string]bool
-	createErr error
+	auth        *authFakeRepo
+	channels    *channelFakeRepo
+	videos      *videoFakeRepo
+	reports     *moderationFakeRepo
+	comments    *commentFakeRepo
+	notifs      []sqlcgen.Notification
+	prefs       map[string]bool
+	createErr   error
+	appealsTold []string // "new:<id>" / "decided:<id>"
 	// mentionCalls records NotifyCommentMentions fan-outs (the SQL rules are
 	// proved in store.TestNotifyCommentMentionsOnRealPG).
 	mentionCalls []sqlcgen.NotifyCommentMentionsParams
@@ -1277,4 +1278,14 @@ func TestCommentMentionsReachTheFanOut(t *testing.T) {
 	if len(notifRepo.mentionCalls) != 2 || len(notifRepo.mentionCalls[1].Usernames) != 2 {
 		t.Fatalf("edit must re-run the (idempotent) fan-out; calls = %+v", notifRepo.mentionCalls)
 	}
+}
+
+func (f *notifFakeRepo) NotifyStaffOfNewAppeal(_ context.Context, id uuid.UUID) (int64, error) {
+	f.appealsTold = append(f.appealsTold, "new:"+id.String())
+	return 1, nil
+}
+
+func (f *notifFakeRepo) NotifyAppealDecided(_ context.Context, id uuid.UUID) (int64, error) {
+	f.appealsTold = append(f.appealsTold, "decided:"+id.String())
+	return 1, nil
 }

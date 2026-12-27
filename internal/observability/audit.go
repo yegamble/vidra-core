@@ -168,6 +168,10 @@ const (
 	// early. The texts never appear, only their lengths.
 	ActionAdminUserSanction       = "admin.user.sanction"
 	ActionAdminUserSuspensionLift = "admin.user.suspension_lift"
+	// An account holder appealed a warning, suspension or ban, and staff
+	// answered it. Lengths only, as above.
+	ActionAccountAppeal     = "account.appeal"
+	ActionAdminAppealDecide = "admin.appeal.decide"
 	// ActionOwnerTransfer records the instance-owner marker moving from one
 	// administrator to another (0131 + the A16 ruling). Before it existed the
 	// marker had one writer — the first-run claim — and no way to move, so an

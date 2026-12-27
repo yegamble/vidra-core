@@ -161,6 +161,23 @@ func (s *Service) NotifySanction(ctx context.Context, email string, n SanctionNo
 	return s.mailer.SendAccountSuspended(ctx, email, n.Reason)
 }
 
+// AppealNotice is staff's answer to an appeal.
+type AppealNotice = mail.AppealNotice
+
+// NotifyAppealDecided mails the answer to an appeal, best-effort. A mailer
+// without that message still says when access came back.
+func (s *Service) NotifyAppealDecided(ctx context.Context, email string, n AppealNotice) error {
+	if m, ok := s.mailer.(interface {
+		SendAppealDecided(ctx context.Context, email string, n mail.AppealNotice) error
+	}); ok {
+		return m.SendAppealDecided(ctx, email, n)
+	}
+	if n.Accepted && n.Kind != "warning" {
+		return s.mailer.SendAccountReinstated(ctx, email)
+	}
+	return nil
+}
+
 func (s *Service) NotifyAccountReinstated(ctx context.Context, email string) error {
 	return s.mailer.SendAccountReinstated(ctx, email)
 }

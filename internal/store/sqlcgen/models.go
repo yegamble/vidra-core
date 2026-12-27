@@ -19,6 +19,17 @@ type AccountActorKey struct {
 	CreatedAt     time.Time `json:"created_at"`
 }
 
+type AccountAppeal struct {
+	ID         uuid.UUID          `json:"id"`
+	SanctionID uuid.UUID          `json:"sanction_id"`
+	Message    string             `json:"message"`
+	Status     string             `json:"status"`
+	Reply      string             `json:"reply"`
+	CreatedAt  time.Time          `json:"created_at"`
+	DecidedAt  pgtype.Timestamptz `json:"decided_at"`
+	DecidedBy  pgtype.UUID        `json:"decided_by"`
+}
+
 type AccountExport struct {
 	ID            uuid.UUID          `json:"id"`
 	UserID        uuid.UUID          `json:"user_id"`
@@ -833,6 +844,7 @@ type Notification struct {
 	RegistrationRequestID pgtype.UUID        `json:"registration_request_id"`
 	RemoteFollowID        pgtype.UUID        `json:"remote_follow_id"`
 	ReportMessageID       pgtype.UUID        `json:"report_message_id"`
+	AppealID              pgtype.UUID        `json:"appeal_id"`
 }
 
 type NotificationEmail struct {

@@ -2521,6 +2521,12 @@ func (s *Server) routes() {
 		api.GET("/admin/users/:id/sanctions", s.handleListSanctions, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.POST("/admin/users/:id/sanctions", s.handleCreateSanction, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.DELETE("/admin/users/:id/suspension", s.handleLiftSuspension, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		// The account holder's own record, and appeals against it (0220).
+		api.GET("/me/sanctions", s.handleListMySanctions, s.requireAuth)
+		api.POST("/me/sanctions/:id/acknowledge", s.handleAcknowledgeWarning, s.requireAuth)
+		api.POST("/me/sanctions/:id/appeal", s.handleAppealSanction, s.requireAuth)
+		api.GET("/admin/appeals", s.handleListAppeals, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.POST("/admin/appeals/:id/decision", s.handleDecideAppeal, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		// Administrator removal of a user's second factor (A05 ruling 2): the
 		// operator answer to a lost authenticator AND lost recovery codes,
 		// which self-service cannot reach by construction. Admin-only, and it

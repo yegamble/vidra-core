@@ -5,10 +5,14 @@ VALUES (sqlc.arg('user_id'), sqlc.arg('kind'), sqlc.arg('reason'), sqlc.arg('int
 RETURNING *;
 
 -- name: ListAccountSanctions :many
-SELECT s.*, cu.username AS created_by_username, lu.username AS lifted_by_username
+SELECT s.*, cu.username AS created_by_username, lu.username AS lifted_by_username,
+       a.id AS appeal_id, a.message AS appeal_message, a.status AS appeal_status, a.reply AS appeal_reply,
+       a.created_at AS appealed_at, a.decided_at AS appeal_decided_at, du.username AS appeal_decided_by
 FROM account_sanctions s
 LEFT JOIN users cu ON cu.id = s.created_by
 LEFT JOIN users lu ON lu.id = s.lifted_by
+LEFT JOIN account_appeals a ON a.sanction_id = s.id
+LEFT JOIN users du ON du.id = a.decided_by
 WHERE s.user_id = $1
 ORDER BY s.created_at DESC, s.id DESC
 LIMIT 200;
@@ -67,3 +71,9 @@ SELECT count(*) FROM reopened;
 -- Sweeps up a sanction that was being written while AnonymizeDeletedUser waited
 -- for its row lock: that statement's snapshot is older than the new row.
 DELETE FROM account_sanctions WHERE user_id = $1;
+
+-- name: LiftSanction :exec
+-- Withdraws one sanction by id; the only way a single warning is taken back.
+UPDATE account_sanctions
+SET lifted_at = now(), lifted_by = sqlc.narg('lifted_by')
+WHERE id = sqlc.arg('id') AND lifted_at IS NULL;

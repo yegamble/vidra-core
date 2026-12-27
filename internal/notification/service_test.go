@@ -1332,3 +1332,6 @@ func TestReportMessageIsAKnownPreferenceType(t *testing.T) {
 		t.Errorf("fan-out calls = %v, want [%s]", repo.reportMessageFanOut, msg)
 	}
 }
+
+func (f *fakeRepo) NotifyStaffOfNewAppeal(context.Context, uuid.UUID) (int64, error) { return 0, nil }
+func (f *fakeRepo) NotifyAppealDecided(context.Context, uuid.UUID) (int64, error)    { return 0, nil }

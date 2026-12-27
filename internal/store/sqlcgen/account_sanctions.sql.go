@@ -168,11 +168,32 @@ func (q *Queries) GetOpenSuspension(ctx context.Context, userID uuid.UUID) (Acco
 	return i, err
 }
 
+const liftSanction = `-- name: LiftSanction :exec
+UPDATE account_sanctions
+SET lifted_at = now(), lifted_by = $1
+WHERE id = $2 AND lifted_at IS NULL
+`
+
+type LiftSanctionParams struct {
+	LiftedBy pgtype.UUID `json:"lifted_by"`
+	ID       uuid.UUID   `json:"id"`
+}
+
+// Withdraws one sanction by id; the only way a single warning is taken back.
+func (q *Queries) LiftSanction(ctx context.Context, arg LiftSanctionParams) error {
+	_, err := q.db.Exec(ctx, liftSanction, arg.LiftedBy, arg.ID)
+	return err
+}
+
 const listAccountSanctions = `-- name: ListAccountSanctions :many
-SELECT s.id, s.user_id, s.kind, s.reason, s.internal_note, s.hide_content, s.ends_at, s.created_at, s.created_by, s.lifted_at, s.lifted_by, s.acknowledged_at, cu.username AS created_by_username, lu.username AS lifted_by_username
+SELECT s.id, s.user_id, s.kind, s.reason, s.internal_note, s.hide_content, s.ends_at, s.created_at, s.created_by, s.lifted_at, s.lifted_by, s.acknowledged_at, cu.username AS created_by_username, lu.username AS lifted_by_username,
+       a.id AS appeal_id, a.message AS appeal_message, a.status AS appeal_status, a.reply AS appeal_reply,
+       a.created_at AS appealed_at, a.decided_at AS appeal_decided_at, du.username AS appeal_decided_by
 FROM account_sanctions s
 LEFT JOIN users cu ON cu.id = s.created_by
 LEFT JOIN users lu ON lu.id = s.lifted_by
+LEFT JOIN account_appeals a ON a.sanction_id = s.id
+LEFT JOIN users du ON du.id = a.decided_by
 WHERE s.user_id = $1
 ORDER BY s.created_at DESC, s.id DESC
 LIMIT 200
@@ -193,6 +214,13 @@ type ListAccountSanctionsRow struct {
 	AcknowledgedAt    pgtype.Timestamptz `json:"acknowledged_at"`
 	CreatedByUsername *string            `json:"created_by_username"`
 	LiftedByUsername  *string            `json:"lifted_by_username"`
+	AppealID          pgtype.UUID        `json:"appeal_id"`
+	AppealMessage     *string            `json:"appeal_message"`
+	AppealStatus      *string            `json:"appeal_status"`
+	AppealReply       *string            `json:"appeal_reply"`
+	AppealedAt        pgtype.Timestamptz `json:"appealed_at"`
+	AppealDecidedAt   pgtype.Timestamptz `json:"appeal_decided_at"`
+	AppealDecidedBy   *string            `json:"appeal_decided_by"`
 }
 
 func (q *Queries) ListAccountSanctions(ctx context.Context, userID uuid.UUID) ([]ListAccountSanctionsRow, error) {
@@ -219,6 +247,13 @@ func (q *Queries) ListAccountSanctions(ctx context.Context, userID uuid.UUID) ([
 			&i.AcknowledgedAt,
 			&i.CreatedByUsername,
 			&i.LiftedByUsername,
+			&i.AppealID,
+			&i.AppealMessage,
+			&i.AppealStatus,
+			&i.AppealReply,
+			&i.AppealedAt,
+			&i.AppealDecidedAt,
+			&i.AppealDecidedBy,
 		); err != nil {
 			return nil, err
 		}

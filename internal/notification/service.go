@@ -82,12 +82,16 @@ const (
 	// members) that a comment on a requires_approval video awaits their
 	// approval (migration 0161). A set-based fan-out (NotifyCommentHeld).
 	TypeCommentHeld = "comment_held"
+	// TypeNewAppeal tells staff that an account holder appealed a warning,
+	// suspension or ban; TypeAppealDecided tells the holder it was answered.
+	TypeNewAppeal     = "new_appeal"
+	TypeAppealDecided = "appeal_decided"
 )
 
 // KnownTypes lists every notification type, in stable order. Preferences may
 // target exactly these; every type defaults to enabled.
 func KnownTypes() []string {
-	return []string{TypeCaptionReady, TypeComment, TypeCommentHeld, TypeCommentMention, TypeCommentReply, TypeFederationFollowerRequest, TypeFollow, TypeMessage, TypeNewRegistrationRequest, TypeNewReport, TypeNewVideo, TypeReportMessage, TypeReportResolved, TypeUploadQuarantined, TypeVideoBlocked, TypeVideoOwnershipRequest, TypeVideoRejected, TypeVideoUnblocked}
+	return []string{TypeAppealDecided, TypeCaptionReady, TypeComment, TypeCommentHeld, TypeCommentMention, TypeCommentReply, TypeFederationFollowerRequest, TypeFollow, TypeMessage, TypeNewAppeal, TypeNewRegistrationRequest, TypeNewReport, TypeNewVideo, TypeReportMessage, TypeReportResolved, TypeUploadQuarantined, TypeVideoBlocked, TypeVideoOwnershipRequest, TypeVideoRejected, TypeVideoUnblocked}
 }
 
 // EmailTypes lists, in stable order, the types a user may ALSO receive by email
@@ -110,7 +114,7 @@ func emailType(t string) bool {
 func knownType(t string) bool {
 	switch t {
 	case TypeFollow, TypeComment, TypeCommentReply, TypeCommentHeld, TypeCommentMention, TypeMessage, TypeReportResolved, TypeVideoRejected, TypeVideoBlocked, TypeVideoUnblocked, TypeCaptionReady, TypeNewVideo, TypeNewReport,
-		TypeNewRegistrationRequest, TypeUploadQuarantined, TypeFederationFollowerRequest, TypeReportMessage, TypeVideoOwnershipRequest:
+		TypeNewRegistrationRequest, TypeUploadQuarantined, TypeFederationFollowerRequest, TypeReportMessage, TypeVideoOwnershipRequest, TypeNewAppeal, TypeAppealDecided:
 		return true
 	}
 	return false
@@ -150,6 +154,8 @@ type Repository interface {
 	NotifyReportMessage(ctx context.Context, messageID uuid.UUID) (int64, error)
 	NotifyCommentMentions(ctx context.Context, arg sqlcgen.NotifyCommentMentionsParams) (int64, error)
 	NotifyStaffOfNewRegistrationRequest(ctx context.Context, requestID uuid.UUID) (int64, error)
+	NotifyStaffOfNewAppeal(ctx context.Context, appealID uuid.UUID) (int64, error)
+	NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (int64, error)
 	NotifyStaffOfQuarantinedUpload(ctx context.Context, videoID uuid.UUID) (int64, error)
 	NotifyStaffOfFederationFollowerRequest(ctx context.Context, remoteFollowID uuid.UUID) (int64, error)
 	NotifyStaffOfInstanceFollowerRequest(ctx context.Context) (int64, error)
@@ -185,6 +191,7 @@ type Item struct {
 	CommentID          string
 	ConversationID     string
 	ReportID           string
+	AppealID           string
 	ReportStatus       string
 	ReportTargetType   string
 	// ModerationNote is the moderator's prose about this video, carried ONLY on
@@ -646,6 +653,7 @@ func (s *Service) List(ctx context.Context, userID uuid.UUID, unreadOnly bool, l
 			CommentID:          uuidString(r.CommentID),
 			ConversationID:     uuidString(r.ConversationID),
 			ReportID:           uuidString(r.ReportID),
+			AppealID:           uuidString(r.AppealID),
 			ReportStatus:       pgconv.Deref(r.ReportStatus),
 			ReportTargetType:   pgconv.Deref(r.ReportTargetType),
 			ModerationNote:     r.ModerationNote,
@@ -816,4 +824,15 @@ func uuidString(u pgtype.UUID) string {
 		return ""
 	}
 	return uuid.UUID(u.Bytes).String()
+}
+
+// NotifyNewAppeal tells the staff who may decide it about a new appeal. The
+// rules live in the SQL (NotifyStaffOfNewAppeal), like NotifyNewReport's.
+func (s *Service) NotifyNewAppeal(ctx context.Context, appealID uuid.UUID) (int64, error) {
+	return s.repo.NotifyStaffOfNewAppeal(ctx, appealID)
+}
+
+// NotifyAppealDecided tells the account holder their appeal was answered.
+func (s *Service) NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (int64, error) {
+	return s.repo.NotifyAppealDecided(ctx, appealID)
 }

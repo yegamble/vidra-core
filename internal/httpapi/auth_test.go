@@ -48,6 +48,7 @@ type regReqRow struct {
 // authFakeRepo is a tiny in-memory auth.Repository for handler tests.
 type authFakeRepo struct {
 	sanctions []sqlcgen.AccountSanction
+	appeals   []*sqlcgen.AccountAppeal
 	// requested is every CreateRegistrationRequest argument, in order.
 	requested []sqlcgen.CreateRegistrationRequestParams
 	// created is every CreateUser argument, in order (the consent a signup
@@ -1355,8 +1356,9 @@ func TestLogoutEndpointRevokes(t *testing.T) {
 // captureResetMailer records the delivered token (reset or verification) so the
 // handler tests can drive the confirm step.
 type captureResetMailer struct {
-	calls int
-	token string
+	appealAnswers []mail.AppealNotice
+	calls         int
+	token         string
 	// changedEmail records the address the "your password was changed" notice
 	// was sent to; fail makes every send fail, so a test can prove the notice is
 	// best-effort and never fails the underlying action.
