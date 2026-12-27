@@ -290,6 +290,13 @@ func (f *fakeRepo) BumpUnreadMessageNotification(_ context.Context, a sqlcgen.Bu
 	return 0, nil
 }
 
+func (f *fakeRepo) DeleteConversationMessageNotifications(_ context.Context, a sqlcgen.DeleteConversationMessageNotificationsParams) error {
+	f.notifs = slices.DeleteFunc(f.notifs, func(n sqlcgen.Notification) bool {
+		return n.UserID == a.UserID && n.ConversationID == a.ConversationID && n.Type == "message"
+	})
+	return nil
+}
+
 func (f *fakeRepo) MarkConversationNotificationsRead(_ context.Context, a sqlcgen.MarkConversationNotificationsReadParams) error {
 	for i := range f.notifs {
 		n := &f.notifs[i]

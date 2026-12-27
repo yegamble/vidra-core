@@ -710,7 +710,32 @@ LIVE_INGEST_SECRET=$(openssl rand -hex 24) LIVE_HLS_ROOT=/live-hls \
 Direct messaging: `POST /api/v1/conversations` starts (or idempotently returns)
 the 1:1 conversation with a recipient; `GET /api/v1/me/conversations` is the
 inbox (with per-conversation `unread_count`); `POST`/`GET /api/v1/conversations/{id}/messages`
-send/list. A user block in either direction refuses messaging with `403`.
+send/list. A user block in either direction refuses messaging with `403` in a
+1:1 conversation. A conversation is listed in an inbox only once somebody has
+written in it, and `GET /api/v1/conversations/{id}` reads one by id.
+
+Group chats: the same `POST /api/v1/conversations` with `recipient_ids` and/or
+`recipient_usernames` naming two or more other people (and an optional `title`)
+always makes a NEW group — the same people can have several — of at most 20
+members. Groups are plaintext only (`encrypted: true` is refused with `422`).
+`GET /api/v1/me/conversations?include_groups=true` lists them (without the flag
+an older client sees only 1:1 rows). Any member may add someone with
+`POST /api/v1/conversations/{id}/members`: the newcomer can read the earlier
+messages and starts with none of them unread. `DELETE
+/api/v1/conversations/{id}/members/{userId}` is leaving (your own id; you cannot
+be added back) or, for the group's owner, removing someone (they can be added
+again). The owner is the creator while they are a member, otherwise the
+longest-standing member; a deleted account leaves its groups. `PUT
+/api/v1/conversations/{id}/mute` is a member's own switch for a group's
+notifications. Blocks work differently in a group: nobody is refused, but a
+member does not see, and is not notified of, messages from someone they have
+blocked, and adding or creating is refused across a block between the adder and
+the person added. Membership changes are rate limited per user and audited
+(`messaging.group.{create,member_add,member_remove,leave}`).
+
+Message notifications: a conversation has at most one unread `message`
+notification per recipient (a further message moves it up and names the newest
+sender), reading the conversation reads it, and leaving a group removes it.
 
 DM completeness: **attachments** — `POST /api/v1/conversations/{id}/attachments`
 (multipart `file`, ≤100 MiB, image/video/audio/pdf/doc, ClamAV fail-closed

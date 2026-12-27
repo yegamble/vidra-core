@@ -82,6 +82,9 @@ type Repository interface {
 	DeleteEmailVerificationTokensByUser(ctx context.Context, userID uuid.UUID) error
 	DeleteUserFeedTokenByUser(ctx context.Context, userID uuid.UUID) error
 	DeleteE2EEDevicesByUser(ctx context.Context, userID uuid.UUID) error
+	// DeleteGroupMembershipsByUser takes the account out of every group chat
+	// (one-to-one conversations are left: they are the other person's too).
+	DeleteGroupMembershipsByUser(ctx context.Context, userID uuid.UUID) error
 	DeleteAccountActorKey(ctx context.Context, userID uuid.UUID) error
 	DeleteUserImage(ctx context.Context, arg sqlcgen.DeleteUserImageParams) (int64, error)
 

@@ -42,6 +42,9 @@ const anonymizeAttempts = 3
 //     archives.
 //   - DM messages remain (the counterpart's copy of a conversation is their
 //     data); the sender resolves to the anonymised placeholder.
+//   - The account leaves every group chat: its messages there remain, but it
+//     is no longer a member, so ownership passes to the longest-standing
+//     member and its place is free. One-to-one conversations keep both rows.
 //   - All sessions are revoked.
 //   - Finally the users row is ANONYMISED, not removed: username →
 //     deleted-<8char> (unique), email → a unique sentinel, password hash
@@ -143,6 +146,9 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 		{"email verification tokens", s.repo.DeleteEmailVerificationTokensByUser},
 		{"private feed token", s.repo.DeleteUserFeedTokenByUser},
 		{"e2ee devices", s.repo.DeleteE2EEDevicesByUser},
+		// A deleted account that stayed a group member would keep a place in
+		// it and, as its creator, stay the only one allowed to remove people.
+		{"group memberships", s.repo.DeleteGroupMembershipsByUser},
 		{"actor key", s.repo.DeleteAccountActorKey},
 	}
 	for _, p := range purges {
