@@ -15692,15 +15692,15 @@ paths:
       operationId: startConversation
       summary: Start (or get) a direct conversation, or make a group
       description: >-
-        With recipient_ids naming two or more other people, makes a GROUP: always
+        With recipient_ids and/or recipient_usernames naming two or more other people, makes a GROUP: always
         a new conversation, so the same people can have several, with an
         optional title and at most 20 members. It is in the caller's inbox at
         once and in the others' when someone writes in it; every member can
         read all of it. A group cannot be encrypted (422), is refused across a
         block between the caller and anyone named (403), and spends the
         caller's hourly budget for putting people into groups (429). Audited as
-        `messaging.group.create`. recipient_ids naming one other person is the
-        pair, exactly as recipient_id.
+        `messaging.group.create`. A list naming one other person is the pair,
+        exactly as recipient_id.
 
 
         Otherwise returns the 1:1 conversation with the recipient, creating it if it does
@@ -28232,9 +28232,10 @@ components:
     StartConversationRequest:
       type: object
       description: >-
-        Names the other participant by EXACTLY ONE of recipient_id,
-        recipient_username or recipient_ids — providing more than one, or none,
-        is a 422 field error.
+        Names ONE other participant by exactly one of recipient_id or
+        recipient_username, or SEVERAL with recipient_ids and/or
+        recipient_usernames (at most 19 entries between them). Mixing the
+        single and list forms, or giving neither, is a 422 field error.
         recipient_username is resolved server-side (case-insensitive, active
         accounts only); an unknown or deactivated username is a 404, exactly
         like an unknown recipient_id, so existence is not leaked differently.
@@ -28260,6 +28261,15 @@ components:
             Several people at once. Two or more others (the caller and repeats
             do not count) make a new group; exactly one other is the pair, as
             recipient_id.
+        recipient_usernames:
+          type: array
+          maxItems: 19
+          items:
+            type: string
+          description: >-
+            Several people at once, by username; may be combined with
+            recipient_ids. Resolved as recipient_username is (case-insensitive,
+            active accounts only; an unknown one is a 404).
         title:
           type: string
           maxLength: 80
