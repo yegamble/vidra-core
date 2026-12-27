@@ -650,6 +650,10 @@ func run() error {
 	// Putting people into groups: 60 per USER per hour on the same counter —
 	// nobody agrees to being added, so the budget is the bound on one account.
 	opts = append(opts, httpapi.WithGroupChangeRateLimiter(ratelimit.NewLimiter(contactCounter, 60, time.Hour)))
+	// Claiming one-time keys: 30 per caller PER TARGET per hour on the same
+	// counter. Each claim spends the target's single-use keys, and their
+	// devices only top them up while online.
+	opts = append(opts, httpapi.WithE2EEClaimRateLimiter(ratelimit.NewLimiter(contactCounter, 30, time.Hour)))
 	// Remote-URI search resolution (config-parity W13) is an outbound-fetch
 	// surface, so it carries its own per-caller budget — 10 resolutions per
 	// minute — on the shared Redis counter when rate limiting is on (multi-node
