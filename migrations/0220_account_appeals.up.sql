@@ -27,8 +27,9 @@ CREATE UNIQUE INDEX notifications_appeal_unique_idx
     ON notifications (user_id, appeal_id, type)
     WHERE appeal_id IS NOT NULL;
 
--- Bans older than 0218 have an explanation (0155) but no history row, and an
--- appeal needs one to belong to.
+-- Bans made between 0155 and 0218 have an explanation but no history row, and an
+-- appeal needs one to belong to. An account closed before 0155 says nothing about
+-- why, so it gets none.
 INSERT INTO account_sanctions (user_id, kind, reason, created_at, created_by)
 SELECT b.user_id, 'ban', b.reason, b.banned_at, b.banned_by
 FROM user_bans b

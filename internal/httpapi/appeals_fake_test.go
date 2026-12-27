@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/vidra/vidra-core/internal/mail"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
@@ -125,4 +126,9 @@ func (f *authFakeRepo) DecideAccountAppeal(_ context.Context, a sqlcgen.DecideAc
 		}
 	}
 	return 0, nil
+}
+
+func (m *captureResetMailer) SendAppealDecided(_ context.Context, _ string, n mail.AppealNotice) error {
+	m.appealAnswers = append(m.appealAnswers, n)
+	return nil
 }

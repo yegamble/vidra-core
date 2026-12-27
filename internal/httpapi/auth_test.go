@@ -1356,8 +1356,9 @@ func TestLogoutEndpointRevokes(t *testing.T) {
 // captureResetMailer records the delivered token (reset or verification) so the
 // handler tests can drive the confirm step.
 type captureResetMailer struct {
-	calls int
-	token string
+	appealAnswers []mail.AppealNotice
+	calls         int
+	token         string
 	// changedEmail records the address the "your password was changed" notice
 	// was sent to; fail makes every send fail, so a test can prove the notice is
 	// best-effort and never fails the underlying action.

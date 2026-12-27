@@ -3,10 +3,16 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/vidra/vidra-core/internal/mail"
+	"github.com/vidra/vidra-core/internal/notification"
 )
 
 func mySanctions(t *testing.T, f *modFixture, tok string) []mySanctionView {
@@ -185,5 +191,88 @@ func TestStaffAppealsAreAdminOnly(t *testing.T) {
 	}
 	if got := f.post(f.ada, "/api/v1/admin/appeals/"+id+"/decision", `{"decision":"accept"}`); got != 204 {
 		t.Errorf("admin decides = %d", got)
+	}
+}
+
+// Everyone who should hear about an appeal does, and it leaves an audit trail.
+func TestAppealTellsPeopleAndIsAudited(t *testing.T) {
+	f := newModFixture(t)
+	told := &notifFakeRepo{}
+	f.env.srv.notifsvc = notification.NewService(told)
+	sanction(f, f.mo, f.umaID, `{"kind":"warning","reason":"r"}`)
+	if got := f.post(f.uma, "/api/v1/me/sanctions/"+mySanctions(t, f, f.uma)[0].ID+"/appeal", `{"message":"m"}`); got != 204 {
+		t.Fatalf("appeal = %d", got)
+	}
+	id := appealQueue(t, f, f.mo, "")[0].ID
+	if got := f.post(f.mo, "/api/v1/admin/appeals/"+id+"/decision", `{"decision":"decline","reply":"it stands"}`); got != 204 {
+		t.Fatalf("decide = %d", got)
+	}
+	if want := []string{"new:" + id, "decided:" + id}; !slices.Equal(told.appealsTold, want) {
+		t.Errorf("notified %v, want %v", told.appealsTold, want)
+	}
+	if want := (mail.AppealNotice{Kind: "warning", Reply: "it stands"}); len(f.mailer.appealAnswers) != 1 || f.mailer.appealAnswers[0] != want {
+		t.Errorf("mailed %+v, want one %+v", f.mailer.appealAnswers, want)
+	}
+	events := auditEvents(t, f.env.logs)
+	for _, action := range []string{"account.appeal", "admin.appeal.decide"} {
+		if findAudit(events, action, "success") == nil {
+			t.Errorf("no %s audit event", action)
+		}
+	}
+}
+
+// A ban lifted by a version that kept no history leaves its row open. Accepting
+// an appeal against that row must not reopen an account its owner then closed.
+func TestAcceptingAStaleBanLeavesAClosedAccountClosed(t *testing.T) {
+	f := newModFixture(t)
+	repo, uma := f.env.authRepo, uuid.MustParse(f.umaID)
+	sanction(f, f.ada, f.umaID, `{"kind":"ban","reason":"r"}`)
+	if _, err := f.env.srv.adminsvc.Appeal(t.Context(), uma, repo.sanctions[0].ID, "m"); err != nil {
+		t.Fatal(err)
+	}
+	_ = repo.DeleteUserBan(t.Context(), uma)
+	repo.selfDeactivated = map[uuid.UUID]bool{uma: true}
+	id := appealQueue(t, f, f.mo, "")[0].ID
+	if got := f.post(f.mo, "/api/v1/admin/appeals/"+id+"/decision", `{"decision":"accept"}`); got != 204 {
+		t.Fatalf("decide = %d", got)
+	}
+	if repo.users["uma@example.test"].IsActive {
+		t.Error("the owner's closed account was reopened")
+	}
+}
+
+func TestAppealDecisionRefusals(t *testing.T) {
+	f := newModFixture(t)
+	appeal := func(id, body string) string {
+		t.Helper()
+		sanction(f, f.ada, id, body)
+		rows := f.env.authRepo.sanctions
+		if _, err := f.env.srv.adminsvc.Appeal(t.Context(), uuid.MustParse(id), rows[len(rows)-1].ID, "m"); err != nil {
+			t.Fatal(err)
+		}
+		return "/api/v1/admin/appeals/" + f.env.authRepo.appeals[len(f.env.authRepo.appeals)-1].ID.String() + "/decision"
+	}
+	const accept = `{"decision":"accept"}`
+	// A warned moderator who has since become an administrator.
+	own := appeal(f.moID, `{"kind":"warning","reason":"r"}`)
+	if got := f.post(f.mo2, own, accept); got != 403 {
+		t.Errorf("colleague = %d, want 403", got)
+	}
+	if findAudit(auditEvents(t, f.env.logs), "admin.appeal.decide", "failure") == nil {
+		t.Error("a refused decision left no audit event")
+	}
+	if rec := patchUser(f.env, f.owner, f.moID, `{"role":"admin"}`); rec.Code != 200 {
+		t.Fatalf("promote = %d", rec.Code)
+	}
+	if got := f.post(loginToken(t, f.env.srv, "mod@example.test", "supersecret"), own, accept); got != 422 {
+		t.Errorf("own appeal = %d, want 422", got)
+	}
+	// Deleted while the decision waited for the account's row.
+	gone := appeal(f.umaID, `{"kind":"warning","reason":"r"}`)
+	u := f.env.authRepo.users["uma@example.test"]
+	u.DeletedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+	f.env.authRepo.users["uma@example.test"] = u
+	if got := f.post(f.ada, gone, accept); got != 422 {
+		t.Errorf("deleted account = %d, want 422", got)
 	}
 }

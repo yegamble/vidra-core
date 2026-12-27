@@ -110,6 +110,7 @@ func (s *Service) DecideAppeal(ctx context.Context, callerID, appealID uuid.UUID
 		return AppealDecision{}, ErrInvalidSanction
 	}
 	var res AppealDecision
+	var subject uuid.UUID
 	err := s.inTx(ctx, pgx.TxOptions{}, func(repo Repository) error {
 		ap, err := getAppeal(ctx, repo, appealID)
 		if err != nil {
@@ -119,6 +120,7 @@ func (s *Service) DecideAppeal(ctx context.Context, callerID, appealID uuid.UUID
 		if err != nil {
 			return err
 		}
+		subject = ap.UserID
 		res.User, res.Kind = target, ap.Kind
 		if err := guardSanction(callerID, target, SanctionNote, actorRole); err != nil {
 			return err
@@ -151,7 +153,8 @@ func (s *Service) DecideAppeal(ctx context.Context, callerID, appealID uuid.UUID
 		return withdrawSanction(ctx, repo, callerID, ap, &res.SanctionResult)
 	})
 	if err != nil {
-		return AppealDecision{}, err
+		// Whose appeal it was, so a refusal can be audited against the account.
+		return AppealDecision{SanctionResult: SanctionResult{User: sqlcgen.User{ID: subject}}}, err
 	}
 	return res, nil
 }
@@ -177,8 +180,17 @@ func withdrawSanction(ctx context.Context, repo Repository, callerID uuid.UUID, 
 		}
 		return setActive(ctx, repo, res, true)
 	case SanctionBan:
+		// Without a ban row the ban was already lifted, by a version that kept no
+		// history; an account closed since then is not ours to reopen.
+		banned, err := isBanned(ctx, repo, ap.UserID)
+		if err != nil {
+			return err
+		}
 		if err := closeSanctions(ctx, repo, callerID, ap.UserID, SanctionBan); err != nil {
 			return err
+		}
+		if !banned {
+			return nil
 		}
 		if err := repo.DeleteUserBan(ctx, ap.UserID); err != nil {
 			return err

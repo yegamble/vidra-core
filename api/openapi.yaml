@@ -10208,7 +10208,7 @@ paths:
       summary: Get the caller's notification preferences
       description: >-
         Returns the caller's per-type notification switchboard: every known
-        notification type (caption_ready, comment, comment_held, comment_mention, comment_reply,
+        notification type (appeal_decided, caption_ready, comment, comment_held, comment_mention, comment_reply,
         federation_follower_request, follow, message, new_appeal, new_registration_request,
         new_report, new_video, report_message, report_resolved,
         upload_quarantined, video_blocked, video_ownership_request, video_rejected,
@@ -21497,7 +21497,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
-          description: Validation failed, or the caller's own appeal.
+          description: Validation failed, the caller's own appeal, or a deleted account.
           content:
             application/json:
               schema:

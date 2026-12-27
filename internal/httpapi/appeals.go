@@ -261,11 +261,10 @@ func (s *Server) handleDecideAppeal(c *echo.Context) error {
 	case errors.Is(err, admin.ErrAppealSettled):
 		return echo.NewHTTPError(http.StatusConflict, "this appeal no longer needs an answer")
 	case errors.Is(err, admin.ErrSelfChange):
+		s.auditAdminUserRefusal(c, observability.ActionAdminAppealDecide, callerID, res.User.ID, "self_change")
 		return echo.NewHTTPError(http.StatusUnprocessableEntity, "you cannot decide your own appeal")
-	case errors.Is(err, admin.ErrModeratorForbidden):
-		return echo.NewHTTPError(http.StatusForbidden, "moderators can only act on ordinary accounts")
 	case err != nil:
-		return err
+		return s.sanctionError(c, observability.ActionAdminAppealDecide, callerID, res.User.ID, err)
 	}
 	s.finishSanction(c, observability.ActionAdminAppealDecide, callerID, res.SanctionResult,
 		"target="+res.User.ID.String()+" appeal="+id.String()+" kind="+res.Kind+" decision="+in.Decision+

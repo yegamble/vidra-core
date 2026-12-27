@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/vidra/vidra-core/internal/admin"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
@@ -139,5 +140,61 @@ func TestAccountAppeals(t *testing.T) {
 	}
 	if listed(id, false, false) {
 		t.Error("the appeal outlived its sanction")
+	}
+}
+
+// Accepting an appeal against a content-hiding suspension or a ban reopens the
+// account in the same transaction as the decision.
+func TestAcceptedAppealReopensTheAccount(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st, err := New(ctx, dsn(t))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer st.Close()
+	q := sqlcgen.New(st.Pool)
+	svc := admin.NewService(q, admin.WithTx(func(ctx context.Context, opts pgx.TxOptions, fn func(admin.Repository) error) error {
+		return pgx.BeginTxFunc(ctx, st.Pool, opts, func(tx pgx.Tx) error { return fn(q.WithTx(tx)) })
+	}))
+	seed := func(role string) uuid.UUID {
+		t.Helper()
+		name := "reopen-" + uuid.NewString()[:8]
+		var id uuid.UUID
+		if err := st.Pool.QueryRow(ctx, `INSERT INTO users (username, email, password_hash, role)
+			VALUES ($1, $2, '', $3) RETURNING id`, name, name+"@example.test", role).Scan(&id); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		t.Cleanup(func() { _, _ = st.Pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id) })
+		return id
+	}
+	adm := seed("admin")
+	for _, in := range []admin.SanctionInput{
+		{Kind: admin.SanctionBan, Reason: "r", ActorRole: "admin"},
+		{Kind: admin.SanctionSuspension, Reason: "r", ActorRole: "admin", Duration: time.Hour, HideContent: true},
+	} {
+		user := seed("user")
+		res, err := svc.Sanction(ctx, adm, user, in)
+		if err != nil {
+			t.Fatalf("%s: %v", in.Kind, err)
+		}
+		ap, err := svc.Appeal(ctx, user, res.Sanction.ID, "m")
+		if err != nil {
+			t.Fatalf("%s appeal: %v", in.Kind, err)
+		}
+		got, err := svc.DecideAppeal(ctx, adm, ap.ID, "admin", true, "ok")
+		if err != nil || !got.VisibilityChanged {
+			t.Fatalf("%s decide = %+v, %v", in.Kind, got, err)
+		}
+		u, err := q.GetUserByID(ctx, user)
+		if err != nil || !u.IsActive {
+			t.Errorf("%s: active = %v, %v; want reopened", in.Kind, u.IsActive, err)
+		}
+		if _, err := q.GetUserBan(ctx, user); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("%s: ban row = %v, want none", in.Kind, err)
+		}
+		if _, err := svc.DecideAppeal(ctx, adm, ap.ID, "admin", false, ""); !errors.Is(err, admin.ErrAppealSettled) {
+			t.Errorf("%s: second decision = %v", in.Kind, err)
+		}
 	}
 }
