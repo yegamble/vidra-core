@@ -329,6 +329,10 @@ func TestSnapshotLargerThanOneJobIsSplit(t *testing.T) {
 	if len(repo.rows) != 2 || total != len(paths) {
 		t.Fatalf("queued %d URLs in %d jobs, want %d in 2", total, len(repo.rows), len(paths))
 	}
+	// The second is not due yet, so a newer purge gets its turn first.
+	if n, err := svc.DrainOnce(context.Background(), 10); err != nil || n != 1 {
+		t.Fatalf("DrainOnce = (%d, %v), want only the first part due", n, err)
+	}
 }
 
 // TestFailedPurgeRetriesWithBackoffThenDeadLetters is the SC4 assertion: a

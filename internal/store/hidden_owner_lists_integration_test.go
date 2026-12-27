@@ -54,7 +54,7 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 	// Enough views to lead the ranked lists whatever else the database holds.
 	exec(`INSERT INTO video_view_counts (video_id, views) VALUES ($1, 4000000000000)`, video)
 	exec(`INSERT INTO channel_follows (follower_id, channel_id) VALUES ($1, $2)`, viewer, channel)
-	exec(`INSERT INTO playlists (id, owner_id, title, visibility) VALUES ($1, $2, 'p', 'public')`, playlist, viewer)
+	exec(`INSERT INTO playlists (id, owner_id, channel_id, title, visibility) VALUES ($1, $2, $2, 'p', 'public')`, playlist, viewer)
 	exec(`INSERT INTO playlist_items (playlist_id, video_id, position) VALUES ($1, $2, 0)`, playlist, video)
 	exec(`INSERT INTO saved_videos (user_id, video_id) VALUES ($1, $2)`, viewer, video)
 	exec(`INSERT INTO watch_history (user_id, video_id, position_seconds) VALUES ($1, $2, 30)`, viewer, video)
@@ -174,6 +174,18 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 		"playlist badge": func() (int64, error) {
 			p, err := q.GetPlaylistByID(ctx, playlist)
 			return p.VideoCount, err
+		},
+		"playlist badge, own list": func() (int64, error) {
+			p, err := q.ListPlaylistsByOwner(ctx, sqlcgen.ListPlaylistsByOwnerParams{OwnerID: viewer, ResultLimit: 1})
+			return p[0].VideoCount, err
+		},
+		"playlist badge, channel tab": func() (int64, error) {
+			p, err := q.ListPlaylistsByChannel(ctx, sqlcgen.ListPlaylistsByChannelParams{ChannelID: viewer, ResultLimit: 1})
+			return p[0].VideoCount, err
+		},
+		"playlist badge, export": func() (int64, error) {
+			p, err := q.ListPlaylistsByOwnerForExport(ctx, viewer)
+			return p[0].VideoCount, err
 		},
 	}
 	before := map[string]int64{}

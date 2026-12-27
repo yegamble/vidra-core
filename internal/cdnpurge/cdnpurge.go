@@ -310,15 +310,31 @@ func (s *Service) EnqueueSnapshot(ctx context.Context, reason string, paths []st
 	// One job per maxJobPaths: an account's catalogue is easily more than one
 	// job may carry, and the cap would leave the rest at the edge.
 	paths = dedupe(paths)
-	for len(paths) > maxJobPaths {
-		s.enqueueURLs(ctx, reason, paths[:maxJobPaths], complete, 0)
+	part := 0
+	for ; len(paths) > maxJobPaths; part++ {
+		s.EnqueueSnapshotPart(ctx, reason, paths[:maxJobPaths], complete, part)
 		paths = paths[maxJobPaths:]
 	}
-	s.enqueueURLs(ctx, reason, paths, complete, 0)
+	s.EnqueueSnapshotPart(ctx, reason, paths, complete, part)
+}
+
+// snapshotPartSpacing is how much later each further job of one snapshot falls
+// due. The queue is oldest-first and a full job takes minutes, so without it one
+// large account would hold up every later purge until it was through.
+const snapshotPartSpacing = 10 * time.Minute
+
+// EnqueueSnapshotPart queues job number part (from 0) of a snapshot whose
+// caller splits it, at most maxJobPaths URLs each.
+func (s *Service) EnqueueSnapshotPart(ctx context.Context, reason string, paths []string, complete bool, part int) {
+	s.enqueueURLsAfter(ctx, reason, paths, complete, 0, time.Duration(part)*snapshotPartSpacing)
 }
 
 // enqueueURLs reports whether the set is safely in the queue (an empty set is).
 func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string, complete bool, attemptsSpent int) bool {
+	return s.enqueueURLsAfter(ctx, reason, paths, complete, attemptsSpent, 0)
+}
+
+func (s *Service) enqueueURLsAfter(ctx context.Context, reason string, paths []string, complete bool, attemptsSpent int, delay time.Duration) bool {
 	if s == nil {
 		return true
 	}
@@ -339,7 +355,7 @@ func (s *Service) enqueueURLs(ctx context.Context, reason string, paths []string
 			"reason", reason, "urls", len(paths))
 		return false
 	}
-	due := s.now()
+	due := s.now().Add(delay)
 	if attemptsSpent > 0 {
 		due = due.Add(retry.Backoff(attemptsSpent, s.retryBase, s.retryMax))
 	}
@@ -455,7 +471,7 @@ func (s *Service) auditJobOutcome(ctx context.Context, row sqlcgen.ClaimDueCDNPu
 		JobID: row.ID,
 		Metadata: []audit.MetadataField{
 			// The closed job-reason vocabulary (retry, account_delete,
-			// downloads_revoked, derived_change) — this package's own constant, never text
+			// account_hidden, downloads_revoked, derived_change) — this package's own constant, never text
 			// from a request.
 			{Key: "reason_code", Value: row.Reason},
 			// How many URLs THIS outcome was handed. A catalogue walk names no

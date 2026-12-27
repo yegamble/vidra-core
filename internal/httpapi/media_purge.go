@@ -573,15 +573,22 @@ func (s *Server) expandSnapshotPaths(ctx context.Context, snap edgePurgeSnapshot
 // everything it could name still says it might not have been enough.
 //
 // BOUNDED BY CONSTRUCTION: one snapshot per video, each already capped at
-// cdnpurge.MaxVideoPurgePaths, and the whole set capped again when it is enqueued. The
+// cdnpurge.MaxVideoPurgePaths, and the queue splits the whole into jobs. The
 // reads are gated on a CDN being configured, so a default install pays nothing
 // for this on every account deletion.
 func (s *Server) accountEdgePurgePaths(ctx context.Context, userID uuid.UUID) ([]string, bool) {
+	var paths []string
+	complete := s.walkAccountEdgePaths(ctx, userID, func(found ...string) { paths = append(paths, found...) })
+	return paths, complete
+}
+
+// walkAccountEdgePaths hands accountEdgePurgePaths' URLs to add as it finds
+// them, and reports whether they are all of them.
+func (s *Server) walkAccountEdgePaths(ctx context.Context, userID uuid.UUID, add func(...string)) bool {
 	if !s.cdnConfigured() || s.channelsvc == nil {
-		return nil, true
+		return true
 	}
 	complete := true
-	var paths []string
 
 	channels, err := s.channelsvc.ListOwn(ctx, userID)
 	if err != nil {
@@ -609,18 +616,18 @@ func (s *Server) accountEdgePurgePaths(ctx context.Context, userID uuid.UUID) ([
 				if !ok {
 					complete = false
 				}
-				paths = append(paths, expanded...)
+				add(expanded...)
 			}
 		}
 		for _, kind := range [...]string{profileimage.KindAvatar, profileimage.KindBanner} {
 			if p := s.channelImageEdgePath(ctx, ch.ID, ch.Handle, kind); p != "" {
-				paths = append(paths, p)
+				add(p)
 			}
 		}
 	}
 	for _, kind := range [...]string{profileimage.KindAvatar, profileimage.KindBanner} {
 		if p := s.userImageEdgePath(ctx, userID, kind); p != "" {
-			paths = append(paths, p)
+			add(p)
 		}
 	}
 	// The cascade deletes the owner's playlists too, and a PUBLIC one's cover is
@@ -636,7 +643,7 @@ func (s *Server) accountEdgePurgePaths(ctx context.Context, userID uuid.UUID) ([
 			}
 			for _, p := range rows {
 				if p.Visibility == "public" && p.ThumbnailExt != nil && *p.ThumbnailExt != "" {
-					paths = append(paths, playlistCoverPath(p.ID))
+					add(playlistCoverPath(p.ID))
 				}
 			}
 			if len(rows) < page {
@@ -644,7 +651,8 @@ func (s *Server) accountEdgePurgePaths(ctx context.Context, userID uuid.UUID) ([
 			}
 		}
 	}
-	return paths, complete
+	// A lookup that failed because the time ran out reads as "nothing cached".
+	return complete && ctx.Err() == nil
 }
 
 // purgeAccountEdgeCopies enqueues an account's snapshot for invalidation AFTER
@@ -660,6 +668,10 @@ func (s *Server) purgeAccountEdgeCopies(ctx context.Context, paths []string, com
 	if len(paths) == 0 {
 		return
 	}
+	// The account is already gone, so nothing could name these URLs again: the
+	// request's deadline must not cut the queueing short.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
 	s.cdnpurgesvc.EnqueueSnapshot(ctx, cdnpurge.ReasonAccountDelete, paths, complete)
 }
 
@@ -669,8 +681,8 @@ const accountPurgeWalkTimeout = 15 * time.Minute
 // purgeHiddenAccount queues the purge of an account that has just been hidden.
 // Detached: the walk lists storage once per video, which a large account cannot
 // finish inside a request. Unlike a deletion nothing here is about to vanish,
-// so the walk may run after the change. What it found before the timeout is
-// still queued, marked incomplete.
+// so the walk may run after the change. It queues each full job as it goes, so
+// a timeout or a restart loses the tail and not the whole purge.
 func (s *Server) purgeHiddenAccount(ctx context.Context, userID uuid.UUID) {
 	if !s.cdnConfigured() {
 		return
@@ -679,11 +691,21 @@ func (s *Server) purgeHiddenAccount(ctx context.Context, userID uuid.UUID) {
 	go func() {
 		walkCtx, cancel := context.WithTimeout(ctx, accountPurgeWalkTimeout)
 		defer cancel()
-		paths, complete := s.accountEdgePurgePaths(walkCtx, userID)
+		var paths []string
+		jobs := 0
+		complete := s.walkAccountEdgePaths(walkCtx, userID, func(found ...string) {
+			paths = append(paths, found...)
+			for len(paths) >= cdnpurge.MaxVideoPurgePaths {
+				s.cdnpurgesvc.EnqueueSnapshotPart(ctx, cdnpurge.ReasonAccountHidden, paths[:cdnpurge.MaxVideoPurgePaths], true, jobs)
+				// Copied, so the queued part's memory is let go.
+				paths = append([]string(nil), paths[cdnpurge.MaxVideoPurgePaths:]...)
+				jobs++
+			}
+		})
 		if !complete {
 			s.logger.WarnContext(ctx, "cdn purge of a hidden account is incomplete; the edge may still be serving some of it",
-				"user_id", userID.String(), "urls", len(paths))
+				"user_id", userID.String(), "full_jobs", jobs, "urls", len(paths))
 		}
-		s.cdnpurgesvc.EnqueueSnapshot(ctx, cdnpurge.ReasonAccountHidden, paths, complete)
+		s.cdnpurgesvc.EnqueueSnapshotPart(ctx, cdnpurge.ReasonAccountHidden, paths, complete, jobs)
 	}()
 }
