@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
@@ -578,7 +579,11 @@ func (s *Service) providerSession(ctx context.Context, user sqlcgen.User, outcom
 	if err := s.checkSuspended(ctx, user.ID); err != nil {
 		return OAuthSession{}, err
 	}
-	if s.mfaEnabled(ctx, user.ID) {
+	mfa, err := s.mfaEnabled(ctx, user.ID)
+	if err != nil {
+		return OAuthSession{}, err
+	}
+	if mfa {
 		mfaToken, err := s.mfaTokens.Issue(user.ID, user.Role)
 		if err != nil {
 			return OAuthSession{}, err
@@ -592,14 +597,18 @@ func (s *Service) providerSession(ctx context.Context, user sqlcgen.User, outcom
 	return OAuthSession{User: user, Outcome: outcome, Tokens: tokens}, nil
 }
 
-// mfaEnabled reports whether the account has verified TOTP on. False whenever
-// MFA is not wired, unknown, or still pending.
-func (s *Service) mfaEnabled(ctx context.Context, userID uuid.UUID) bool {
+// mfaEnabled reports whether the account has verified TOTP on. False when MFA is
+// not wired, never set up, or still pending; a failed lookup is an error, which
+// every caller must treat as "not known" rather than "off".
+func (s *Service) mfaEnabled(ctx context.Context, userID uuid.UUID) (bool, error) {
 	if s.mfaRepo == nil {
-		return false
+		return false, nil
 	}
 	row, err := s.mfaRepo.GetUserMFA(ctx, userID)
-	return err == nil && row.Enabled
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && row.Enabled, err
 }
 
 // matchTOTPStep checks an RFC 6238 code against the base32 secret at the

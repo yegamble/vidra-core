@@ -676,7 +676,11 @@ func (s *Service) Login(ctx context.Context, in LoginInput, userAgent string) (L
 
 	// MFA gate: credentials alone do not make a session on an MFA-enabled
 	// account — the caller must complete the TOTP/recovery-code challenge.
-	if s.mfaEnabled(ctx, user.ID) {
+	mfa, err := s.mfaEnabled(ctx, user.ID)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if mfa {
 		mfaToken, err := s.mfaTokens.Issue(user.ID, user.Role)
 		if err != nil {
 			return LoginResult{}, err

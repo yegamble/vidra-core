@@ -718,3 +718,21 @@ func TestCheckMFAKEKWithNoKEKCountsEverySealedRow(t *testing.T) {
 		t.Fatalf("report = %+v, want the sealed row counted as undecryptable", rep)
 	}
 }
+
+// Not knowing whether an account has a second factor must not open a session.
+func TestNoSessionWhenTheSecondFactorCannotBeRead(t *testing.T) {
+	svc, _, mfa := newMFAService(t, nil)
+	user, _ := register(t, svc, "ada", "ada@example.test")
+	in := LoginInput{Email: "ada@example.test", Password: "supersecret"}
+	mfa.getErr = errors.New("database down")
+	if res, err := svc.Login(t.Context(), in, "ua"); err == nil || res.Tokens.AccessToken != "" {
+		t.Errorf("password login = %+v, %v; want an error and no session", res, err)
+	}
+	if res, err := svc.providerSession(t.Context(), user, "", "ua"); err == nil || res.Tokens.AccessToken != "" {
+		t.Errorf("provider login = %+v, %v; want an error and no session", res, err)
+	}
+	mfa.getErr = nil
+	if res, err := svc.Login(t.Context(), in, "ua"); err != nil || res.Tokens.AccessToken == "" {
+		t.Errorf("after recovery = %+v, %v; want a session", res, err)
+	}
+}
