@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -41,7 +42,9 @@ func TestWatchedWordMatchSnapshotOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Registered first so it runs last: the cleanups below need the pool. A
+	// deferred Close would run before them and leave every seeded row behind.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	suffix := uuid.NewString()[:8]
@@ -83,6 +86,9 @@ func TestWatchedWordMatchSnapshotOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWatchedWord second: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = st.Pool.Exec(context.Background(), `DELETE FROM watched_words WHERE id = ANY($1)`, []uuid.UUID{word.ID, second.ID})
+	})
 
 	original := "I want " + word.Word + " on it"
 	var commentID uuid.UUID
@@ -107,15 +113,35 @@ func TestWatchedWordMatchSnapshotOnRealPG(t *testing.T) {
 	// listAll returns every match for this fixture's comment, newest first, and
 	// asserts the LIST and the COUNT agree — a queue that paged a total it could
 	// not serve would promise a page that does not exist.
+	//
+	// The queue is instance-wide: it also holds what other tests put there and,
+	// on a database that is not fresh, what earlier runs left. So the list is
+	// paged to its end rather than read as one page the table can outgrow, and
+	// list and count share one snapshot so a row committed between them cannot
+	// make them disagree.
 	listAll := func(status *string) []sqlcgen.ListWatchedWordMatchesRow {
 		t.Helper()
-		rows, err := q.ListWatchedWordMatches(ctx, sqlcgen.ListWatchedWordMatchesParams{
-			Status: status, ResultLimit: 100,
-		})
+		tx, err := st.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
-			t.Fatalf("ListWatchedWordMatches: %v", err)
+			t.Fatalf("begin snapshot: %v", err)
 		}
-		total, err := q.CountWatchedWordMatches(ctx, status)
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		snapshot := q.WithTx(tx)
+		const pageSize = 100
+		var rows []sqlcgen.ListWatchedWordMatchesRow
+		for {
+			page, err := snapshot.ListWatchedWordMatches(ctx, sqlcgen.ListWatchedWordMatchesParams{
+				Status: status, ResultLimit: pageSize, ResultOffset: int32(len(rows)),
+			})
+			if err != nil {
+				t.Fatalf("ListWatchedWordMatches: %v", err)
+			}
+			rows = append(rows, page...)
+			if len(page) < pageSize {
+				break
+			}
+		}
+		total, err := snapshot.CountWatchedWordMatches(ctx, status)
 		if err != nil {
 			t.Fatalf("CountWatchedWordMatches: %v", err)
 		}
@@ -288,7 +314,9 @@ func TestWatchedWordVideoMatchSnapshotOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Registered first so it runs last: the cleanups below need the pool. A
+	// deferred Close would run before them and leave every seeded row behind.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	suffix := uuid.NewString()[:8]
@@ -315,6 +343,7 @@ func TestWatchedWordVideoMatchSnapshotOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWatchedWord: %v", err)
 	}
+	t.Cleanup(func() { _, _ = st.Pool.Exec(context.Background(), `DELETE FROM watched_words WHERE id = $1`, word.ID) })
 
 	title, desc := "my "+word.Word, "buy it now"
 	var videoID uuid.UUID
@@ -403,7 +432,9 @@ func TestWatchedWordMatchNamesTheRemoteAuthorOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Registered first so it runs last: the cleanups below need the pool. A
+	// deferred Close would run before them and leave every seeded row behind.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	suffix := uuid.NewString()[:8]
@@ -462,6 +493,7 @@ func TestWatchedWordMatchNamesTheRemoteAuthorOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateWatchedWord: %v", err)
 	}
+	t.Cleanup(func() { _, _ = st.Pool.Exec(context.Background(), `DELETE FROM watched_words WHERE id = $1`, word.ID) })
 
 	remoteBody := "a federated " + word.Word + " comment"
 	remoteName := "farhad"
