@@ -138,6 +138,7 @@ type Repository interface {
 	MarkNotificationRead(ctx context.Context, arg sqlcgen.MarkNotificationReadParams) (int64, error)
 	MarkAllNotificationsRead(ctx context.Context, userID uuid.UUID) error
 	MarkConversationNotificationsRead(ctx context.Context, arg sqlcgen.MarkConversationNotificationsReadParams) error
+	DeleteConversationMessageNotifications(ctx context.Context, arg sqlcgen.DeleteConversationMessageNotificationsParams) error
 
 	ListNotificationPrefs(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListNotificationPrefsRow, error)
 	UpsertNotificationPref(ctx context.Context, arg sqlcgen.UpsertNotificationPrefParams) error
@@ -681,6 +682,15 @@ func (s *Service) MarkAllRead(ctx context.Context, userID uuid.UUID) error {
 // that the user is a participant of that conversation.
 func (s *Service) MarkConversationRead(ctx context.Context, userID, conversationID uuid.UUID) error {
 	return s.repo.MarkConversationNotificationsRead(ctx, sqlcgen.MarkConversationNotificationsReadParams{
+		UserID: userID, ConversationID: pgconv.UUID(conversationID),
+	})
+}
+
+// ForgetConversation removes the user's message notifications for one
+// conversation, read or not (idempotent). It is for someone who is no longer
+// in that conversation, so the caller must already have taken them out of it.
+func (s *Service) ForgetConversation(ctx context.Context, userID, conversationID uuid.UUID) error {
+	return s.repo.DeleteConversationMessageNotifications(ctx, sqlcgen.DeleteConversationMessageNotificationsParams{
 		UserID: userID, ConversationID: pgconv.UUID(conversationID),
 	})
 }
