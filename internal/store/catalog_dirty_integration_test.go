@@ -53,25 +53,29 @@ func TestCatalogDirtyHintsAreTransactionalStatementChangesBeforeBootstrap(t *tes
 	change(1, `INSERT INTO video_metadata(video_id,duration_seconds) VALUES ($1,1)`, video)
 	change(1, `INSERT INTO video_tags(video_id,tag) VALUES ($1,'first'),($1,'second')`, video)
 	change(1, `INSERT INTO video_blocks(video_id) VALUES ($1)`, video)
+	// Only this test's own rows: the database is shared, and a whole-table UPDATE
+	// here fails (40001) when another package deletes one of its rows meanwhile.
+	// The triggers fire per statement, so the scope does not change the count.
+	mine := func(column string, id uuid.UUID) string { return ` WHERE ` + column + `='` + id.String() + `'` }
 	for _, statement := range []string{
-		`UPDATE videos SET title=title`, `UPDATE videos SET title='absent' WHERE false`,
+		`UPDATE videos SET title=title` + mine("channel_id", channel), `UPDATE videos SET title='absent' WHERE false`,
 		`INSERT INTO video_tags(video_id,tag) SELECT video_id,'absent' FROM video_tags WHERE false`,
 		`DELETE FROM video_blocks WHERE false`,
-		`UPDATE users SET is_active=NOT is_active`,
-		`UPDATE video_metadata SET width=123`,
-		`UPDATE video_blocks SET reason='changed audit detail'`,
+		`UPDATE users SET is_active=NOT is_active` + mine("id", owner),
+		`UPDATE video_metadata SET width=123` + mine("video_id", video),
+		`UPDATE video_blocks SET reason='changed audit detail'` + mine("video_id", video),
 		`INSERT INTO video_view_counts(video_id,views) VALUES ('` + video.String() + `',10)`,
 	} {
 		change(0, statement)
 	}
 	for _, statement := range []string{
-		`UPDATE videos SET sensitive_flags=ARRAY['sex']`,
-		`UPDATE videos SET privacy='public',state='published'`,
-		`UPDATE videos SET description='changed',updated_at=clock_timestamp()`,
-		`UPDATE channels SET display_name='renamed'`,
-		`UPDATE users SET unlisted=NOT unlisted`,
-		`UPDATE video_metadata SET duration_seconds=2`,
-		`UPDATE video_tags SET tag=tag||'x'`,
+		`UPDATE videos SET sensitive_flags=ARRAY['sex']` + mine("channel_id", channel),
+		`UPDATE videos SET privacy='public',state='published'` + mine("channel_id", channel),
+		`UPDATE videos SET description='changed',updated_at=clock_timestamp()` + mine("channel_id", channel),
+		`UPDATE channels SET display_name='renamed'` + mine("id", channel),
+		`UPDATE users SET unlisted=NOT unlisted` + mine("id", owner),
+		`UPDATE video_metadata SET duration_seconds=2` + mine("video_id", video),
+		`UPDATE video_tags SET tag=tag||'x'` + mine("video_id", video),
 	} {
 		change(1, statement)
 	}
