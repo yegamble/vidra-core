@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/labstack/echo/v5"
 	"github.com/pquerna/otp/totp"
@@ -57,7 +58,7 @@ func (f *mfaFakeRepo) GetUserMFA(_ context.Context, userID uuid.UUID) (sqlcgen.U
 	if row, ok := f.rows[userID]; ok {
 		return *row, nil
 	}
-	return sqlcgen.UserMfa{}, errors.New("not found")
+	return sqlcgen.UserMfa{}, pgx.ErrNoRows
 }
 
 func (f *mfaFakeRepo) EnableUserMFA(_ context.Context, userID uuid.UUID) (int64, error) {

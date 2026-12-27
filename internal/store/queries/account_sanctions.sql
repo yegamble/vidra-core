@@ -22,6 +22,17 @@ LIMIT 200;
 SELECT * FROM account_sanctions
 WHERE user_id = $1 AND kind = 'suspension' AND lifted_at IS NULL AND ends_at > now();
 
+-- name: GetBanInForce :one
+-- The ban in force right now, if any, and its history row: none when an older
+-- version made the ban, and then there is nothing for an appeal to belong to.
+SELECT b.reason, s.id AS sanction_id
+FROM user_bans b
+JOIN users u ON u.id = b.user_id
+LEFT JOIN account_sanctions s ON s.user_id = b.user_id AND s.kind = 'ban' AND s.lifted_at IS NULL
+WHERE b.user_id = $1 AND NOT u.is_active AND u.deleted_at IS NULL
+ORDER BY s.created_at DESC NULLS LAST
+LIMIT 1;
+
 -- name: GetOpenSuspension :one
 -- Like GetActiveSuspension, but also one that ran out and is not closed yet.
 SELECT * FROM account_sanctions

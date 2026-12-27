@@ -39,6 +39,7 @@ type fakeRegReq struct {
 // fakeRepo is an in-memory auth.Repository keyed by lowercased email/username.
 type fakeRepo struct {
 	suspended     map[uuid.UUID]sqlcgen.AccountSanction
+	bans          map[uuid.UUID]sqlcgen.GetBanInForceRow
 	suspensionErr error
 	// requested is every CreateRegistrationRequest argument, in order: a queued
 	// request keeps what its applicant accepted.

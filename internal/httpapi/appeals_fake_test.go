@@ -132,3 +132,28 @@ func (m *captureResetMailer) SendAppealDecided(_ context.Context, _ string, n ma
 	m.appealAnswers = append(m.appealAnswers, n)
 	return nil
 }
+
+func (m *captureResetMailer) SendSanction(ctx context.Context, email string, n mail.SanctionNotice) error {
+	m.sanctions = append(m.sanctions, n)
+	if n.Kind == "warning" {
+		return nil
+	}
+	return m.SendAccountSuspended(ctx, email, n.Reason)
+}
+
+func (f *authFakeRepo) GetBanInForce(ctx context.Context, id uuid.UUID) (sqlcgen.GetBanInForceRow, error) {
+	ban, err := f.GetUserBan(ctx, id)
+	if err != nil {
+		return sqlcgen.GetBanInForceRow{}, err
+	}
+	if u, err := f.GetUserByID(ctx, id); err != nil || u.IsActive || u.DeletedAt.Valid {
+		return sqlcgen.GetBanInForceRow{}, pgx.ErrNoRows
+	}
+	row := sqlcgen.GetBanInForceRow{Reason: ban.Reason}
+	for _, s := range f.sanctions {
+		if s.UserID == id && s.Kind == "ban" && !s.LiftedAt.Valid {
+			row.SanctionID = pgtype.UUID{Bytes: s.ID, Valid: true}
+		}
+	}
+	return row, nil
+}

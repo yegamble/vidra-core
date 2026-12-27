@@ -60,6 +60,11 @@ type ErrorBody struct {
 	// and the reason staff gave the account holder.
 	SuspendedUntil   *time.Time `json:"suspended_until,omitempty"`
 	SuspensionReason string     `json:"suspension_reason,omitempty"`
+	// BanReason is present ONLY on account_banned, under the same rule.
+	BanReason string `json:"ban_reason,omitempty"`
+	// AppealToken is present on both when the holder may appeal from here: it
+	// opens POST /auth/appeals for that one action and is no session.
+	AppealToken string `json:"appeal_token,omitempty"`
 	// StepUpProviders names the sign-in providers that can satisfy a
 	// `step_up_required` 403, and is present ONLY on that code. It is the
 	// caller's OWN linked identities — the same list GET /me/oauth-identities
@@ -115,6 +120,7 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var evr *EmailVerificationRequiredError
 	var ads *AccountDeactivatedSelfError
 	var sus *auth.SuspendedError
+	var ban *auth.BannedError
 	var ocr *OwnerClaimRequiredError
 	var oci *OwnerClaimInvalidError
 	var fd *FeatureDisabledError
@@ -129,7 +135,7 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 	var videoID, shortCode string
 	var stepUpProviders []string
 	var suspendedUntil *time.Time
-	var suspensionReason string
+	var suspensionReason, banReason, appealToken string
 	// mailReason/mailPort are the safe, machine-readable half of a mail_test_failed
 	// 502 (see ErrorBody.Reason).
 	var mailReason string
@@ -325,7 +331,12 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 		status = http.StatusForbidden
 		message = "this account is suspended"
 		code = "account_suspended"
-		suspendedUntil, suspensionReason = &sus.Until, sus.Reason
+		suspendedUntil, suspensionReason, appealToken = &sus.Until, sus.Reason, sus.AppealToken
+	case errors.As(err, &ban):
+		status = http.StatusForbidden
+		message = "this account is banned"
+		code = "account_banned"
+		banReason, appealToken = ban.Reason, ban.AppealToken
 	case errors.As(err, &ocr):
 		status = http.StatusForbidden
 		message = "this instance is awaiting its owner; sign-ups open once first-run setup is complete"
@@ -481,6 +492,8 @@ func (s *Server) httpErrorHandler(c *echo.Context, err error) {
 
 		SuspendedUntil:   suspendedUntil,
 		SuspensionReason: suspensionReason,
+		BanReason:        banReason,
+		AppealToken:      appealToken,
 
 		Reason:          mailReason,
 		Port:            mailPort,

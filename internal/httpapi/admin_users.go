@@ -346,17 +346,15 @@ func (s *Server) notifyBanChange(c *echo.Context, res admin.UpdateResult, in upd
 		return
 	}
 	ctx := c.Request().Context()
-	var err error
 	if res.Banned {
 		reason := ""
 		if in.BanReason != nil {
 			reason = strings.TrimSpace(*in.BanReason)
 		}
-		err = s.authsvc.NotifySanction(ctx, res.After.Email, auth.SanctionNotice{Kind: admin.SanctionBan, Reason: reason})
-	} else {
-		err = s.authsvc.NotifyAccountReinstated(ctx, res.After.Email)
+		s.notifySanction(c, res.After, res.BanID, auth.SanctionNotice{Kind: admin.SanctionBan, Reason: reason})
+		return
 	}
-	if err != nil {
+	if err := s.authsvc.NotifyAccountReinstated(ctx, res.After.Email); err != nil {
 		s.logger.WarnContext(ctx, "ban notice not delivered", "error", err, "target", res.After.ID.String())
 	}
 }
