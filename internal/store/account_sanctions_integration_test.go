@@ -24,7 +24,7 @@ func TestSuspensionEnforcementAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := sqlcgen.New(st.Pool)
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -114,7 +114,7 @@ func TestSuspensionSideRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := sqlcgen.New(st.Pool)
 	seed := func(role string) uuid.UUID {
 		t.Helper()

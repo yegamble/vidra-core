@@ -23,7 +23,7 @@ func TestChannelBackfillVideoIDsFollowTheDiscoveryPredicate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	suffix := uuid.NewString()[:8]
 
@@ -103,7 +103,7 @@ func TestChannelFollowerBackfillClaimCooldownAndCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	host := "bf-" + uuid.NewString()[:8] + ".example"
 	t.Cleanup(func() {

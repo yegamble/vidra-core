@@ -30,7 +30,7 @@ func TestQuarantinePipelinePersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	userID, channelID := seedOwnerChannel(ctx, t, st, "quar")
@@ -128,7 +128,7 @@ func TestWatchedWordVideoMatchesPersist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	userID, channelID := seedOwnerChannel(ctx, t, st, "wwv")
@@ -235,7 +235,7 @@ func TestBlockHidesContentFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	creatorID, channelID := seedOwnerChannel(ctx, t, st, "blk-creator")

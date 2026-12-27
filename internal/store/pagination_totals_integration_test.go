@@ -241,7 +241,7 @@ func TestAdminInventorySortAndFilterAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	_, channelID := seedOwnerChannel(ctx, t, st, "invsort")

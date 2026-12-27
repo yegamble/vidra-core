@@ -33,7 +33,7 @@ func TestRemoteFlagReportsOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	owner, channelID := seedOwnerChannel(ctx, t, st, "flag")

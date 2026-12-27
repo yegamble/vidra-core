@@ -22,7 +22,7 @@ func TestAccountAppeals(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := sqlcgen.New(st.Pool)
 	seed := func(role string) uuid.UUID {
 		t.Helper()
@@ -152,7 +152,7 @@ func TestAcceptedAppealReopensTheAccount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := sqlcgen.New(st.Pool)
 	svc := admin.NewService(q, admin.WithTx(func(ctx context.Context, opts pgx.TxOptions, fn func(admin.Repository) error) error {
 		return pgx.BeginTxFunc(ctx, st.Pool, opts, func(tx pgx.Tx) error { return fn(q.WithTx(tx)) })

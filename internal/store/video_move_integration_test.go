@@ -34,7 +34,7 @@ func TestUpdateVideoMovesChannel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	ownerA, chA := seedOwnerChannel(ctx, t, st, "mvA")

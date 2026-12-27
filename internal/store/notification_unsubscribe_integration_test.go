@@ -27,7 +27,7 @@ func TestUnsubscribeEmailForADeletedUserOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	svc := notification.NewService(st.Queries())
 
 	var id uuid.UUID

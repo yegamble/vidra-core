@@ -25,7 +25,7 @@ func TestListPublicVideosByOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	suffix := uuid.NewString()[:8]
 
@@ -122,7 +122,7 @@ func TestPublicVideosByOwnerMatchesChannelUnion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	suffix := uuid.NewString()[:8]
 

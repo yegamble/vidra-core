@@ -106,7 +106,7 @@ func TestMovePlaylistItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	// 25 items (more than one 20-item page) with gaps (×3) and one duplicated
@@ -208,7 +208,7 @@ func TestMovePlaylistItemConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	const n, workers = 30, 8
@@ -303,7 +303,7 @@ func TestReorderAndMoveDoNotDeadlock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	const n, rounds, perSide = 60, 6, 4
@@ -369,7 +369,7 @@ func TestListPlaylistItemsPagesDoNotOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	const n = 23

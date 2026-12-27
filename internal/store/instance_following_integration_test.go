@@ -22,7 +22,7 @@ func TestInstanceFollowingLifecycleOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	actor := seedRemoteInstanceActor(t, st)
 	u, _ := url.Parse(actor)

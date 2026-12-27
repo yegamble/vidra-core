@@ -20,7 +20,7 @@ func TestCanonicalHydrationIncludesCurrentTags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	_, channel := seedOwnerChannel(ctx, t, st, "canonical-tags")
 	id := seedPublishedVideo(ctx, t, st, channel, "visible")
 	q := st.Queries()

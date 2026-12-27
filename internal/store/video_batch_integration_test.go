@@ -62,7 +62,7 @@ func TestVideoTagsPersistAndFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	_, channelID := seedOwnerChannel(ctx, t, st, "tags")
@@ -156,7 +156,7 @@ func TestScheduledPublishPersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	_, channelID := seedOwnerChannel(ctx, t, st, "sched")
@@ -246,7 +246,7 @@ func TestVideoViewDayRollupAndStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	userID, channelID := seedOwnerChannel(ctx, t, st, "stats")
@@ -332,7 +332,7 @@ func TestUnlistedOwnerExcludedFromDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	userID, channelID := seedOwnerChannel(ctx, t, st, "unl")

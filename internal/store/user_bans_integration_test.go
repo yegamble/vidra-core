@@ -23,7 +23,7 @@ func TestUserBanExplanationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := sqlcgen.New(st.Pool)
 
 	suffix := uuid.NewString()[:8]

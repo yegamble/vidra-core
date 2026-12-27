@@ -124,7 +124,7 @@ func TestCommentPageMatchesTheReferenceStatement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 
 	sfx := uuid.NewString()[:8]
 	exec := func(what, sql string, args ...any) {

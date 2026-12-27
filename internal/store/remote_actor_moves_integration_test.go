@@ -26,7 +26,7 @@ func TestRemoteActorMoveClaimQueueAndEdges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	suffix := uuid.NewString()[:8]
 	origin := "https://old.test/users/mover-" + suffix

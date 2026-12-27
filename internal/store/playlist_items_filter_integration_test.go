@@ -26,7 +26,7 @@ func TestPlaylistItemsHonourBlocksAndSensitiveHide(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	exec := func(sql string, args ...any) {
 		t.Helper()
