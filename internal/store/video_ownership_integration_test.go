@@ -24,7 +24,7 @@ func TestResolveOwnershipRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -82,7 +82,7 @@ func TestVideoOwnershipChangeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	giver, giverCh := seedOwnerChannel(ctx, t, st, "olG")
@@ -202,7 +202,7 @@ func TestVideoOwnershipChangeGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	exec := func(sql string, args ...any) {
 		t.Helper()

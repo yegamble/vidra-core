@@ -22,7 +22,7 @@ func TestLoginThrottleQueries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	n := time.Now().UnixNano()
 	user, err := q.CreateUser(ctx, sqlcgen.CreateUserParams{

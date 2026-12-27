@@ -24,7 +24,7 @@ func TestUpdateRemoteVideoNeverInserts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	domain := "edit-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12] + ".example"

@@ -30,7 +30,7 @@ func TestRemoteVideoRatingsOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	owner, channelID := seedOwnerChannel(ctx, t, st, "rrate")
@@ -116,7 +116,7 @@ func TestRemoteVideoRatingsFilteredByBlocksOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	owner, channelID := seedOwnerChannel(ctx, t, st, "rrblk")
@@ -188,7 +188,7 @@ func TestRemoteVideoRatingDomainCapOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	_, channelID := seedOwnerChannel(ctx, t, st, "rrcap")
@@ -236,7 +236,7 @@ func TestRemoteVideoUserRatingsOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	user, _ := seedOwnerChannel(ctx, t, st, "rvrate")
@@ -287,7 +287,7 @@ func TestRemoteVideoRatingCapKeyedOnRegistrableDomainOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	_, channelID := seedOwnerChannel(ctx, t, st, "rrcapsub")

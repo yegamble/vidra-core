@@ -22,7 +22,7 @@ func TestInboxListsOnlyConversationsWrittenIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	ada, bob := seedDMUser(t, st, "ada"), seedDMUser(t, st, "bob")

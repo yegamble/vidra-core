@@ -40,7 +40,7 @@ func TestInstanceFollowerLifecycleOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	actor := seedRemoteInstanceActor(t, st)
 
@@ -91,7 +91,7 @@ func TestInstanceFollowerStaffNoticeIsOneUnreadPerAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	var admin uuid.UUID
 	suffix := uuid.NewString()[:8]
@@ -244,7 +244,7 @@ func TestInstanceFollowerInboxesOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	accepted, pending := seedRemoteInstanceActor(t, st), seedRemoteInstanceActor(t, st)
 	// The shared inbox lives on the follower's own host, as a real one does.
@@ -315,7 +315,7 @@ func TestInstanceFollowerBackfillCooldownOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	host := "pt-" + uuid.NewString()[:8] + ".example"
 	t.Cleanup(func() {
@@ -349,7 +349,7 @@ func TestInstanceFollowerDecisionsOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	actor := seedRemoteInstanceActor(t, st)
 	if _, err := q.InsertInstanceFollowerIfAbsent(ctx, sqlcgen.InsertInstanceFollowerIfAbsentParams{
@@ -402,7 +402,7 @@ func TestInstanceBackfillDailyCapOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	a, b := "cap-a-"+uuid.NewString()[:8]+".example", "cap-b-"+uuid.NewString()[:8]+".example"
 	t.Cleanup(func() {
@@ -435,7 +435,7 @@ func TestInstanceFollowerInboxIsRecheckedAtSendTimeOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 	actor := seedRemoteInstanceActor(t, st)
 	if _, err := q.InsertInstanceFollowerIfAbsent(ctx, sqlcgen.InsertInstanceFollowerIfAbsentParams{

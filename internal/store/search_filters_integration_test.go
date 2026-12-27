@@ -139,7 +139,7 @@ func TestSearchSortAndFilterBehaviourAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	_, channelID := seedOwnerChannel(ctx, t, st, "srchsort")
@@ -341,7 +341,7 @@ func TestEntitySearchVisibilityAgainstPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	// A token unique to this run, embedded in every seeded username, handle and
