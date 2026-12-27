@@ -31,6 +31,32 @@ func (q *Queries) AddConversationParticipant(ctx context.Context, arg AddConvers
 	return err
 }
 
+const addGroupMemberCaughtUp = `-- name: AddGroupMemberCaughtUp :exec
+INSERT INTO conversation_participants (conversation_id, user_id, last_read_at, last_read_message_id)
+VALUES (
+    $1, $2, now(),
+    (SELECT m.id FROM messages m
+     WHERE m.conversation_id = $1
+     ORDER BY m.created_at DESC, m.id DESC
+     LIMIT 1)
+)
+ON CONFLICT (conversation_id, user_id) DO NOTHING
+`
+
+type AddGroupMemberCaughtUpParams struct {
+	ConversationID uuid.UUID `json:"conversation_id"`
+	UserID         uuid.UUID `json:"user_id"`
+}
+
+// Add someone to a group that already has a history. They can read all of it,
+// but none of it was sent to them, so they start with both read watermarks at
+// the present: nothing from before they joined counts as unread. Idempotent,
+// like AddConversationParticipant.
+func (q *Queries) AddGroupMemberCaughtUp(ctx context.Context, arg AddGroupMemberCaughtUpParams) error {
+	_, err := q.db.Exec(ctx, addGroupMemberCaughtUp, arg.ConversationID, arg.UserID)
+	return err
+}
+
 const countConversationParticipants = `-- name: CountConversationParticipants :one
 SELECT count(*) FROM conversation_participants WHERE conversation_id = $1
 `

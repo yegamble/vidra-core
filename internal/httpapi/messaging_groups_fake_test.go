@@ -72,6 +72,10 @@ func (f *messagingFakeRepo) mutedBy(conv, user uuid.UUID) bool {
 	return g != nil && g.muted[user]
 }
 
+func (f *messagingFakeRepo) AddGroupMemberCaughtUp(ctx context.Context, a sqlcgen.AddGroupMemberCaughtUpParams) error {
+	return f.AddConversationParticipant(ctx, sqlcgen.AddConversationParticipantParams(a))
+}
+
 func (f *messagingFakeRepo) LockGroupConversation(_ context.Context, id uuid.UUID) (uuid.UUID, error) {
 	if f.groups[id] == nil {
 		return uuid.Nil, pgx.ErrNoRows

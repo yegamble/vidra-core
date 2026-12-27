@@ -442,7 +442,7 @@ type memberWriter interface {
 	HasLeftConversation(ctx context.Context, arg sqlcgen.HasLeftConversationParams) (bool, error)
 	IsConversationParticipant(ctx context.Context, arg sqlcgen.IsConversationParticipantParams) (bool, error)
 	CountConversationParticipants(ctx context.Context, conversationID uuid.UUID) (int64, error)
-	AddConversationParticipant(ctx context.Context, arg sqlcgen.AddConversationParticipantParams) error
+	AddGroupMemberCaughtUp(ctx context.Context, arg sqlcgen.AddGroupMemberCaughtUpParams) error
 }
 
 // transactor is implemented by a repository that can run writes as one
@@ -703,7 +703,8 @@ func (s *Service) CreateGroup(ctx context.Context, creatorID uuid.UUID, memberID
 }
 
 // AddMember puts targetID into a group. Any member may add someone, and the
-// newcomer can read the whole conversation from then on. It is refused across
+// newcomer can read the whole conversation from then on. What was written
+// before they joined does not count as unread for them. It is refused across
 // a block between the two of them, in either direction, and when that cannot
 // be checked — but not over anyone else's block, which would tell the adder
 // that block exists. It is refused for someone who left the group, and once
@@ -758,7 +759,8 @@ func (s *Service) AddMember(ctx context.Context, actorID, conversationID, target
 		if n >= MaxGroupMembers {
 			return ErrGroupFull
 		}
-		return repo.AddConversationParticipant(ctx, sqlcgen.AddConversationParticipantParams(key))
+		// The newcomer reads the earlier messages but starts with none unread.
+		return repo.AddGroupMemberCaughtUp(ctx, sqlcgen.AddGroupMemberCaughtUpParams(key))
 	}
 	if tx, ok := s.repo.(transactor); ok {
 		return tx.InTx(ctx, func(q *sqlcgen.Queries) error { return write(q) })

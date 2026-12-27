@@ -120,6 +120,10 @@ func (f *fakeRepo) SetConversationMuted(_ context.Context, a sqlcgen.SetConversa
 	return 1, nil
 }
 
+func (f *fakeRepo) AddGroupMemberCaughtUp(ctx context.Context, a sqlcgen.AddGroupMemberCaughtUpParams) error {
+	return f.AddConversationParticipant(ctx, sqlcgen.AddConversationParticipantParams(a))
+}
+
 func (f *fakeRepo) LockGroupConversation(_ context.Context, id uuid.UUID) (uuid.UUID, error) {
 	if c := f.convs[id]; c == nil || !c.group {
 		return uuid.Nil, pgx.ErrNoRows
