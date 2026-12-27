@@ -160,6 +160,9 @@ type Server struct {
 	// groupChangeLimit is the per-USER budget for putting people into groups
 	// (creating one, adding to one): nobody agrees to being added.
 	groupChangeLimit *ratelimit.Limiter
+	// e2eeClaimLimit is the budget for claiming one-time keys, per caller AND
+	// per target: each claim spends the target's single-use keys.
+	e2eeClaimLimit *ratelimit.Limiter
 	// contactMailer delivers contact-form messages to the operator (spec
 	// instance-platform-info). Nil when the deployment has no outbound mail
 	// path — the contact form then reports unavailable (409 / effective
@@ -576,6 +579,13 @@ func WithReportMessageRateLimiter(l *ratelimit.Limiter) Option {
 // into groups (cmd/api wires the shared counter; unset → an in-memory default).
 func WithGroupChangeRateLimiter(l *ratelimit.Limiter) Option {
 	return func(s *Server) { s.groupChangeLimit = l }
+}
+
+// WithE2EEClaimRateLimiter overrides the per-caller, per-target budget for
+// claiming one-time keys (cmd/api wires the shared counter; unset → an
+// in-memory default).
+func WithE2EEClaimRateLimiter(l *ratelimit.Limiter) Option {
+	return func(s *Server) { s.e2eeClaimLimit = l }
 }
 
 // WithSearchResolveRateLimiter overrides the per-caller budget applied to
@@ -1357,6 +1367,9 @@ func New(cfg *config.Config, db, rdb Pinger, opts ...Option) *Server {
 	}
 	if s.groupChangeLimit == nil {
 		s.groupChangeLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), defaultGroupChangeRateLimit, time.Hour)
+	}
+	if s.e2eeClaimLimit == nil {
+		s.e2eeClaimLimit = ratelimit.NewLimiter(ratelimit.NewMemoryCounter(), defaultE2EEClaimRateLimit, time.Hour)
 	}
 	// Media falls back to the general limiter when no dedicated one was wired, so
 	// a server built without WithMediaRateLimiter (unit tests, embedders) behaves
@@ -2701,7 +2714,7 @@ func (s *Server) routes() {
 		api.POST("/e2ee/devices/:id/one-time-keys", s.handleUploadOneTimeKeys, s.requireAuth, s.requireE2EE)
 		api.GET("/e2ee/devices/:id/one-time-keys/count", s.handleCountOneTimeKeys, s.requireAuth, s.requireE2EE)
 		api.GET("/users/:id/e2ee/devices", s.handleListUserE2EEDevices, s.requireAuth, s.requireE2EE)
-		api.POST("/users/:id/e2ee/claim", s.handleClaimOneTimeKeys, s.requireAuth, s.requireE2EE)
+		api.POST("/users/:id/e2ee/claim", s.handleClaimOneTimeKeys, s.requireAuth, s.requireE2EE, s.e2eeClaimRateLimit())
 	}
 
 	// Live streams: a channel owner manages live streams + their stream keys.
