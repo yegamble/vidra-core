@@ -39,6 +39,23 @@ func newE2EEDeviceView(d e2ee.Device) e2eeDeviceView {
 	}
 }
 
+// e2eePeerDeviceView is a device as SOMEONE ELSE may see it: what encrypting
+// to it needs and nothing more. A device's name is free text its owner typed
+// ("Ana's work laptop") and its last activity says when they were online;
+// neither is the other person's to read. created_at stays: clients order a
+// person's devices by it.
+type e2eePeerDeviceView struct {
+	ID          string    `json:"id"`
+	UserID      string    `json:"user_id"`
+	IdentityKey string    `json:"identity_key"`
+	SigningKey  string    `json:"signing_key"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type e2eePeerDeviceListResponse struct {
+	Devices []e2eePeerDeviceView `json:"devices"`
+}
+
 type e2eeDeviceListResponse struct {
 	Devices []e2eeDeviceView `json:"devices"`
 }
@@ -239,11 +256,14 @@ func (s *Server) handleListUserE2EEDevices(c *echo.Context) error {
 		}
 		return err
 	}
-	views := make([]e2eeDeviceView, 0, len(devices))
+	views := make([]e2eePeerDeviceView, 0, len(devices))
 	for _, d := range devices {
-		views = append(views, newE2EEDeviceView(d))
+		views = append(views, e2eePeerDeviceView{
+			ID: d.ID.String(), UserID: d.UserID.String(),
+			IdentityKey: d.IdentityKey, SigningKey: d.SigningKey, CreatedAt: d.CreatedAt,
+		})
 	}
-	return c.JSON(http.StatusOK, e2eeDeviceListResponse{Devices: views})
+	return c.JSON(http.StatusOK, e2eePeerDeviceListResponse{Devices: views})
 }
 
 // handleUploadOneTimeKeys stores a batch of public one-time prekeys for one of
