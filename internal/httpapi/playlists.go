@@ -709,6 +709,11 @@ func (s *Server) handleGetPlaylistThumbnail(c *echo.Context) error {
 			return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 		}
 	}
+	if hidden, err := s.authsvc.AccountHidden(ctx, p.OwnerID); err != nil {
+		return err
+	} else if ownerHidden(c, hidden, p.OwnerID) {
+		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
+	}
 	if p.ThumbnailExt == nil || *p.ThumbnailExt == "" {
 		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 	}

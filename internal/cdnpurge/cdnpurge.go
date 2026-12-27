@@ -69,6 +69,9 @@ const (
 	ReasonRetry = "retry"
 	// ReasonAccountDelete is the snapshot taken before an account's cascade.
 	ReasonAccountDelete = "account_delete"
+	// ReasonAccountHidden is the same URL set for an account that was banned,
+	// closed, or suspended with its content hidden.
+	ReasonAccountHidden = "account_hidden"
 	// ReasonDownloadsRevoked is the instance-wide downloads_enabled walk.
 	ReasonDownloadsRevoked = "downloads_revoked"
 	// ReasonDerivedChange is a transcode write's purge of the unversioned
@@ -304,6 +307,13 @@ func (s *Service) EnqueueRetry(ctx context.Context, paths []string, complete boo
 // fan-out that starts in a request and is only persisted once it fails would
 // lose exactly the case a restart mid-cascade produces.
 func (s *Service) EnqueueSnapshot(ctx context.Context, reason string, paths []string, complete bool) {
+	// One job per maxJobPaths: an account's catalogue is easily more than one
+	// job may carry, and the cap would leave the rest at the edge.
+	paths = dedupe(paths)
+	for len(paths) > maxJobPaths {
+		s.enqueueURLs(ctx, reason, paths[:maxJobPaths], complete, 0)
+		paths = paths[maxJobPaths:]
+	}
 	s.enqueueURLs(ctx, reason, paths, complete, 0)
 }
 

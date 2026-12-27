@@ -11,8 +11,10 @@ RETURNING id, owner_id, title, description, visibility, created_at, updated_at, 
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.id = $1;
 
@@ -21,8 +23,10 @@ WHERE p.id = $1;
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.owner_id = sqlc.arg('owner_id')
 ORDER BY p.created_at DESC, p.id DESC
@@ -40,8 +44,10 @@ SELECT count(*)::bigint FROM playlists p WHERE p.owner_id = sqlc.arg('owner_id')
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.channel_id = sqlc.arg('channel_id')::uuid
   AND (p.visibility = 'public' OR p.owner_id = sqlc.narg('viewer_id'))
@@ -81,8 +87,10 @@ WHERE p.channel_id = sqlc.arg('channel_id')::uuid
 SELECT p.id, p.owner_id, p.title, p.description, p.visibility, p.thumbnail_ext, p.channel_id, p.created_at, p.updated_at,
        (SELECT count(*) FROM playlist_items pi
         JOIN videos v ON v.id = pi.video_id
+        JOIN channels c ON c.id = v.channel_id
         WHERE pi.playlist_id = p.id AND v.privacy = 'public' AND v.state = 'published'
-          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id))::bigint AS video_count
+          AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active))::bigint AS video_count
 FROM playlists p
 WHERE p.owner_id = $1
 ORDER BY p.created_at DESC, p.id DESC;

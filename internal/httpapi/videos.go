@@ -1222,14 +1222,25 @@ func (s *Server) handleListChannelVideos(c *echo.Context) error {
 	if err != nil {
 		return channelError(err) // ErrNotFound -> 404
 	}
+	userID, _, authed := principalFromContext(c)
+	manages := authed && s.canManageChannelContent(ctx, userID, ch.ID)
+	hidden, err := s.authsvc.AccountHidden(ctx, ch.OwnerID)
+	if err != nil {
+		return err
+	}
+	if !manages && ownerHidden(c, hidden, ch.OwnerID) {
+		return channelError(channel.ErrNotFound)
+	}
 
 	page := parsePage(c, defaultVideoFeedLimit, maxVideoFeedLimit)
 	sort := video.NormalizeChannelSort(c.QueryParam("sort"))
 	var items []video.FeedItem
 	var total int64
 	// The owner and editor collaborators (migration 0097) see the full list
-	// (drafts, scheduled, private); everyone else sees only public videos.
-	if userID, _, ok := principalFromContext(c); ok && s.canManageChannelContent(ctx, userID, ch.ID) {
+	// (drafts, scheduled, private); everyone else sees only public videos. Staff
+	// get the full list too once the owner is hidden: the public one is empty
+	// then, and they still have to review the channel.
+	if manages || hidden {
 		items, total, err = s.videosvc.ListByChannel(ctx, ch.ID, sort, page.Limit32(), page.Offset32())
 	} else {
 		// Everyone else gets the PUBLIC list, filtered for THEM: an owner this

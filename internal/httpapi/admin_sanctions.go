@@ -192,8 +192,7 @@ func (s *Server) accountVisibilityChanged(ctx context.Context, userID uuid.UUID,
 		s.videosvc.InvalidateAnonymous()
 	}
 	if hidden {
-		paths, complete := s.accountEdgePurgePaths(ctx, userID)
-		s.purgeAccountEdgeCopies(ctx, paths, complete)
+		s.purgeHiddenAccount(ctx, userID)
 	}
 }
 

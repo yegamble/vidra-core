@@ -229,6 +229,24 @@ func TestAccountSnapshotIsQueuedAsOneJob(t *testing.T) {
 	}
 }
 
+// An owner closing their own account hides it like a ban does, so the edge has
+// to let go of the same URLs.
+func TestClosingAnAccountQueuesItsPurge(t *testing.T) {
+	srv, blobs, tcRepo, _, queue := queuedPurgeServer(t)
+	// The first account is the last admin, who may not leave.
+	createChannelFor(t, srv, "root", "root@example.test", "root")
+	tok := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	want := wantVideoPurgePaths(t, srv, publishedPublicVideo(t, srv, blobs, tcRepo, tok))
+
+	if rec := doJSON(srv, http.MethodPost, "/api/v1/auth/me/deactivate", tok, `{"password":"supersecret"}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("deactivate = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	sets := waitForEnqueue(t, queue, 1)
+	if len(sets) != 1 || len(sets[0]) != len(want) || queue.kinds[0] != cdnpurge.ReasonAccountHidden {
+		t.Fatalf("queued %v under %v, want %d URLs under %q", sets, queue.kinds, len(want), cdnpurge.ReasonAccountHidden)
+	}
+}
+
 // TestInstanceDownloadRevocationQueuesTheWalk is SC3's trigger half. Closing the
 // instance gate revokes the download URLs of EVERY public video at once, which
 // is a catalogue walk rather than a fan-out — so what the handler must do is

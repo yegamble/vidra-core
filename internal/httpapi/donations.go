@@ -240,7 +240,7 @@ func (s *Server) handleListChannelDonationAddresses(c *echo.Context) error {
 	ctx := c.Request().Context()
 	ch, err := s.visibleChannel(c)
 	if err != nil {
-		return echo.NewHTTPError(http.StatusNotFound, "channel not found")
+		return channelError(err)
 	}
 	rows, err := s.donationsvc.ListForChannel(ctx, ch.ID)
 	if err != nil {

@@ -250,6 +250,13 @@ func (s *Server) resolveFeedScope(c *echo.Context) (*feedScope, error) {
 		if account != nil && ch.OwnerID != account.ID {
 			return nil, notFound("channel")
 		}
+		if s.authsvc != nil {
+			if hidden, err := s.authsvc.AccountHidden(ctx, ch.OwnerID); err != nil {
+				return nil, err
+			} else if hidden {
+				return nil, notFound("channel")
+			}
+		}
 		return &feedScope{
 			channels: []sqlcgen.Channel{ch},
 			title:    ch.DisplayName,

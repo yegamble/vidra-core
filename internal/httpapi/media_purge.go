@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -660,4 +661,29 @@ func (s *Server) purgeAccountEdgeCopies(ctx context.Context, paths []string, com
 		return
 	}
 	s.cdnpurgesvc.EnqueueSnapshot(ctx, cdnpurge.ReasonAccountDelete, paths, complete)
+}
+
+// accountPurgeWalkTimeout bounds the catalogue walk behind a hidden account.
+const accountPurgeWalkTimeout = 15 * time.Minute
+
+// purgeHiddenAccount queues the purge of an account that has just been hidden.
+// Detached: the walk lists storage once per video, which a large account cannot
+// finish inside a request. Unlike a deletion nothing here is about to vanish,
+// so the walk may run after the change. What it found before the timeout is
+// still queued, marked incomplete.
+func (s *Server) purgeHiddenAccount(ctx context.Context, userID uuid.UUID) {
+	if !s.cdnConfigured() {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	go func() {
+		walkCtx, cancel := context.WithTimeout(ctx, accountPurgeWalkTimeout)
+		defer cancel()
+		paths, complete := s.accountEdgePurgePaths(walkCtx, userID)
+		if !complete {
+			s.logger.WarnContext(ctx, "cdn purge of a hidden account is incomplete; the edge may still be serving some of it",
+				"user_id", userID.String(), "urls", len(paths))
+		}
+		s.cdnpurgesvc.EnqueueSnapshot(ctx, cdnpurge.ReasonAccountHidden, paths, complete)
+	}()
 }

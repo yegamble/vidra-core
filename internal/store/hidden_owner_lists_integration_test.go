@@ -47,6 +47,10 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 	for _, id := range []uuid.UUID{source, video} {
 		exec(`INSERT INTO videos (id, channel_id, title, privacy, state, category) VALUES ($1::uuid, $2, 'zyxgarden ' || $1::text, 'public', 'published', 'music')`, id, channel)
 	}
+	// Somebody else's videos: a snapshot is only filled when there are more
+	// candidates than it holds.
+	exec(`INSERT INTO channels (id, owner_id, handle, display_name) VALUES ($1::uuid, $1, 'v' || $1::text, 'v')`, viewer)
+	exec(`INSERT INTO videos (channel_id, title, privacy, state) SELECT $1, 'other', 'public', 'published' FROM generate_series(1, 2)`, viewer)
 	// Enough views to lead the ranked lists whatever else the database holds.
 	exec(`INSERT INTO video_view_counts (video_id, views) VALUES ($1, 4000000000000)`, video)
 	exec(`INSERT INTO channel_follows (follower_id, channel_id) VALUES ($1, $2)`, viewer, channel)
@@ -132,6 +136,52 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 			return listed(r, func(v sqlcgen.ListWatchHistoryInProgressRow) uuid.UUID { return v.ID }), err
 		},
 	}
+	// The snapshots are read twice: filled before the owner was hidden, when the
+	// reader has to drop the video, and refilled after, when it is not stored.
+	snapshots := map[string]func() ([]uuid.UUID, error){
+		"trending": func() ([]uuid.UUID, error) {
+			r, err := q.ListTrendingSnapshot(ctx, sqlcgen.ListTrendingSnapshotParams{ResultLimit: n})
+			return listed(r, func(v sqlcgen.ListTrendingSnapshotRow) uuid.UUID { return v.ID }), err
+		},
+		"popular": func() ([]uuid.UUID, error) {
+			r, err := q.ListPopularSnapshot(ctx, sqlcgen.ListPopularSnapshotParams{ResultLimit: n})
+			return listed(r, func(v sqlcgen.ListPopularSnapshotRow) uuid.UUID { return v.ID }), err
+		},
+	}
+	refresh := func() {
+		t.Helper()
+		if _, err := q.RefreshTrendingSnapshot(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.RefreshPopularSnapshot(ctx, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Totals that other packages' videos count towards, so they only have to drop.
+	totals := map[string]func() (int64, error){
+		"instance": func() (int64, error) { return q.CountPublicVideos(ctx) },
+		"local":    func() (int64, error) { return q.CountPublicVideosLocal(ctx, sqlcgen.CountPublicVideosLocalParams{}) },
+		"feed":     func() (int64, error) { return q.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{}) },
+		"feed, signed in": func() (int64, error) {
+			return q.CountPublicVideosViewer(ctx, sqlcgen.CountPublicVideosViewerParams{ViewerID: viewer})
+		},
+		"local search": func() (int64, error) {
+			return q.CountSearchPublicVideos(ctx, sqlcgen.CountSearchPublicVideosParams{Query: word})
+		},
+		"local search, scan": func() (int64, error) {
+			return q.CountSearchPublicVideosScan(ctx, sqlcgen.CountSearchPublicVideosScanParams{Query: word})
+		},
+		"playlist badge": func() (int64, error) {
+			p, err := q.GetPlaylistByID(ctx, playlist)
+			return p.VideoCount, err
+		},
+	}
+	before := map[string]int64{}
+	for name, total := range totals {
+		if before[name], err = total(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
 	// The totals beside those lists.
 	counts := map[string]func() (int64, error){
 		"channel": func() (int64, error) {
@@ -167,10 +217,30 @@ func TestHiddenOwnerLeavesEveryList(t *testing.T) {
 			}
 		}
 	}
+	for name, list := range snapshots {
+		lists[name] = list
+	}
+	refresh()
 	check("before", true)
 	exec(`UPDATE users SET is_active = FALSE WHERE id = $1`, owner)
 	check("hidden", false)
+	for name, total := range totals {
+		if got, err := total(); err != nil || got >= before[name] {
+			t.Errorf("hidden: %s total = (%d, %v), want fewer than %d", name, got, err, before[name])
+		}
+	}
+	if sent, err := q.NotifyFollowersOfNewVideo(ctx, video); err != nil || sent != 0 {
+		t.Errorf("hidden: %d followers notified (%v), want 0", sent, err)
+	}
+	refresh()
+	for _, table := range []string{"trending_videos", "popular_videos"} {
+		var stored bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+table+` WHERE video_id = $1)`, video).Scan(&stored); err != nil || stored {
+			t.Errorf("hidden: %s stores the video = (%v, %v)", table, stored, err)
+		}
+	}
 	exec(`UPDATE users SET is_active = TRUE WHERE id = $1`, owner)
+	refresh()
 	check("restored", true)
 }
 

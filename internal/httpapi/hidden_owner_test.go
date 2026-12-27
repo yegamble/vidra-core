@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -55,7 +56,9 @@ func TestHiddenOwnerDirectLinks(t *testing.T) {
 		"/api/v1/videos/" + vid + "/embed-privacy",
 		"/api/v1/channels/bob",
 		"/api/v1/channels/bob/playlists",
+		"/api/v1/channels/bob/videos",
 		"/api/v1/live/" + liveID,
+		"/feeds/videos.xml?channel=bob",
 		"/services/oembed?url=" + url.QueryEscape(cfg.PublicBaseURL+"/videos/"+vid),
 	}
 	expect := func(when, tok string, want int) {
@@ -77,9 +80,12 @@ func TestHiddenOwnerDirectLinks(t *testing.T) {
 	set(`{"is_active":false,"ban_reason":"spam"}`)
 	expect("banned, signed in", viewer, http.StatusNotFound)
 	expect("banned, signed out", "", http.StatusNotFound)
-	// oEmbed has no signed-in callers, so staff are strangers to it too.
-	paths = paths[:len(paths)-1]
+	// Feeds and oEmbed have no signed-in callers, so staff are strangers to them.
+	paths = paths[:len(paths)-2]
 	expect("banned, staff", admin, http.StatusOK)
+	if rec := sendJSONAuth(srv, http.MethodGet, "/api/v1/channels/bob/videos", "", admin); !strings.Contains(rec.Body.String(), vid) {
+		t.Errorf("staff cannot see the banned owner's videos: %s", rec.Body.String())
+	}
 	set(`{"is_active":true}`)
 	expect("unbanned", viewer, http.StatusOK)
 }

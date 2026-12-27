@@ -6,8 +6,11 @@ RETURNING id, channel_id, title, description, privacy, state, created_at, update
 -- name: CountPublicVideos :one
 -- Public, published videos — the "local posts" count NodeInfo advertises. Only
 -- these ever federate, so this is the right public-facing total.
-SELECT count(*) FROM videos v WHERE v.privacy = 'public' AND v.state = 'published'
-  AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id);
+SELECT count(*) FROM videos v
+JOIN channels c ON c.id = v.channel_id
+WHERE v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active);
 
 -- name: CountPublicVideosByChannel :one
 -- Public, published videos for one channel — the totalItems of its AP outbox.
