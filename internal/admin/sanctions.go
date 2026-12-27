@@ -142,6 +142,11 @@ func (s *Service) Sanction(ctx context.Context, callerID, targetID uuid.UUID, in
 			if banned {
 				return ErrAlreadyBanned
 			}
+			if in.ActorRole == RoleModerator {
+				if err := guardClosedAccount(ctx, repo, target); err != nil {
+					return err
+				}
+			}
 			if err := closeSanctions(ctx, repo, callerID, targetID, SanctionSuspension); err != nil {
 				return err
 			}
@@ -209,6 +214,26 @@ func (s *Service) LiftSuspension(ctx context.Context, callerID, targetID uuid.UU
 		return SanctionResult{}, err
 	}
 	return res, nil
+}
+
+// guardClosedAccount keeps a moderator from banning an account that is already
+// closed for another reason, usually by its owner. A moderator may lift bans, so
+// a ban and its lifting would together reopen what only an admin may reopen.
+func guardClosedAccount(ctx context.Context, repo Repository, target sqlcgen.User) error {
+	if target.IsActive {
+		return nil
+	}
+	if banned, err := isBanned(ctx, repo, target.ID); err != nil || banned {
+		return err
+	}
+	open, err := openSuspension(ctx, repo, target.ID)
+	if err != nil {
+		return err
+	}
+	if open == nil || !open.HideContent {
+		return ErrModeratorForbidden
+	}
+	return nil
 }
 
 // Sanctions lists an account's enforcement history, newest first. It carries

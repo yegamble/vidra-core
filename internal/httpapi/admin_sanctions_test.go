@@ -135,3 +135,27 @@ func TestSuspendedAccountCannotBePromoted(t *testing.T) {
 		t.Fatalf("promotion afterwards = %d", rec.Code)
 	}
 }
+
+// Lifting a ban reopens the account, so a moderator who could ban an account its
+// owner closed could reopen it. One our own suspension hid is a different case.
+func TestModeratorCannotBanAClosedAccount(t *testing.T) {
+	f := newModFixture(t)
+	if rec := sendJSONAuth(f.env.srv, http.MethodPost, "/api/v1/auth/me/deactivate", `{"password":"supersecret"}`, f.uma); rec.Code >= 300 {
+		t.Fatalf("self-deactivate = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	if got := sanction(f, f.mo, f.umaID, `{"kind":"ban","reason":"x"}`); got != 403 {
+		t.Errorf("moderator bans a closed account = %d, want 403", got)
+	}
+	if rec := patchUser(f.env, f.mo, f.umaID, `{"is_active":false,"ban_reason":"x"}`); rec.Code != 403 {
+		t.Errorf("moderator PATCH-bans a closed account = %d, want 403", rec.Code)
+	}
+	if got := sanction(f, f.ada, f.umaID, `{"kind":"ban","reason":"x"}`); got != 204 {
+		t.Errorf("admin bans a closed account = %d, want 204", got)
+	}
+	if got := sanction(f, f.mo, f.vicID, `{"kind":"suspension","reason":"x","duration_seconds":3600,"hide_content":true}`); got != 204 {
+		t.Fatalf("suspend = %d", got)
+	}
+	if got := sanction(f, f.mo, f.vicID, `{"kind":"ban","reason":"x"}`); got != 204 {
+		t.Errorf("moderator bans a hide-suspended account = %d, want 204", got)
+	}
+}
