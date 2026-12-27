@@ -258,6 +258,10 @@ func (f *fakeRepo) DeleteUserBlocksByUser(context.Context, uuid.UUID) error { re
 func (f *fakeRepo) DeleteOAuthIdentitiesByUser(context.Context, uuid.UUID) error {
 	return f.purge("oauth")
 }
+func (f *fakeRepo) DeleteAccountSanctions(context.Context, uuid.UUID) error {
+	return errors.New("down")
+}
+
 func (f *fakeRepo) DeleteUserBan(context.Context, uuid.UUID) error { return f.purge("user_ban") }
 func (f *fakeRepo) DeleteUserMFA(context.Context, uuid.UUID) (int64, error) {
 	return 1, f.purge("mfa")

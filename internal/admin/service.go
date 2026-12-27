@@ -438,6 +438,14 @@ func ensureAdminRemains(ctx context.Context, repo Repository, target sqlcgen.Use
 	if target.Role != RoleAdmin || !target.IsActive || target.DeletedAt.Valid {
 		return nil
 	}
+	// A suspended admin is not in the count below, so losing one costs nothing.
+	open, err := openSuspension(ctx, repo, target.ID)
+	if err != nil {
+		return err
+	}
+	if open != nil && open.EndsAt.Time.After(time.Now()) {
+		return nil
+	}
 	n, err := repo.CountActiveAdmins(ctx)
 	if err != nil {
 		return err

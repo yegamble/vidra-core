@@ -62,3 +62,8 @@ WITH closed AS (
     RETURNING u.id
 )
 SELECT count(*) FROM reopened;
+
+-- name: DeleteAccountSanctions :exec
+-- Sweeps up a sanction that was being written while AnonymizeDeletedUser waited
+-- for its row lock: that statement's snapshot is older than the new row.
+DELETE FROM account_sanctions WHERE user_id = $1;

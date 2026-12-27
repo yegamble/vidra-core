@@ -77,6 +77,17 @@ func (q *Queries) CreateAccountSanction(ctx context.Context, arg CreateAccountSa
 	return i, err
 }
 
+const deleteAccountSanctions = `-- name: DeleteAccountSanctions :exec
+DELETE FROM account_sanctions WHERE user_id = $1
+`
+
+// Sweeps up a sanction that was being written while AnonymizeDeletedUser waited
+// for its row lock: that statement's snapshot is older than the new row.
+func (q *Queries) DeleteAccountSanctions(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAccountSanctions, userID)
+	return err
+}
+
 const expireSuspension = `-- name: ExpireSuspension :one
 WITH closed AS (
     UPDATE account_sanctions

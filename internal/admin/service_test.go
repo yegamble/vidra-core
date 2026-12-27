@@ -213,6 +213,9 @@ func (f *fakeRepo) SumUserStorageUsage(_ context.Context, ownerID uuid.UUID) (in
 func (f *fakeRepo) CountActiveAdmins(_ context.Context) (int64, error) {
 	var n int64
 	for _, u := range f.users {
+		if _, err := f.GetOpenSuspension(context.Background(), u.ID); err == nil {
+			continue
+		}
 		if u.Role == RoleAdmin && u.IsActive && !u.DeletedAt.Valid {
 			n++
 		}
@@ -501,6 +504,18 @@ func TestCheckAdminRemovalKeepsOneAdmin(t *testing.T) {
 	// A non-admin is never the last admin.
 	if err := svc.CheckAdminRemoval(ctx, repo.add("cleo", RoleModerator)); err != nil {
 		t.Errorf("removing a moderator = %v, want nil", err)
+	}
+
+	// A suspended one (an import can give a suspended account the role) does not
+	// count either, and may itself go: losing it changes nothing.
+	held := repo.add("hal", RoleAdmin)
+	repo.sanctions = append(repo.sanctions, sqlcgen.AccountSanction{UserID: held, Kind: SanctionSuspension,
+		EndsAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}})
+	if err := svc.CheckAdminRemoval(ctx, sole); !errors.Is(err, ErrLastAdmin) {
+		t.Errorf("with only a SUSPENDED second admin = %v, want ErrLastAdmin", err)
+	}
+	if err := svc.CheckAdminRemoval(ctx, held); err != nil {
+		t.Errorf("removing the suspended admin = %v, want nil", err)
 	}
 
 	// A deactivated second admin cannot sign in, so it does not count.
