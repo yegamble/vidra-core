@@ -17,6 +17,7 @@ import (
 	"github.com/vidra/vidra-core/internal/federation"
 	"github.com/vidra/vidra-core/internal/store"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
+	"github.com/vidra/vidra-core/internal/store/storetest"
 )
 
 func publishFixtureProfile(t *testing.T, ctx context.Context, q *sqlcgen.Queries, id uuid.UUID) {
@@ -213,7 +214,8 @@ func TestDeliveryQueuePersistsClaimReschedule(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	st, err := store.New(ctx, dsn)
+	// Claims from the delivery queue, so it gets one to itself (see integrationStore).
+	st, err := store.New(ctx, storetest.PrivateDeliveryQueue(t, dsn))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -278,7 +280,8 @@ func TestAnnounceVideoEnqueuesToFollowers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	st, err := store.New(ctx, dsn)
+	// Claims from the delivery queue, so it gets one to itself (see integrationStore).
+	st, err := store.New(ctx, storetest.PrivateDeliveryQueue(t, dsn))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

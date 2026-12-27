@@ -279,7 +279,8 @@ func TestSubscriptionAndDiscoveryUnionsPersist(t *testing.T) {
 // Create{Video} — which must ingest (the edge gate now passes) and appear in
 // the following user's subscriptions feed.
 func TestRemoteFollowFullLoop(t *testing.T) {
-	ctx, q := integrationQueries(t)
+	ctx, st := integrationStore(t) // drains: needs the delivery queue to itself
+	q := st.Queries()
 	suf := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	u := seedUser(t, ctx, q, suf)
 	publishFixtureProfile(t, ctx, q, u.ID)
