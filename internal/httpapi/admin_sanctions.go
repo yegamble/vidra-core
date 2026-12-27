@@ -86,16 +86,17 @@ func (r createSanctionRequest) Validate() []FieldError {
 }
 
 func (s *Server) handleListSanctions(c *echo.Context) error {
+	callerID, callerRole, err := mustPrincipal(c)
+	if err != nil {
+		return err
+	}
 	targetID, err := pathUUID(c, "id", "user not found")
 	if err != nil {
 		return err
 	}
-	rows, err := s.adminsvc.Sanctions(c.Request().Context(), targetID)
-	if errors.Is(err, admin.ErrNotFound) {
-		return echo.NewHTTPError(http.StatusNotFound, "user not found")
-	}
+	rows, err := s.adminsvc.Sanctions(c.Request().Context(), callerID, targetID, callerRole)
 	if err != nil {
-		return err
+		return s.sanctionError(c, observability.ActionAdminUserSanction, callerID, targetID, err)
 	}
 	views := make([]sanctionView, 0, len(rows))
 	for _, r := range rows {
@@ -204,8 +205,6 @@ func (s *Server) sanctionError(c *echo.Context, action string, callerID, targetI
 		return refuse("admin_protected", echo.NewHTTPError(http.StatusUnprocessableEntity, "change this administrator's role before sanctioning the account"))
 	case errors.Is(err, admin.ErrDeletedAccount):
 		return refuse("deleted_account", echo.NewHTTPError(http.StatusUnprocessableEntity, "this account was deleted"))
-	case errors.Is(err, admin.ErrAccountInactive):
-		return echo.NewHTTPError(http.StatusConflict, "this account is banned or deactivated, so it cannot be suspended")
 	case errors.Is(err, admin.ErrAlreadyBanned):
 		return echo.NewHTTPError(http.StatusConflict, "this account is already banned")
 	case errors.Is(err, admin.ErrNotSuspended):

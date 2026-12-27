@@ -33,9 +33,8 @@ var (
 	// ErrAdminProtected: an administrator is demoted before being sanctioned, so
 	// a suspended account can never be counted as the admin who still remains.
 	ErrAdminProtected = errors.New("admin: demote an administrator before sanctioning the account")
-	// ErrAccountInactive: a suspension needs an account that is in use; a banned
-	// or owner-closed one already has a stronger state it must not overwrite.
-	ErrAccountInactive = errors.New("admin: the account is not active")
+	// ErrSuspendedPromotion: end the suspension before making someone an admin.
+	ErrSuspendedPromotion = errors.New("admin: a suspended account cannot be made an administrator")
 	// ErrAlreadyBanned: the account already has a ban in force.
 	ErrAlreadyBanned = errors.New("admin: the account is already banned")
 	// ErrNotSuspended: there is no suspension to lift.
@@ -120,17 +119,20 @@ func (s *Service) Sanction(ctx context.Context, callerID, targetID uuid.UUID, in
 			if err != nil {
 				return err
 			}
-			// Inactive is fine only when our own content-hiding suspension did it.
-			if banned || (!target.IsActive && (open == nil || !open.HideContent)) {
-				return ErrAccountInactive
+			if banned {
+				return ErrAlreadyBanned
 			}
 			if err := closeSanctions(ctx, repo, callerID, targetID, SanctionSuspension); err != nil {
 				return err
 			}
-			params.HideContent = in.HideContent
 			params.EndsAt = pgconv.Time(time.Now().Add(in.Duration))
-			if err := setActive(ctx, repo, &res, !in.HideContent); err != nil {
-				return err
+			// An account someone else closed (its owner, usually) is suspended as it
+			// is: the flag is not ours to set now or to restore later.
+			if target.IsActive || (open != nil && open.HideContent) {
+				params.HideContent = in.HideContent
+				if err := setActive(ctx, repo, &res, !in.HideContent); err != nil {
+					return err
+				}
 			}
 		case SanctionBan:
 			banned, err := isBanned(ctx, repo, targetID)
@@ -157,15 +159,18 @@ func (s *Service) Sanction(ctx context.Context, callerID, targetID uuid.UUID, in
 		default:
 			return ErrInvalidSanction
 		}
-		res.Sanction, err = repo.CreateAccountSanction(ctx, params)
-		return err
+		if res.Sanction, err = repo.CreateAccountSanction(ctx, params); err != nil {
+			return err
+		}
+		if in.Kind == SanctionSuspension || in.Kind == SanctionBan {
+			// Here, not after the commit: a session left behind would be refused
+			// during the suspension and work again after it.
+			return repo.RevokeAllUserSessions(ctx, targetID)
+		}
+		return nil
 	})
 	if err != nil {
 		return SanctionResult{}, err
-	}
-	if in.Kind == SanctionSuspension || in.Kind == SanctionBan {
-		// Best-effort: the session lookup already refuses these accounts.
-		_ = s.repo.RevokeAllUserSessions(ctx, targetID)
 	}
 	return res, nil
 }
@@ -178,7 +183,8 @@ func (s *Service) LiftSuspension(ctx context.Context, callerID, targetID uuid.UU
 		if err != nil {
 			return err
 		}
-		if err := guardSanction(callerID, target, SanctionSuspension, actorRole); err != nil {
+		// An admin may lift any suspension; only a moderator is limited by role.
+		if err := guardSanction(callerID, target, SanctionNote, actorRole); err != nil {
 			return err
 		}
 		res.User = target
@@ -205,12 +211,15 @@ func (s *Service) LiftSuspension(ctx context.Context, callerID, targetID uuid.UU
 	return res, nil
 }
 
-// Sanctions lists an account's enforcement history, newest first.
-func (s *Service) Sanctions(ctx context.Context, targetID uuid.UUID) ([]sqlcgen.ListAccountSanctionsRow, error) {
-	if _, err := s.repo.GetUserByID(ctx, targetID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
-		}
+// Sanctions lists an account's enforcement history, newest first. It carries
+// staff notes, so a moderator reads it only for accounts they may act on: never
+// their own, and never another staff member's.
+func (s *Service) Sanctions(ctx context.Context, callerID, targetID uuid.UUID, actorRole string) ([]sqlcgen.ListAccountSanctionsRow, error) {
+	target, err := s.repo.GetUserByID(ctx, targetID)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	if err := guardSanction(callerID, target, SanctionNote, actorRole); err != nil && !errors.Is(err, ErrDeletedAccount) {
 		return nil, err
 	}
 	return s.repo.ListAccountSanctions(ctx, targetID)

@@ -1530,6 +1530,11 @@ SELECT v.id, f.storage_key
 FROM videos v
 JOIN video_files f ON f.video_id = v.id AND f.kind = 'original'
 WHERE v.state = 'scheduled' AND v.publish_at <= now()
+  -- A suspended owner's schedule waits; it goes out once the suspension ends.
+  AND NOT EXISTS (SELECT 1 FROM channels c
+                  JOIN account_sanctions x ON x.user_id = c.owner_id
+                  WHERE c.id = v.channel_id AND x.kind = 'suspension'
+                    AND x.lifted_at IS NULL AND x.ends_at > now())
 ORDER BY v.publish_at, v.id
 LIMIT $1;
 

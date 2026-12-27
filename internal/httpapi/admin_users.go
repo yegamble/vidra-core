@@ -16,6 +16,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/admin"
 	"github.com/vidra/vidra-core/internal/audit"
+	"github.com/vidra/vidra-core/internal/auth"
 	"github.com/vidra/vidra-core/internal/observability"
 	"github.com/vidra/vidra-core/internal/pgconv"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -285,6 +286,9 @@ func (s *Server) handleUpdateUser(c *echo.Context) error {
 		case errors.Is(err, admin.ErrOwnerProtected):
 			s.auditAdminUserRefusal(c, observability.ActionAdminUserUpdate, callerID, targetID, "owner_protected")
 			return &OwnerProtectedError{}
+		case errors.Is(err, admin.ErrSuspendedPromotion):
+			s.auditAdminUserRefusal(c, observability.ActionAdminUserUpdate, callerID, targetID, "suspended_promotion")
+			return echo.NewHTTPError(http.StatusUnprocessableEntity, "end this account's suspension before making it an administrator")
 		case errors.Is(err, admin.ErrLastAdmin):
 			s.auditAdminUserRefusal(c, observability.ActionAdminUserUpdate, callerID, targetID, "last_admin")
 			return &LastAdminError{}
@@ -339,17 +343,18 @@ func (s *Server) handleUpdateUser(c *echo.Context) error {
 // reinstatement. Best-effort: a mail failure is logged without the address or
 // reason and never fails the action.
 func (s *Server) notifyBanChange(c *echo.Context, res admin.UpdateResult, in updateUserRequest) {
-	if in.IsActive == nil || res.Before.IsActive == res.After.IsActive {
+	reinstated := res.After.IsActive && (!res.Before.IsActive || res.SuspensionEnded)
+	if in.IsActive == nil || (!res.Banned && !reinstated) {
 		return
 	}
 	ctx := c.Request().Context()
 	var err error
-	if !res.After.IsActive {
+	if res.Banned {
 		reason := ""
 		if in.BanReason != nil {
 			reason = strings.TrimSpace(*in.BanReason)
 		}
-		err = s.authsvc.NotifyAccountSuspended(ctx, res.After.Email, reason)
+		err = s.authsvc.NotifySanction(ctx, res.After.Email, auth.SanctionNotice{Kind: admin.SanctionBan, Reason: reason})
 	} else {
 		err = s.authsvc.NotifyAccountReinstated(ctx, res.After.Email)
 	}

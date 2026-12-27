@@ -156,9 +156,6 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 	if err := s.repo.DeleteUserBan(ctx, userID); err != nil {
 		return fmt.Errorf("account: delete ban explanation: %w", err)
 	}
-	if err := s.repo.DeleteAccountSanctions(ctx, userID); err != nil {
-		return fmt.Errorf("account: delete enforcement history: %w", err)
-	}
 	// Export rows + their archive blobs (the archive contains account data —
 	// it must not outlive the account).
 	exportKeys, err := s.repo.DeleteAccountExportsByUser(ctx, userID)
@@ -196,6 +193,11 @@ func (s *Service) Delete(ctx context.Context, userID uuid.UUID) error {
 		if rows == 0 {
 			// Deleted concurrently between the initial check and here.
 			return ErrNotFound
+		}
+		// Last, once the account can never sign in: these rows are what keeps a
+		// suspended account out, and the staff text in them must not outlive it.
+		if err := s.repo.DeleteAccountSanctions(ctx, userID); err != nil {
+			return fmt.Errorf("account: delete enforcement history: %w", err)
 		}
 		return nil
 	}

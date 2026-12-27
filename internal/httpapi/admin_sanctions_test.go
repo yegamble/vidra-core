@@ -102,3 +102,36 @@ func TestBanReplacesASuspensionAndCannotRepeat(t *testing.T) {
 		t.Fatalf("unban = %d", rec.Code)
 	}
 }
+
+// Notes are about people, including staff: a moderator must not read their own
+// file or a colleague's.
+func TestModeratorCannotReadStaffHistory(t *testing.T) {
+	f := newModFixture(t)
+	if got := sanction(f, f.owner, f.moID, `{"kind":"note","internal_note":"watch this one"}`); got != 204 {
+		t.Fatalf("note = %d", got)
+	}
+	for id, want := range map[string]int{f.moID: 403, f.mo2ID: 403, f.adaID: 403, f.umaID: 200} {
+		rec := sendJSONAuth(f.env.srv, http.MethodGet, "/api/v1/admin/users/"+id+"/sanctions", "", f.mo)
+		if rec.Code != want || strings.Contains(rec.Body.String(), "watch this one") {
+			t.Errorf("moderator reads %s = %d, want %d; body=%s", id, rec.Code, want, rec.Body.String())
+		}
+	}
+}
+
+// A suspended account must not become the administrator that lets the last
+// usable one leave.
+func TestSuspendedAccountCannotBePromoted(t *testing.T) {
+	f := newModFixture(t)
+	if got := sanction(f, f.ada, f.umaID, `{"kind":"suspension","reason":"x","duration_seconds":3600}`); got != 204 {
+		t.Fatalf("suspend = %d", got)
+	}
+	if rec := patchUser(f.env, f.ada, f.umaID, `{"role":"admin"}`); rec.Code != 422 {
+		t.Fatalf("promotion = %d, want 422", rec.Code)
+	}
+	if rec := patchUser(f.env, f.ada, f.umaID, `{"is_active":true}`); rec.Code != 200 {
+		t.Fatalf("reactivate = %d", rec.Code)
+	}
+	if rec := patchUser(f.env, f.ada, f.umaID, `{"role":"admin"}`); rec.Code != 200 {
+		t.Fatalf("promotion afterwards = %d", rec.Code)
+	}
+}

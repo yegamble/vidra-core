@@ -704,7 +704,7 @@ func (s *Service) SessionAccount(ctx context.Context, rawRefresh string) (sqlcge
 		return sqlcgen.User{}, uuid.Nil, false
 	}
 	user, err := s.UserByID(ctx, sess.UserID)
-	if err != nil || !user.IsActive {
+	if err != nil || !user.IsActive || s.checkSuspended(ctx, user.ID) != nil {
 		return sqlcgen.User{}, uuid.Nil, false
 	}
 	return user, sess.ID, true
@@ -743,13 +743,21 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh, userAgent string) (sq
 		return sqlcgen.User{}, Tokens{}, ErrInvalidRefresh
 	}
 
-	if err := s.checkSuspended(ctx, user.ID); errors.Is(err, ErrAccountDisabled) {
-		return sqlcgen.User{}, Tokens{}, ErrInvalidRefresh
+	// Before the rotation: a lookup that fails must leave the old token usable,
+	// and a suspension is only ever explained to someone who proved the password.
+	if err := s.checkSuspended(ctx, user.ID); err != nil {
+		if errors.Is(err, ErrAccountDisabled) {
+			err = ErrInvalidRefresh
+		}
+		return sqlcgen.User{}, Tokens{}, err
 	}
 	if err := s.repo.RotateSession(ctx, sess.ID); err != nil {
 		return sqlcgen.User{}, Tokens{}, err
 	}
 	tokens, newSessionID, err := s.issueTokensForSession(ctx, user, userAgent)
+	if errors.Is(err, ErrAccountDisabled) {
+		return sqlcgen.User{}, Tokens{}, ErrInvalidRefresh
+	}
 	if err != nil {
 		return sqlcgen.User{}, Tokens{}, err
 	}

@@ -575,6 +575,9 @@ func (s *Service) CompleteMFAChallenge(ctx context.Context, mfaToken, code, user
 // caller does: both return a resolved account and an outcome to audit, and the
 // HTTP layer decides the transport (see the mfa-pending cookie in httpapi).
 func (s *Service) providerSession(ctx context.Context, user sqlcgen.User, outcome OAuthOutcome, userAgent string) (OAuthSession, error) {
+	if err := s.checkSuspended(ctx, user.ID); err != nil {
+		return OAuthSession{}, err
+	}
 	if s.mfaEnabled(ctx, user.ID) {
 		mfaToken, err := s.mfaTokens.Issue(user.ID, user.Role)
 		if err != nil {
