@@ -17011,6 +17011,9 @@ paths:
         keys left appear with one_time_key null. Participant-gated like the
         device listing; claiming your own devices' keys is allowed. Audited
         with counts only — key material never reaches logs or the audit trail.
+        Limited per caller and per target user (429 with Retry-After): a
+        refused claim takes no key, and sessions that already exist are
+        unaffected, so a client should carry on without new keys.
       tags: [e2ee]
       security:
         - bearerAuth: []
@@ -17042,6 +17045,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Unknown user, or no shared conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Too many claims from this user's devices by the caller; retry after the Retry-After interval.
           content:
             application/json:
               schema:

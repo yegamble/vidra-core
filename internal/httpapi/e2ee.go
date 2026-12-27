@@ -12,6 +12,7 @@ import (
 
 	"github.com/vidra/vidra-core/internal/e2ee"
 	"github.com/vidra/vidra-core/internal/observability"
+	"github.com/vidra/vidra-core/internal/ratelimit"
 )
 
 // e2eeDeviceView is the projection of a registered E2EE device. Only PUBLIC
@@ -300,6 +301,35 @@ func (s *Server) handleCountOneTimeKeys(c *echo.Context) error {
 // target user. Behind requireAuth and participant-gated like the peer device
 // listing. Audited with COUNTS ONLY — key material never reaches the audit
 // trail or logs.
+// defaultE2EEClaimRateLimit: claims by one caller from one target, per hour.
+const defaultE2EEClaimRateLimit = 30
+
+// e2eeClaimRateLimit bounds how often one caller may claim one target's keys.
+// A claim takes a single-use key from every device of the target, and a device
+// replaces them only while it is online, so without a bound one account could
+// spend them all. Keyed by caller AND target, so reaching the bound for one
+// person never stands between the caller and anyone else. A target that is not
+// an id is left to the handler, which answers 404.
+func (s *Server) e2eeClaimRateLimit() echo.MiddlewareFunc {
+	return s.limitBy(limitRule{
+		resolve: func(c *echo.Context) (*ratelimit.Limiter, string, bool) {
+			callerID, _, ok := principalFromContext(c)
+			targetID, err := uuid.Parse(c.Param("id"))
+			if !ok || err != nil || s.e2eeClaimLimit == nil {
+				return nil, "", false
+			}
+			return s.e2eeClaimLimit, "e2ee-claim:" + callerID.String() + ":" + targetID.String(), true
+		},
+		unavailable: "e2ee claim rate limiter unavailable, failing open",
+		denied:      "you have asked for this person's encryption keys too often; wait before trying again",
+		auditReason: "e2ee_claim_rate_limited",
+		auditActor: func(c *echo.Context) string {
+			callerID, _, _ := principalFromContext(c)
+			return callerID.String()
+		},
+	})
+}
+
 func (s *Server) handleClaimOneTimeKeys(c *echo.Context) error {
 	callerID, _, err := mustPrincipal(c)
 	if err != nil {
