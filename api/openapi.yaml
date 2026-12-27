@@ -669,8 +669,8 @@ paths:
             Account is disabled (code `forbidden`, message "account is
             disabled") — or `account_suspended`, once the password is proven,
             with `suspended_until` and `suspension_reason` — or `account_banned`,
-            likewise, with `ban_reason`; both carry `appeal_token` to write an
-            appeal or read its answer (POST /api/v1/auth/appeals; not for a
+            likewise, with `ban_reason`; both carry `appeal_token` when an appeal
+            can be written from here (POST /api/v1/auth/appeals; not for a
             two-factor account, whose link is in the mail) — or, with the stable
             code `account_deactivated_self`,
             the account's owner deactivated it and may reactivate it with
