@@ -218,6 +218,22 @@ func (q *Queries) DeleteAttachmentsByMessage(ctx context.Context, messageID pgty
 	return err
 }
 
+const deleteGroupMembershipsByUser = `-- name: DeleteGroupMembershipsByUser :exec
+DELETE FROM conversation_participants cp
+USING conversations c
+WHERE c.id = cp.conversation_id AND c.kind = 'group' AND cp.user_id = $1
+`
+
+// Account deletion takes the account out of every group it was in. The users
+// row is anonymised, not removed, so no cascade does this. Without it the
+// deleted account keeps one of the group's places and, where it made the
+// group, stays its owner, so nobody can remove anyone again. One-to-one
+// conversations are left alone: they are the other person's too.
+func (q *Queries) DeleteGroupMembershipsByUser(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteGroupMembershipsByUser, userID)
+	return err
+}
+
 const getConversationByDMKey = `-- name: GetConversationByDMKey :one
 SELECT id, created_at, updated_at FROM conversations WHERE dm_key = $1
 `

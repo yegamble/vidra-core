@@ -83,6 +83,9 @@ func (f *fakeVideoDeleter) Delete(_ context.Context, _, id uuid.UUID) error {
 type fakeRepo struct {
 	user sqlcgen.User
 
+	// groupsLeft records DeleteGroupMembershipsByUser calls.
+	groupsLeft []uuid.UUID
+
 	// feedTokenPurged records DeleteUserFeedTokenByUser calls (the explicit purge).
 	feedTokenPurged []uuid.UUID
 
@@ -281,6 +284,10 @@ func (f *fakeRepo) DeleteUserFeedTokenByUser(_ context.Context, id uuid.UUID) er
 
 func (f *fakeRepo) DeleteEmailVerificationTokensByUser(context.Context, uuid.UUID) error {
 	return f.purge("verify_tokens")
+}
+func (f *fakeRepo) DeleteGroupMembershipsByUser(_ context.Context, userID uuid.UUID) error {
+	f.groupsLeft = append(f.groupsLeft, userID)
+	return f.purge("group_memberships")
 }
 func (f *fakeRepo) DeleteE2EEDevicesByUser(_ context.Context, userID uuid.UUID) error {
 	for _, id := range f.e2eeDevices[userID] {
@@ -640,6 +647,21 @@ func TestDeleteRunsFullChecklist(t *testing.T) {
 // name (and the identity/signing keys) readable through the participant-gated
 // GET /users/{id}/e2ee/devices long after the account carrying that name is
 // gone, which defeats the anonymisation the tombstone exists to provide.
+// A deleted account must not stay a member of a group: the row would keep
+// one of the group's places, and while its creator is still listed nobody else
+// can become the owner who removes people.
+func TestDeleteLeavesGroupChats(t *testing.T) {
+	user := testUser()
+	repo := newFakeRepo(user)
+	svc := NewService(repo, newFakeBlobs(), &fakeVideoDeleter{})
+	if err := svc.Delete(context.Background(), user.ID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(repo.groupsLeft) != 1 || repo.groupsLeft[0] != user.ID {
+		t.Fatalf("group memberships removed for %v, want exactly the deleted account %s", repo.groupsLeft, user.ID)
+	}
+}
+
 func TestDeletePurgesE2EEDeviceDirectory(t *testing.T) {
 	ctx := context.Background()
 	user := testUser()

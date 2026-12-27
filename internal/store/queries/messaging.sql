@@ -342,6 +342,16 @@ FROM conversations c
 WHERE c.id = cp.conversation_id AND c.kind = 'group'
   AND cp.conversation_id = sqlc.arg('conversation_id') AND cp.user_id = sqlc.arg('user_id');
 
+-- name: DeleteGroupMembershipsByUser :exec
+-- Account deletion takes the account out of every group it was in. The users
+-- row is anonymised, not removed, so no cascade does this. Without it the
+-- deleted account keeps one of the group's places and, where it made the
+-- group, stays its owner, so nobody can remove anyone again. One-to-one
+-- conversations are left alone: they are the other person's too.
+DELETE FROM conversation_participants cp
+USING conversations c
+WHERE c.id = cp.conversation_id AND c.kind = 'group' AND cp.user_id = $1;
+
 -- name: RemoveConversationParticipant :execrows
 -- The group's owner takes a member out. No departure is recorded: someone who
 -- was removed can be added again. Returns 0 when they were not a member.
