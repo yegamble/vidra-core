@@ -25,7 +25,9 @@ func TestReportReasonsOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: cleanups run after the test function returns, so a deferred
+	// Close shuts the pool first and every DELETE they issue fails unseen.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	owner, channelID := seedOwnerChannel(ctx, t, st, "reasons")
@@ -33,9 +35,18 @@ func TestReportReasonsOnRealPG(t *testing.T) {
 	reporter, _ := seedOwnerChannel(ctx, t, st, "reasonrep")
 	i32 := func(v int32) *int32 { return &v }
 
+	// reports is one queue for the whole instance and this suite shares its
+	// database, so the filter is asked about reasons only this run stores:
+	// 'captions' also matched every report an earlier run had left, and the
+	// exact counts below held on a fresh database only. Nothing in the schema
+	// restricts the vocabulary (the service does), and the filter is plain array
+	// containment, so a value of our own exercises the same predicate.
+	suffix := uuid.NewString()[:8]
+	hit, miss := "captions-"+suffix, "rights-"+suffix
+
 	id, err := q.CreateVideoReport(ctx, sqlcgen.CreateVideoReportParams{
 		ReporterID: reporter, VideoID: video, Reason: "bad",
-		PredefinedReasons: []string{"privacy", "captions"}, VideoStartSeconds: i32(3), VideoEndSeconds: i32(8),
+		PredefinedReasons: []string{"privacy", hit}, VideoStartSeconds: i32(3), VideoEndSeconds: i32(8),
 	})
 	if err != nil || id == uuid.Nil {
 		t.Fatalf("CreateVideoReport = %s, %v", id, err)
@@ -45,10 +56,12 @@ func TestReportReasonsOnRealPG(t *testing.T) {
 		t.Fatalf("report without reasons: %v", err)
 	}
 
-	hit, miss := "captions", "rights"
 	rows, err := q.ListReports(ctx, sqlcgen.ListReportsParams{PredefinedReason: &hit, ResultLimit: 50})
 	if err != nil || len(rows) != 1 || rows[0].ID != id {
-		t.Fatalf("ListReports(captions) = %d rows, %v", len(rows), err)
+		t.Fatalf("ListReports(%s) = %d rows, %v; want only the report carrying it", hit, len(rows), err)
+	}
+	if rows, err := q.ListReports(ctx, sqlcgen.ListReportsParams{PredefinedReason: &miss, ResultLimit: 50}); err != nil || len(rows) != 0 {
+		t.Errorf("ListReports(%s) = %d rows, %v; want none", miss, len(rows), err)
 	}
 	if r := rows[0]; len(r.PredefinedReasons) != 2 || r.VideoStartSeconds == nil || *r.VideoStartSeconds != 3 || *r.VideoEndSeconds != 8 {
 		t.Errorf("row = %+v", r)
@@ -58,10 +71,10 @@ func TestReportReasonsOnRealPG(t *testing.T) {
 		t.Errorf("ListReports(report_id) = %d rows, %v; want only that report", len(byID), err)
 	}
 	if n, _ := q.CountReports(ctx, sqlcgen.CountReportsParams{PredefinedReason: &hit}); n != 1 {
-		t.Errorf("CountReports(captions) = %d, want 1 (must match the list)", n)
+		t.Errorf("CountReports(%s) = %d, want 1 (must match the list)", hit, n)
 	}
 	if n, _ := q.CountReports(ctx, sqlcgen.CountReportsParams{PredefinedReason: &miss}); n != 0 {
-		t.Errorf("CountReports(rights) = %d, want 0", n)
+		t.Errorf("CountReports(%s) = %d, want 0", miss, n)
 	}
 
 	// The schema holds the range invariants even if a writer skips the service.

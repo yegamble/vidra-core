@@ -24,7 +24,9 @@ func TestInternalPrivacyIsStorableAndOffEveryPublicQueryOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: cleanups run after the test function returns, so a deferred
+	// Close shuts the pool first and every DELETE they issue fails unseen.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	suffix := uuid.NewString()[:8]
@@ -63,7 +65,10 @@ func TestInternalPrivacyIsStorableAndOffEveryPublicQueryOnRealPG(t *testing.T) {
 			t.Fatalf("CountPublicVideosByChannel: %v", err)
 		}
 		out["federation count"] = n > 0
-		docs, err := q.ListVideoSearchDocsPage(ctx, sqlcgen.ListVideoSearchDocsPageParams{After: uuid.Nil, PageSize: 10000})
+		// The page is keyed on id, so ask for the one row at this video's id
+		// rather than a first page that must be large enough to hold every
+		// public video the shared database has accumulated.
+		docs, err := q.ListVideoSearchDocsPage(ctx, sqlcgen.ListVideoSearchDocsPageParams{After: justBelow(videoID), PageSize: 1})
 		if err != nil {
 			t.Fatalf("ListVideoSearchDocsPage: %v", err)
 		}
@@ -103,6 +108,18 @@ func TestInternalPrivacyIsStorableAndOffEveryPublicQueryOnRealPG(t *testing.T) {
 	}
 }
 
+// justBelow returns the uuid immediately before id in PostgreSQL's (bytewise)
+// uuid order: the keyset cursor that makes id the next row a page can return.
+func justBelow(id uuid.UUID) uuid.UUID {
+	for i := len(id) - 1; i >= 0; i-- {
+		id[i]--
+		if id[i] != 0xff {
+			break
+		}
+	}
+	return id
+}
+
 // The member half: a signed-in viewer (a non-NULL viewer_id) finds an internal
 // video on the home/recent/trending feed, its channel page and — following the
 // channel — the subscriptions feed, with totals that agree with the pages. An
@@ -116,7 +133,9 @@ func TestInternalVideosListToSignedInViewersOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: cleanups run after the test function returns, so a deferred
+	// Close shuts the pool first and every DELETE they issue fails unseen.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	suffix := uuid.NewString()[:8]
@@ -147,6 +166,30 @@ func TestInternalVideosListToSignedInViewersOnRealPG(t *testing.T) {
 		t.Fatalf("follow: %v", err)
 	}
 
+	// The feed is the whole instance's and this suite shares its database: the
+	// page/total comparison used to read the first 1000 rows, and failed once
+	// earlier runs had left more public videos than that. A tag only this
+	// fixture carries scopes the list and the count to its own rows. The public
+	// control keeps the anonymous comparison from being 0 == 0; it sits on a
+	// channel of its own so the channel and subscription counts below still
+	// see exactly one video.
+	tag := "intfeed" + suffix
+	var controlChannelID, controlID uuid.UUID
+	if err := st.Pool.QueryRow(ctx,
+		`INSERT INTO channels (owner_id, handle, display_name) VALUES ($1, $2, 'Control') RETURNING id`,
+		owner, "intctl-"+suffix).Scan(&controlChannelID); err != nil {
+		t.Fatalf("seed control channel: %v", err)
+	}
+	if err := st.Pool.QueryRow(ctx,
+		`INSERT INTO videos (channel_id, title, privacy, state) VALUES ($1, 'feed control', 'public', 'published') RETURNING id`,
+		controlChannelID).Scan(&controlID); err != nil {
+		t.Fatalf("seed public control video: %v", err)
+	}
+	if _, err := st.Pool.Exec(ctx,
+		`INSERT INTO video_tags (video_id, tag) VALUES ($1, $3), ($2, $3)`, videoID, controlID, tag); err != nil {
+		t.Fatalf("tag: %v", err)
+	}
+
 	has := func(ids []uuid.UUID) bool {
 		for _, id := range ids {
 			if id == videoID {
@@ -158,16 +201,21 @@ func TestInternalVideosListToSignedInViewersOnRealPG(t *testing.T) {
 	surfaces := func(viewer pgtype.UUID) map[string]bool {
 		t.Helper()
 		out := map[string]bool{}
-		feed, err := q.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{ViewerID: viewer, Sort: "recent", ResultLimit: 1000})
+		feed, err := q.ListPublicVideosSorted(ctx, sqlcgen.ListPublicVideosSortedParams{ViewerID: viewer, Tag: &tag, Sort: "recent", ResultLimit: 50})
 		if err != nil {
 			t.Fatalf("ListPublicVideosSorted: %v", err)
 		}
 		ids := make([]uuid.UUID, 0, len(feed))
+		control := false
 		for _, r := range feed {
 			ids = append(ids, r.ID)
+			control = control || r.ID == controlID
 		}
 		out["feed"] = has(ids)
-		total, err := q.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{ViewerID: viewer})
+		if !control {
+			t.Errorf("the public control is missing from the tagged feed (viewer valid=%v) — the tag scope proves nothing", viewer.Valid)
+		}
+		total, err := q.CountPublicVideosSorted(ctx, sqlcgen.CountPublicVideosSortedParams{ViewerID: viewer, Tag: &tag})
 		if err != nil {
 			t.Fatalf("CountPublicVideosSorted: %v", err)
 		}
@@ -234,7 +282,9 @@ func TestInternalViewerGuardOnEveryBrowseQueryOnRealPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	defer st.Close()
+	// Not a defer: cleanups run after the test function returns, so a deferred
+	// Close shuts the pool first and every DELETE they issue fails unseen.
+	t.Cleanup(st.Close)
 	q := st.Queries()
 
 	suffix := uuid.NewString()[:8]
