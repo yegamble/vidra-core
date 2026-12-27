@@ -6,9 +6,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/vidra/vidra-core/internal/admin"
+	"github.com/vidra/vidra-core/internal/auth"
+	"github.com/vidra/vidra-core/internal/ratelimit"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
@@ -73,6 +77,10 @@ func TestLockedOutHolderAppealsWithoutASession(t *testing.T) {
 			}
 			if got := f.post("", "/api/v1/auth/login", umaLogin); got != 200 {
 				t.Errorf("login after accept = %d", got)
+			}
+			ev := findAudit(auditEvents(t, f.env.logs), "account.appeal", "success")
+			if ev == nil || !strings.Contains(ev["reason"].(string), "via=link") {
+				t.Errorf("audit = %v, want via=link", ev)
 			}
 			for _, secret := range []string{refused.AppealToken, "it was not me"} {
 				if strings.Contains(f.env.logs.String(), secret) {
@@ -154,5 +162,20 @@ func TestBanFromTheAccountEditorMailsALink(t *testing.T) {
 	rec := lookupAppeal(f, f.mailer.sanctions[0].AppealToken)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), f.env.authRepo.sanctions[0].ID.String()) {
 		t.Errorf("lookup = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAppealTokenRoutesShareTheStrictAuthLimit(t *testing.T) {
+	for _, path := range []string{"/api/v1/auth/appeals/lookup", "/api/v1/auth/appeals"} {
+		repo := newAuthFakeRepo()
+		srv := New(testConfig(), nil, nil,
+			WithAuthService(auth.NewService(repo, auth.NewTokenIssuer("test-secret-test-secret-test-secret-0", "vidra", "vidra", time.Minute), time.Hour), time.Minute),
+			WithAdminService(admin.NewService(repo)),
+			WithAuthRateLimiter(ratelimit.NewLimiter(&fakeCounter{}, 1, time.Minute)))
+		for i, want := range []int{400, 429} {
+			if got := postTo(srv, path, `{"token":"guess","message":"m"}`).Code; got != want {
+				t.Errorf("%s request %d = %d, want %d", path, i+1, got, want)
+			}
+		}
 	}
 }

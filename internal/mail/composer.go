@@ -421,7 +421,7 @@ func (s *Composer) SendSanction(ctx context.Context, email string, n SanctionNot
 	case n.Kind == "warning":
 		body += mistake + "Sign in and go to Settings, then Account status.\n"
 	default:
-		body += mistake + "Try to sign in, and you will be offered to write one.\n"
+		body += mistake + "Sign in with your password to write one. If that offers no appeal, contact whoever runs this instance.\n"
 	}
 	return s.send(ctx, email, "", subject, body)
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/pquerna/otp/totp"
 
@@ -20,8 +21,9 @@ import (
 // mfa_recovery_codes semantics (incl. the upsert's WHERE NOT enabled guard and
 // UseRecoveryCode's single-use execrows contract).
 type fakeMFARepo struct {
-	rows  map[uuid.UUID]*sqlcgen.UserMfa
-	codes map[uuid.UUID][]*sqlcgen.MfaRecoveryCode
+	getErr error
+	rows   map[uuid.UUID]*sqlcgen.UserMfa
+	codes  map[uuid.UUID][]*sqlcgen.MfaRecoveryCode
 }
 
 func newFakeMFARepo() *fakeMFARepo {
@@ -47,10 +49,13 @@ func (f *fakeMFARepo) UpsertUserMFA(_ context.Context, a sqlcgen.UpsertUserMFAPa
 }
 
 func (f *fakeMFARepo) GetUserMFA(_ context.Context, userID uuid.UUID) (sqlcgen.UserMfa, error) {
+	if f.getErr != nil {
+		return sqlcgen.UserMfa{}, f.getErr
+	}
 	if row, ok := f.rows[userID]; ok {
 		return *row, nil
 	}
-	return sqlcgen.UserMfa{}, errors.New("not found")
+	return sqlcgen.UserMfa{}, pgx.ErrNoRows
 }
 
 func (f *fakeMFARepo) EnableUserMFA(_ context.Context, userID uuid.UUID) (int64, error) {

@@ -46,7 +46,7 @@ func TestAppealTokenRoundTripAndExpiry(t *testing.T) {
 
 // A password alone must not spend a two-factor account's only appeal.
 func TestRefusedLoginWithholdsTheAppealTokenFromTwoFactorAccounts(t *testing.T) {
-	svc, repo, _ := newMFAService(t, nil)
+	svc, repo, mfa := newMFAService(t, nil)
 	user, _ := register(t, svc, "ada", "ada@example.test")
 	in := LoginInput{Email: "ada@example.test", Password: "supersecret"}
 	refusal := func() string {
@@ -65,9 +65,20 @@ func TestRefusedLoginWithholdsTheAppealTokenFromTwoFactorAccounts(t *testing.T) 
 	}
 	suspend := map[uuid.UUID]sqlcgen.AccountSanction{user.ID: {ID: uuid.New(), EndsAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}}}
 	repo.suspended = suspend
-	if refusal() == "" {
+	token := refusal()
+	if token == "" {
 		t.Fatal("no token without two-factor")
 	}
+	svc.issuer.now = func() time.Time { return time.Now().Add(loginAppealTTL + time.Minute) }
+	if _, _, err := svc.ParseAppealToken(token); err == nil || loginAppealTTL > time.Hour {
+		t.Error("the token from a login outlives its hour")
+	}
+	svc.issuer.now = time.Now
+	mfa.getErr = errors.New("database down")
+	if refusal() != "" {
+		t.Error("a token was handed out without knowing about two-factor")
+	}
+	mfa.getErr = nil
 	repo.suspended = nil
 	enr, err := svc.BeginTOTPEnrollment(t.Context(), user.ID)
 	if err != nil {

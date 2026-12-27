@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // An appeal token lets someone who cannot sign in read and appeal ONE sanction.
@@ -60,10 +61,13 @@ func (s *Service) ParseAppealToken(token string) (userID, sanctionID uuid.UUID, 
 
 // loginAppealToken is the token a refused login carries, or "". An account with
 // two-factor gets none: a password alone must not spend its only appeal, and the
-// mailed link still works.
+// mailed link still works. Not knowing whether it has two-factor counts as yes.
 func (s *Service) loginAppealToken(ctx context.Context, userID, sanctionID uuid.UUID) string {
-	if s.mfaEnabled(ctx, userID) {
-		return ""
+	if s.mfaRepo != nil {
+		row, err := s.mfaRepo.GetUserMFA(ctx, userID)
+		if row.Enabled || (err != nil && !errors.Is(err, pgx.ErrNoRows)) {
+			return ""
+		}
 	}
 	token, err := s.issuer.forAppeal(loginAppealTTL).IssueForSession(userID, "", sanctionID.String())
 	if err != nil {

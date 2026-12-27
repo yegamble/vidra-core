@@ -695,7 +695,8 @@ paths:
         For someone who cannot sign in. The token comes from the link in their
         suspension or ban notice, or from a refused login. It shows that one
         action and its appeal, never the rest of the record, and opens no
-        session. A POST, so the token stays out of URLs and logs.
+        session. The mailed token lasts 365 days and the one from login an hour.
+        A POST, so the token stays out of API URLs and request logs.
       tags: [auth]
       requestBody:
         required: true
@@ -828,8 +829,9 @@ paths:
         "403":
           description: >-
             The password is right but this account cannot be reactivated by its
-            owner (code `forbidden`, message "account is disabled" — identical
-            to login's answer for a disabled account). Contact an administrator.
+            owner (code `forbidden`, message "account is disabled", whatever the
+            reason; login says more to a suspended or banned account). Contact an
+            administrator.
           content:
             application/json:
               schema:
@@ -22272,7 +22274,8 @@ components:
               description: >-
                 Opens POST /api/v1/auth/appeals for this one action, for an hour.
                 Present ONLY on account_suspended and account_banned from login,
-                and only when an appeal can be written from here.
+                and only when the holder may use it from here. It also shows an
+                appeal already sent.
             reason:
               type: string
               enum: [auth_failed, sender_rejected, rate_limited, provider_unavailable,

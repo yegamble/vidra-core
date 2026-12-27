@@ -1787,7 +1787,7 @@ func (s *Server) routes() {
 		// strict limiter; it issues no session (the owner signs in afterwards).
 		authGroup.POST("/reactivate", s.handleReactivateAccount, authMW...)
 		// Appeals by people who cannot sign in. The signed token from their mail or
-		// refused login is the credential, sent in the body so no log keeps it.
+		// refused login is the credential, sent in the body so no API log keeps it.
 		if s.adminsvc != nil {
 			authGroup.POST("/appeals/lookup", s.handleLookupAppealToken, authMW...)
 			authGroup.POST("/appeals", s.handleAppealWithToken, authMW...)

@@ -183,12 +183,12 @@ func (s *Server) handleAppealSanction(c *echo.Context) error {
 	if err := bindAndValidate(c, &in); err != nil {
 		return err
 	}
-	return s.fileAppeal(c, userID, id, in.Message)
+	return s.fileAppeal(c, userID, id, in.Message, "session")
 }
 
 // fileAppeal records an appeal for an account whose holder is already proven,
-// and tells staff.
-func (s *Server) fileAppeal(c *echo.Context, userID, sanctionID uuid.UUID, message string) error {
+// and tells staff. via records how: whoever holds the link may not be the holder.
+func (s *Server) fileAppeal(c *echo.Context, userID, sanctionID uuid.UUID, message, via string) error {
 	ctx := c.Request().Context()
 	ap, err := s.adminsvc.Appeal(ctx, userID, sanctionID, message)
 	switch {
@@ -203,7 +203,7 @@ func (s *Server) fileAppeal(c *echo.Context, userID, sanctionID uuid.UUID, messa
 	}
 	s.auditEvent(c, audit.Event{
 		Action: observability.ActionAccountAppeal, Result: observability.ResultSuccess, ActorID: userID.String(),
-		Reason:       "appeal=" + ap.ID.String() + " message_len=" + strconv.Itoa(utf8.RuneCountInString(ap.Message)),
+		Reason:       "appeal=" + ap.ID.String() + " via=" + via + " message_len=" + strconv.Itoa(utf8.RuneCountInString(ap.Message)),
 		ResourceType: auditResourceUser, ResourceID: userID.String(),
 	})
 	if s.notifsvc != nil {
@@ -271,7 +271,7 @@ func (s *Server) handleAppealWithToken(c *echo.Context) error {
 		s.audit(c, observability.ActionAccountAppeal, observability.ResultFailure, "", "invalid_token")
 		return appealTokenError()
 	}
-	return s.fileAppeal(c, userID, sanctionID, in.Message)
+	return s.fileAppeal(c, userID, sanctionID, in.Message, "link")
 }
 
 func (s *Server) handleListAppeals(c *echo.Context) error {
