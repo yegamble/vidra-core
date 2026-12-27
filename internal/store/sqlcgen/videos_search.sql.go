@@ -61,7 +61,7 @@ WITH visible AS (
               UNION ALL
               SELECT ub.blocked_id FROM user_blocks ub WHERE ub.blocker_id = $2
               UNION ALL
-              SELECT u.id FROM users u WHERE u.unlisted
+              SELECT u.id FROM users u WHERE (u.unlisted OR NOT u.is_active)
           )
       )
       -- Optional facet filters (NULL = off), mirroring the feed.
@@ -232,7 +232,7 @@ WITH visible AS (
               UNION ALL
               SELECT ub.blocked_id FROM user_blocks ub WHERE ub.blocker_id = $2
               UNION ALL
-              SELECT u.id FROM users u WHERE u.unlisted
+              SELECT u.id FROM users u WHERE (u.unlisted OR NOT u.is_active)
           )
       )
       -- Optional facet filters (NULL = off), mirroring the feed.

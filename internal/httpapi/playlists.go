@@ -257,6 +257,11 @@ func (s *Server) handleGetPlaylist(c *echo.Context) error {
 			return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
 		}
 	}
+	if hidden, err := s.authsvc.AccountHidden(ctx, p.OwnerID); err != nil {
+		return err
+	} else if ownerHidden(c, hidden, p.OwnerID) {
+		return echo.NewHTTPError(http.StatusNotFound, "playlist not found")
+	}
 	page := parsePage(c, defaultVideoFeedLimit, maxVideoFeedLimit)
 	// The listing is per viewer: the sensitive "hide" policy (instance default or
 	// the caller's override) is applied in SQL like every other browse surface,

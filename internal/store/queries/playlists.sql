@@ -235,6 +235,7 @@ LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 WHERE pi.playlist_id = sqlc.arg('playlist_id')
   AND v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
 -- video_id ends the ORDER BY so the order is TOTAL: positions can tie (two
 -- racing appends both take MAX+1) and so can added_at, and a tie is free to
@@ -254,4 +255,5 @@ JOIN channels c ON c.id = v.channel_id
 WHERE pi.playlist_id = sqlc.arg('playlist_id')
   AND v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid));

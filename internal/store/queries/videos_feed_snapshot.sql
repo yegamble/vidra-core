@@ -21,7 +21,7 @@ WITH top AS MATERIALIZED (
           AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
           AND NOT EXISTS (
               SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-              WHERE uc.id = v.channel_id AND u.unlisted
+              WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
           )
         ORDER BY score DESC, v.created_at DESC, v.id DESC
         LIMIT sqlc.arg('snapshot_size')::int + 1
@@ -54,7 +54,7 @@ WITH top AS MATERIALIZED (
           AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
           AND NOT EXISTS (
               SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-              WHERE uc.id = v.channel_id AND u.unlisted
+              WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
           )
         ORDER BY score DESC, v.created_at DESC, v.id DESC
         LIMIT sqlc.arg('snapshot_size')::int + 1
@@ -94,7 +94,7 @@ WITH page AS MATERIALIZED (
           SELECT 1 FROM user_blocks ub
           WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.owner_id
       )
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
     ORDER BY t.position
     LIMIT sqlc.arg('result_limit')::int OFFSET sqlc.arg('result_offset')::int
@@ -139,7 +139,7 @@ WITH page AS MATERIALIZED (
           SELECT 1 FROM user_blocks ub
           WHERE ub.blocker_id = sqlc.narg('viewer_id') AND ub.blocked_id = c.owner_id
       )
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.narg('viewer_id')::uuid))
     ORDER BY t.position
     LIMIT sqlc.arg('result_limit')::int OFFSET sqlc.arg('result_offset')::int

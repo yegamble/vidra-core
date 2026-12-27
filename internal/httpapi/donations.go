@@ -222,6 +222,11 @@ func (s *Server) handleListUserDonationAddresses(c *echo.Context) error {
 		// An unknown/invalid user simply has no public addresses.
 		return c.JSON(http.StatusOK, donationAddressListResponse{Addresses: []donationAddressView{}})
 	}
+	if hidden, err := s.authsvc.AccountHidden(c.Request().Context(), id); err != nil {
+		return err
+	} else if hidden {
+		return c.JSON(http.StatusOK, donationAddressListResponse{Addresses: []donationAddressView{}})
+	}
 	rows, err := s.donationsvc.ListForUser(c.Request().Context(), id)
 	if err != nil {
 		return err

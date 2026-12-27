@@ -191,6 +191,7 @@ JOIN channels c ON c.id = v.channel_id
 WHERE v.channel_id = $1 AND (v.privacy = 'public' OR (v.privacy = 'internal' AND $2::uuid IS NOT NULL))
   AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT EXISTS (
       SELECT 1 FROM muted_accounts m
       WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
@@ -228,6 +229,7 @@ JOIN channels c ON c.id = v.channel_id
 WHERE c.owner_id = $1::uuid AND (v.privacy = 'public' OR (v.privacy = 'internal' AND $2::uuid IS NOT NULL))
   AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   AND NOT EXISTS (
       SELECT 1 FROM muted_accounts m
       WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
@@ -266,7 +268,7 @@ WHERE v.privacy = 'public' AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
   AND NOT EXISTS (
       SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-      WHERE uc.id = v.channel_id AND u.unlisted
+      WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
   )
   AND NOT (v.is_sensitive AND $1::bool)
 LIMIT $2::bigint
@@ -333,7 +335,7 @@ FROM (
       AND ($3::text IS NULL OR v.category = $3)
       AND ($4::text[] IS NULL OR v.language = ANY($4::text[]))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $5::bool, $1::uuid))
@@ -512,7 +514,7 @@ FROM (
           SELECT count(DISTINCT want) FROM unnest($8::text[]) AS want
       ))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       -- A flagless row's answer is hide_sensitive itself (the function's first
@@ -666,6 +668,7 @@ FROM (
     LEFT JOIN video_metadata vm ON vm.video_id = v.id
     WHERE v.privacy IN ('public', 'internal') AND v.state = 'published'
       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+      AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
       AND NOT EXISTS (
           SELECT 1 FROM muted_accounts m
           WHERE m.muter_id = $1 AND m.muted_id = c.owner_id
@@ -1602,6 +1605,7 @@ WITH page AS MATERIALIZED (
        AND EXISTS (
            SELECT 1 FROM channels c
            WHERE c.id = $1
+             AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
              AND NOT EXISTS (
                  SELECT 1 FROM muted_accounts m
                  WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
@@ -1624,6 +1628,7 @@ WITH page AS MATERIALIZED (
        AND EXISTS (
            SELECT 1 FROM channels c
            WHERE c.id = $1
+             AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
              AND NOT EXISTS (
                  SELECT 1 FROM muted_accounts m
                  WHERE m.muter_id = $2 AND m.muted_id = c.owner_id
@@ -1773,7 +1778,7 @@ WHERE v.id = ANY ($1::uuid[])
       SELECT 1 FROM user_blocks ub
       WHERE ub.blocker_id = $2 AND ub.blocked_id = c.owner_id
   )
-  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+  AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
   AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $3::bool, $2::uuid))
 `
 
@@ -1872,6 +1877,7 @@ LEFT JOIN video_metadata vm ON vm.video_id = v.id
 WHERE c.owner_id = $1::uuid AND (v.privacy = 'public' OR (v.privacy = 'internal' AND $2::uuid IS NOT NULL))
   AND v.state = 'published'
   AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
   -- A16 ruling: the per-viewer mute/block clause, verbatim from
   -- ListPublicVideosSorted. It was missing here alone, so a muted account's own
   -- channel page kept listing everything the mute hid everywhere else, and an
@@ -1998,7 +2004,7 @@ WITH page AS MATERIALIZED (
       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
       AND NOT EXISTS (
           SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-          WHERE uc.id = v.channel_id AND u.unlisted
+          WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND $2::bool)
     ORDER BY by_views DESC, by_score DESC, by_date DESC, by_name ASC, v.created_at DESC, v.id DESC
@@ -2120,7 +2126,7 @@ WITH page AS MATERIALIZED (
       AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
       AND NOT EXISTS (
           SELECT 1 FROM channels uc JOIN users u ON u.id = uc.owner_id
-          WHERE uc.id = v.channel_id AND u.unlisted
+          WHERE uc.id = v.channel_id AND (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND $1::bool)
     ORDER BY published_sort DESC, v.id DESC
@@ -2283,7 +2289,7 @@ FROM (
       AND ($3::text IS NULL OR v.category = $3)
       AND ($4::text[] IS NULL OR v.language = ANY($4::text[]))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $5::bool, $1::uuid))
@@ -2544,7 +2550,7 @@ WITH cat_candidates AS NOT MATERIALIZED (
           SELECT 1 FROM user_blocks ub
           WHERE ub.blocker_id = $3 AND ub.blocked_id = c.owner_id
       )
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $4::bool, $3::uuid))
       AND $5::text IS NOT NULL AND v.category = $5
 ), ch AS MATERIALIZED (
@@ -2566,7 +2572,7 @@ WITH cat_candidates AS NOT MATERIALIZED (
                 SELECT 1 FROM user_blocks ub
                 WHERE ub.blocker_id = $3 AND ub.blocked_id = c.owner_id
             )
-            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       )
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, $4::bool, $3::uuid))
     ORDER BY COALESCE(vc.views, 0) DESC, v.created_at DESC, v.id DESC
@@ -2741,6 +2747,7 @@ WITH page AS MATERIALIZED (
         WHERE cf.follower_id = $1
           AND v.privacy IN ('public', 'internal') AND v.state = 'published'
           AND NOT EXISTS (SELECT 1 FROM video_blocks b WHERE b.video_id = v.id)
+          AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = fc.owner_id AND NOT hu.is_active)
           AND NOT EXISTS (
               SELECT 1 FROM muted_accounts m
               WHERE m.muter_id = $1 AND m.muted_id = fc.owner_id
@@ -3209,7 +3216,7 @@ FROM (
           SELECT count(DISTINCT want) FROM unnest($8::text[]) AS want
       ))
       -- Unlisted owners (§16) are excluded from discovery; direct URLs still serve.
-      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.unlisted)
+      AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND (u.unlisted OR NOT u.is_active))
       -- Sensitive-content policy "hide" (instance-platform-info): flagged videos
       -- drop out of PUBLIC discovery only (owner/admin/direct reads unfiltered).
       -- A flagless row's answer is hide_sensitive itself (the function's first

@@ -14,7 +14,7 @@ WITH hidden AS MATERIALIZED (
     WHERE ub.blocker_id = sqlc.arg('viewer_id')::uuid
     UNION ALL
     SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-    WHERE u.unlisted
+    WHERE (u.unlisted OR NOT u.is_active)
 ), page AS MATERIALIZED (
     SELECT e.id, e.published_sort
     FROM (
@@ -93,7 +93,7 @@ WITH page AS MATERIALIZED (
           WHERE ub.blocker_id = sqlc.arg('viewer_id')::uuid
           UNION ALL
           SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-          WHERE u.unlisted
+          WHERE (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.arg('viewer_id')::uuid))
     ORDER BY by_views DESC, by_score DESC, by_date DESC, by_name ASC, v.created_at DESC, v.id DESC
@@ -147,7 +147,7 @@ SELECT count(*)::bigint FROM (
           WHERE ub.blocker_id = sqlc.arg('viewer_id')::uuid
           UNION ALL
           SELECT hc.id FROM users u JOIN channels hc ON hc.owner_id = u.id
-          WHERE u.unlisted
+          WHERE (u.unlisted OR NOT u.is_active)
       )
       AND NOT (v.is_sensitive AND vidra_sensitive_hidden(v.is_sensitive, v.sensitive_flags, sqlc.arg('hide_sensitive')::bool, sqlc.arg('viewer_id')::uuid))
     LIMIT sqlc.narg('stop_after')::bigint

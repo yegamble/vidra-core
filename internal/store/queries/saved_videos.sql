@@ -29,6 +29,7 @@ LEFT JOIN video_view_counts vc ON vc.video_id = v.id
 LEFT JOIN video_metadata vm ON vm.video_id = v.id
 WHERE s.user_id = sqlc.arg('user_id')
   AND v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active)
 ORDER BY s.created_at DESC, v.id DESC
 LIMIT sqlc.arg('result_limit') OFFSET sqlc.arg('result_offset');
 
@@ -41,4 +42,5 @@ FROM saved_videos s
 JOIN videos v ON v.id = s.video_id
 JOIN channels c ON c.id = v.channel_id
 WHERE s.user_id = sqlc.arg('user_id')
-  AND v.privacy = 'public' AND v.state = 'published';
+  AND v.privacy = 'public' AND v.state = 'published'
+  AND NOT EXISTS (SELECT 1 FROM users hu WHERE hu.id = c.owner_id AND NOT hu.is_active);

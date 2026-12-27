@@ -2044,9 +2044,11 @@ func (s *Server) visibleChannel(c *echo.Context) (sqlcgen.Channel, error) {
 	if err != nil {
 		return ch, err
 	}
-	// UserByID answers only for active accounts.
-	_, err = s.authsvc.UserByID(ctx, ch.OwnerID)
-	if ownerHidden(c, err != nil, ch.OwnerID) {
+	hidden, err := s.authsvc.AccountHidden(ctx, ch.OwnerID)
+	if err != nil {
+		return sqlcgen.Channel{}, err
+	}
+	if ownerHidden(c, hidden, ch.OwnerID) {
 		return sqlcgen.Channel{}, channel.ErrNotFound
 	}
 	return ch, nil

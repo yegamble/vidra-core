@@ -40,7 +40,16 @@ func TestHiddenOwnerDirectLinks(t *testing.T) {
 	liveID := created.LiveStream.ID
 	bobID := userIDByName(t, adminUsers(t, srv, "", admin).Users, "bob")
 
+	pl := sendJSONAuth(srv, http.MethodPost, "/api/v1/playlists", `{"title":"mix","visibility":"public"}`, bob)
+	var playlist struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(pl.Body.Bytes(), &playlist); err != nil || playlist.ID == "" {
+		t.Fatalf("create playlist = %d; body=%s", pl.Code, pl.Body.String())
+	}
+
 	paths := []string{
+		"/api/v1/playlists/" + playlist.ID,
 		"/api/v1/videos/" + vid,
 		"/api/v1/videos/" + vid + "/comments",
 		"/api/v1/videos/" + vid + "/embed-privacy",
