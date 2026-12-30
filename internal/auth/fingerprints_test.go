@@ -18,6 +18,8 @@ type fakeFingerprints struct {
 	err      error
 	backfill []sqlcgen.ListFingerprintBackfillRow
 	cutoff   time.Time
+	capped   int64
+	cleared  int
 }
 
 func (f *fakeFingerprints) RecordAccountFingerprints(_ context.Context, a sqlcgen.RecordAccountFingerprintsParams) error {
@@ -40,8 +42,14 @@ func (f *fakeFingerprints) PruneAccountFingerprints(_ context.Context, cutoff ti
 	f.cutoff = cutoff
 	return 0, nil
 }
-func (*fakeFingerprints) DeleteTracesOfDeletedAccounts(context.Context) error          { return nil }
-func (*fakeFingerprints) CapAccountFingerprints(context.Context, int64) (int64, error) { return 0, nil }
+func (f *fakeFingerprints) DeleteTracesOfDeletedAccounts(context.Context) error {
+	f.cleared++
+	return nil
+}
+func (f *fakeFingerprints) CapAccountFingerprints(_ context.Context, keep int64) (int64, error) {
+	f.capped = keep
+	return 0, nil
+}
 
 func fingerprintEnv(secret string) (*Service, *fakeFingerprints) {
 	f := &fakeFingerprints{rows: map[uuid.UUID]map[string]string{}}
@@ -159,5 +167,8 @@ func TestSweepBackfillMatchesLiveSignIns(t *testing.T) {
 	}
 	if want := now.Add(-90 * 24 * time.Hour); !f.cutoff.Equal(want) {
 		t.Errorf("cutoff = %v, want %v", f.cutoff, want)
+	}
+	if f.capped != fingerprintKeep || f.cleared != 1 {
+		t.Errorf("cap = %d, deleted-account cleanups = %d; the sweep must run both", f.capped, f.cleared)
 	}
 }

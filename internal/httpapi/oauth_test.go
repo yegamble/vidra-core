@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -445,7 +446,8 @@ func TestOAuthBeginValidation(t *testing.T) {
 }
 
 func TestOAuthFullFlowCreatesAccountAndSession(t *testing.T) {
-	env := newOAuthEnv(t)
+	fps := &captureFingerprints{}
+	env := newOAuthEnv(t, auth.WithFingerprints(fps, []byte("s")))
 	rec := env.completeFlow(t, map[string]any{
 		"sub": "sub-100", "email": "New.Person@example.com", "email_verified": true, "name": "New Person",
 	}, "/welcome")
@@ -459,6 +461,9 @@ func TestOAuthFullFlowCreatesAccountAndSession(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(rec.Header().Values("Set-Cookie"), ";"), deviceCookieName+"=") {
 		t.Error("callback must set the device cookie")
+	}
+	if len(fps.kinds) != 1 || !slices.Contains(fps.kinds[0], "device") {
+		t.Errorf("a new browser's provider sign-in recorded %v, want its device", fps.kinds)
 	}
 	// The single-use state cookie is cleared alongside.
 	for _, ck := range rec.Result().Cookies() {
