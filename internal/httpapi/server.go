@@ -1772,7 +1772,7 @@ func (s *Server) routes() {
 	}
 
 	if s.authsvc != nil {
-		authGroup := api.Group("/auth")
+		authGroup := api.Group("/auth", withClient)
 		// A stricter limiter throttles credential stuffing / token guessing on the
 		// sensitive endpoints, layered over the general per-IP limiter. Optional:
 		// when unset (e.g. unit tests), these behave like any other route.

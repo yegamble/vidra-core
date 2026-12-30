@@ -43,6 +43,14 @@ type AccountExport struct {
 	UpdatedAt     time.Time          `json:"updated_at"`
 }
 
+type AccountFingerprint struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Kind        string    `json:"kind"`
+	Digest      string    `json:"digest"`
+	FirstSeenAt time.Time `json:"first_seen_at"`
+	LastSeenAt  time.Time `json:"last_seen_at"`
+}
+
 type AccountSanction struct {
 	ID             uuid.UUID          `json:"id"`
 	UserID         uuid.UUID          `json:"user_id"`

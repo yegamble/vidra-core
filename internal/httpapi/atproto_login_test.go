@@ -295,6 +295,9 @@ func TestATProtoLoginFullFlow(t *testing.T) {
 	if session == nil {
 		t.Fatal("callback must set a live vidra_refresh session cookie")
 	}
+	if !strings.Contains(strings.Join(cb.Header().Values("Set-Cookie"), ";"), deviceCookieName+"=") {
+		t.Error("callback must set the device cookie")
+	}
 	// The single-use state cookie is cleared alongside.
 	for _, ck := range cb.Result().Cookies() {
 		if ck.Name == atprotoStateCookieName && ck.MaxAge >= 0 {
