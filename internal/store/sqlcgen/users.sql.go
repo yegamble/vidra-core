@@ -93,6 +93,8 @@ WITH cleared AS (
     DELETE FROM user_known_devices WHERE user_id = $3
 ), networks AS (
     DELETE FROM login_throttles WHERE user_id = $3
+), links AS (
+    DELETE FROM account_link_reviews WHERE user_low = $3 OR user_high = $3
 )
 UPDATE users
 SET username      = $1,
@@ -125,7 +127,8 @@ type AnonymizeDeletedUserParams struct {
 // it for the reason above and one more: those rows keep a suspended account out,
 // so they may only go once it can no longer sign in, and a separate step after
 // this one could never be retried. So do the devices, networks and fingerprints
-// its sign-ins left (0175, 0222): the kept row means no cascade removes them.
+// its sign-ins left (0175, 0222), and what staff decided it was linked to (0223):
+// the kept row means no cascade removes them.
 func (q *Queries) AnonymizeDeletedUser(ctx context.Context, arg AnonymizeDeletedUserParams) (int64, error) {
 	result, err := q.db.Exec(ctx, anonymizeDeletedUser, arg.Username, arg.Email, arg.ID)
 	if err != nil {

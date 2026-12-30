@@ -2527,6 +2527,11 @@ func (s *Server) routes() {
 		api.GET("/admin/users/:id/sanctions", s.handleListSanctions, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.POST("/admin/users/:id/sanctions", s.handleCreateSanction, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.DELETE("/admin/users/:id/suspension", s.handleLiftSuspension, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		// Accounts that seem to belong to the same person (0222), and what staff
+		// decided about each pair (0223). Same moderator rule, for both accounts.
+		api.GET("/admin/users/:id/investigation", s.handleInvestigateAccount, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.PUT("/admin/users/:id/links/:otherId", s.handleReviewAccountLink, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		api.DELETE("/admin/users/:id/links/:otherId", s.handleClearAccountLinkReview, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		// The account holder's own record, and appeals against it (0220).
 		api.GET("/me/sanctions", s.handleListMySanctions, s.requireAuth)
 		api.POST("/me/sanctions/:id/acknowledge", s.handleAcknowledgeWarning, s.requireAuth)

@@ -90,3 +90,23 @@ func (f *fakeRepo) ListStaffMessages(context.Context, uuid.UUID) ([]sqlcgen.List
 func (f *fakeRepo) MarkStaffMessagesRead(context.Context, sqlcgen.MarkStaffMessagesReadParams) (int64, error) {
 	return 0, nil
 }
+
+func (f *fakeRepo) ListKnownDevices(context.Context, uuid.UUID) ([]sqlcgen.ListKnownDevicesRow, error) {
+	return nil, nil
+}
+
+func (f *fakeRepo) CountAccountFingerprints(context.Context, sqlcgen.CountAccountFingerprintsParams) (sqlcgen.CountAccountFingerprintsRow, error) {
+	return sqlcgen.CountAccountFingerprintsRow{}, nil
+}
+
+func (f *fakeRepo) ListLinkedAccounts(context.Context, sqlcgen.ListLinkedAccountsParams) ([]sqlcgen.ListLinkedAccountsRow, error) {
+	return nil, nil
+}
+
+func (f *fakeRepo) ReviewAccountLink(context.Context, sqlcgen.ReviewAccountLinkParams) (int64, error) {
+	return 1, nil
+}
+
+func (f *fakeRepo) ClearAccountLinkReview(context.Context, sqlcgen.ClearAccountLinkReviewParams) error {
+	return nil
+}

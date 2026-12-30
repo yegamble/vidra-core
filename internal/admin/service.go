@@ -120,6 +120,12 @@ type Repository interface {
 	CountAccountAppeals(ctx context.Context, arg sqlcgen.CountAccountAppealsParams) (int64, error)
 	GetAccountAppeal(ctx context.Context, id uuid.UUID) (sqlcgen.GetAccountAppealRow, error)
 	DecideAccountAppeal(ctx context.Context, arg sqlcgen.DecideAccountAppealParams) (int64, error)
+	// Accounts that look linked (0222, 0223); see investigation.go.
+	ListKnownDevices(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListKnownDevicesRow, error)
+	CountAccountFingerprints(ctx context.Context, arg sqlcgen.CountAccountFingerprintsParams) (sqlcgen.CountAccountFingerprintsRow, error)
+	ListLinkedAccounts(ctx context.Context, arg sqlcgen.ListLinkedAccountsParams) ([]sqlcgen.ListLinkedAccountsRow, error)
+	ReviewAccountLink(ctx context.Context, arg sqlcgen.ReviewAccountLinkParams) (int64, error)
+	ClearAccountLinkReview(ctx context.Context, arg sqlcgen.ClearAccountLinkReviewParams) error
 	// Per-user rolling-24h upload quota override (user_daily_quotas) and the
 	// ledger it is measured against.
 	GetUserDailyQuota(ctx context.Context, userID uuid.UUID) (int64, error)

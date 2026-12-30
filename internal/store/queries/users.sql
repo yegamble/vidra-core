@@ -248,7 +248,8 @@ RETURNING id, username, email, password_hash, role, email_verified, is_active, c
 -- it for the reason above and one more: those rows keep a suspended account out,
 -- so they may only go once it can no longer sign in, and a separate step after
 -- this one could never be retried. So do the devices, networks and fingerprints
--- its sign-ins left (0175, 0222): the kept row means no cascade removes them.
+-- its sign-ins left (0175, 0222), and what staff decided it was linked to (0223):
+-- the kept row means no cascade removes them.
 WITH cleared AS (
     DELETE FROM user_self_deactivations WHERE user_id = sqlc.arg('id')
 ), sanctions AS (
@@ -259,6 +260,8 @@ WITH cleared AS (
     DELETE FROM user_known_devices WHERE user_id = sqlc.arg('id')
 ), networks AS (
     DELETE FROM login_throttles WHERE user_id = sqlc.arg('id')
+), links AS (
+    DELETE FROM account_link_reviews WHERE user_low = sqlc.arg('id') OR user_high = sqlc.arg('id')
 )
 UPDATE users
 SET username      = sqlc.arg('username'),

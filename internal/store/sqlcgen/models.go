@@ -51,6 +51,14 @@ type AccountFingerprint struct {
 	LastSeenAt  time.Time `json:"last_seen_at"`
 }
 
+type AccountLinkReview struct {
+	UserLow   uuid.UUID   `json:"user_low"`
+	UserHigh  uuid.UUID   `json:"user_high"`
+	Verdict   string      `json:"verdict"`
+	DecidedBy pgtype.UUID `json:"decided_by"`
+	DecidedAt time.Time   `json:"decided_at"`
+}
+
 type AccountSanction struct {
 	ID             uuid.UUID          `json:"id"`
 	UserID         uuid.UUID          `json:"user_id"`
