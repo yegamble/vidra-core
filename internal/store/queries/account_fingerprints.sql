@@ -14,28 +14,31 @@ SET last_seen_at = EXCLUDED.last_seen_at
 WHERE account_fingerprints.last_seen_at < EXCLUDED.last_seen_at - interval '1 hour';
 
 -- name: ListFingerprintBackfill :many
--- What is already remembered about closed accounts that have no fingerprint: they
+-- What is already remembered about accounts staff closed that have no fingerprint: they
 -- cannot sign in, so nothing else would ever record one. source is a device hash
 -- (0175) or the coarse network of a past successful sign-in.
 SELECT u.id AS user_id, 'device'::text AS kind, d.device_hash AS source, d.first_seen_at, d.last_seen_at
 FROM users u JOIN user_known_devices d ON d.user_id = u.id
 WHERE NOT u.is_active AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM user_self_deactivations o WHERE o.user_id = u.id)
   AND NOT EXISTS (SELECT 1 FROM account_fingerprints f WHERE f.user_id = u.id)
 UNION ALL
 SELECT u.id, 'network'::text, substring(t.scope FROM 4), t.window_start, t.window_start
 FROM users u JOIN login_throttles t ON t.user_id = u.id AND t.scope LIKE 'ok:ip:%' AND t.scope <> 'ok:ip:unknown'
 WHERE NOT u.is_active AND u.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM user_self_deactivations o WHERE o.user_id = u.id)
   AND NOT EXISTS (SELECT 1 FROM account_fingerprints f WHERE f.user_id = u.id);
 
 -- name: PruneAccountFingerprints :execrows
--- Retention. Closed and suspended accounts keep theirs, a deleted one never does,
+-- Retention. Accounts staff closed or suspended keep theirs; one its owner
+-- closed ages out like any other, a deleted one never keeps any,
 -- and an account keeps only its newest @keep of each kind.
 DELETE FROM account_fingerprints f
 USING users u
 WHERE u.id = f.user_id
   AND (u.deleted_at IS NOT NULL
        OR (f.last_seen_at < sqlc.arg('cutoff')::timestamptz
-           AND u.is_active
+           AND (u.is_active OR EXISTS (SELECT 1 FROM user_self_deactivations o WHERE o.user_id = u.id))
            AND NOT EXISTS (SELECT 1 FROM account_sanctions s
                            WHERE s.user_id = u.id AND s.kind = 'suspension' AND s.lifted_at IS NULL))
        OR (f.user_id, f.kind, f.digest) IN (

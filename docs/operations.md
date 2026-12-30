@@ -1515,7 +1515,7 @@ session is created or refreshed. The key derives from `JWT_SECRET`, so rotating
 it makes everything stored before unmatchable.
 
 **Retention.** An hourly leader-elected worker deletes a row 90 days after it was
-last seen, except while the account is closed or suspended. Deleting an account
+last seen, except while the account is suspended or was closed by staff. Deleting an account
 deletes its rows.
 
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the

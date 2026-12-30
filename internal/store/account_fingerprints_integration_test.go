@@ -13,8 +13,8 @@ import (
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
 
-// Fingerprints (0222) go after 90 days, except on a closed or suspended account,
-// and always go when the account is deleted.
+// Fingerprints (0222) go after 90 days, except on an account
+// staff closed or suspended, and always go when the account is deleted.
 func TestAccountFingerprintRetention(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -61,12 +61,15 @@ func TestAccountFingerprintRetention(t *testing.T) {
 		t.Cleanup(func() { _, _ = st.Pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, id) })
 		return id
 	}
-	open, closed, suspended, lifted := seed(true), seed(false), seed(true), seed(true)
+	open, closed, suspended, lifted, own := seed(true), seed(false), seed(true), seed(true), seed(true)
+	if _, err := q.SelfDeactivateUser(ctx, own); err != nil {
+		t.Fatalf("self-deactivate: %v", err)
+	}
 	for _, id := range []uuid.UUID{suspended, lifted} {
 		exec(`INSERT INTO account_sanctions (user_id, kind, reason, ends_at) VALUES ($1, 'suspension', 'r', now() + interval '1 day')`, id)
 	}
 	exec(`UPDATE account_sanctions SET lifted_at = now() WHERE user_id = $1`, lifted)
-	for _, id := range []uuid.UUID{open, closed, suspended, lifted} {
+	for _, id := range []uuid.UUID{open, closed, suspended, lifted, own} {
 		record(id, old, digest("a"), digest("b"))
 	}
 	record(open, now, digest("a")) // seen again: this one stays
@@ -80,7 +83,7 @@ func TestAccountFingerprintRetention(t *testing.T) {
 	for name, c := range map[string]struct {
 		id   uuid.UUID
 		want int
-	}{"open": {open, 1}, "closed": {closed, 2}, "suspended": {suspended, 2}, "lifted": {lifted, 0}} {
+	}{"open": {open, 1}, "closed": {closed, 2}, "suspended": {suspended, 2}, "lifted": {lifted, 0}, "closed by its owner": {own, 0}} {
 		if got := count(c.id); got != c.want {
 			t.Errorf("%s account keeps %d, want %d", name, got, c.want)
 		}
@@ -101,7 +104,7 @@ func TestAccountFingerprintRetention(t *testing.T) {
 
 	// Backfill offers only closed accounts that have none.
 	bare := seed(false)
-	for _, id := range []uuid.UUID{bare, open, closed} {
+	for _, id := range []uuid.UUID{bare, open, closed, own} {
 		exec(`INSERT INTO user_known_devices (user_id, device_hash, label) VALUES ($1, 'hash', 'l')`, id)
 		exec(`INSERT INTO login_throttles (user_id, scope, fail_count, window_start) VALUES ($1, 'ok:ip:203.0.113.0/24', 0, now()), ($1, 'ip:198.51.100.0/24', 3, now())`, id)
 	}
@@ -111,7 +114,7 @@ func TestAccountFingerprintRetention(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, r := range rows {
-		if r.UserID == open || r.UserID == closed {
+		if r.UserID == open || r.UserID == closed || r.UserID == own {
 			t.Errorf("backfill offered %v", r)
 		}
 		if r.UserID == bare {

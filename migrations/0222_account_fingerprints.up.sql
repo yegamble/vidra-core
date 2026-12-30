@@ -7,7 +7,7 @@
 -- (address, and the coarser network it is in, both shared by many people).
 --
 -- A row is deleted 90 days after it was last seen, except while the account is
--- closed or suspended: those are the accounts a new one is compared with.
+-- closed by staff or suspended: those are the accounts a new one is compared with.
 CREATE TABLE account_fingerprints (
     user_id       UUID        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     kind          TEXT        NOT NULL CHECK (kind IN ('device', 'address', 'network')),
