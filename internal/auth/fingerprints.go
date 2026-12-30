@@ -20,7 +20,8 @@ import (
 // covered by one call, and a failure never fails the sign-in.
 //
 // They are evidence for a person to weigh, not a verdict: an address or network
-// is shared by households, offices, mobile carriers and VPNs.
+// is shared by households, offices, mobile carriers and VPNs. A missing match says
+// nothing either: the cookie is the client's to clear or change.
 const (
 	fingerprintDevice  = "device"
 	fingerprintAddress = "address"
@@ -38,8 +39,10 @@ const (
 // satisfies it; without one nothing is recorded.
 type FingerprintStore interface {
 	RecordAccountFingerprints(ctx context.Context, arg sqlcgen.RecordAccountFingerprintsParams) error
-	ListFingerprintBackfill(ctx context.Context) ([]sqlcgen.ListFingerprintBackfillRow, error)
-	PruneAccountFingerprints(ctx context.Context, arg sqlcgen.PruneAccountFingerprintsParams) (int64, error)
+	ListFingerprintBackfill(ctx context.Context, retentionSeconds float64) ([]sqlcgen.ListFingerprintBackfillRow, error)
+	PruneAccountFingerprints(ctx context.Context, cutoff time.Time) (int64, error)
+	CapAccountFingerprints(ctx context.Context, keep int64) (int64, error)
+	DeleteTracesOfDeletedAccounts(ctx context.Context) error
 }
 
 // WithFingerprints enables recording, keyed from the server secret. An empty
@@ -72,11 +75,9 @@ func (s *Service) recordFingerprints(ctx context.Context, userID uuid.UUID, user
 	if tok, _ := ctx.Value(deviceTokenKey{}).(string); tok != "" {
 		c.deviceToken = tok
 	}
-	arg := sqlcgen.RecordAccountFingerprintsParams{UserID: userID, FirstSeenAt: s.now(), LastSeenAt: s.now()}
-	add := func(kind, source string) {
-		arg.Kinds = append(arg.Kinds, kind)
-		arg.Digests = append(arg.Digests, s.fingerprint(kind, source))
-	}
+	arg := sqlcgen.RecordAccountFingerprintsParams{UserID: userID}
+	now := s.now()
+	add := func(kind, source string) { s.addFingerprint(&arg, kind, source, now, now) }
 	if c.deviceToken != "" {
 		browser, os := uaLabel(userAgent)
 		add(fingerprintDevice, deviceHash(c.deviceToken, browser, os))
@@ -90,8 +91,11 @@ func (s *Service) recordFingerprints(ctx context.Context, userID uuid.UUID, user
 	}
 }
 
-func (s *Service) fingerprint(kind, source string) string {
-	return s.fingerprintKey.Lasting(kind + ":" + source)
+func (s *Service) addFingerprint(arg *sqlcgen.RecordAccountFingerprintsParams, kind, source string, first, last time.Time) {
+	arg.Kinds = append(arg.Kinds, kind)
+	arg.Digests = append(arg.Digests, s.fingerprintKey.Lasting(kind+":"+source))
+	arg.FirstSeen = append(arg.FirstSeen, first)
+	arg.LastSeen = append(arg.LastSeen, last)
 }
 
 // publicAddress normalises an address for comparison. IPv6 is reduced to its /64,
@@ -118,25 +122,52 @@ func publicAddress(raw string) (string, bool) {
 // carrierNAT (RFC 6598) is private in practice, though IsPrivate says otherwise.
 var carrierNAT = netip.MustParsePrefix("100.64.0.0/10")
 
-// SweepFingerprints fills in closed accounts from what sign-ins already
-// remembered about them, then applies the retention. Returns rows removed.
+// SweepFingerprints fills in accounts staff closed from what sign-ins already
+// remembered about them, then applies the retention and the per-account cap.
+// Returns rows removed. The retention comes first so a slow cap cannot delay it.
 func (s *Service) SweepFingerprints(ctx context.Context) (int64, error) {
 	if s.fingerprintStore == nil {
 		return 0, nil
 	}
-	rows, err := s.fingerprintStore.ListFingerprintBackfill(ctx)
+	rows, err := s.fingerprintStore.ListFingerprintBackfill(ctx, fingerprintRetention.Seconds())
 	if err != nil {
 		return 0, err
 	}
-	for _, r := range rows {
-		if err := s.fingerprintStore.RecordAccountFingerprints(ctx, sqlcgen.RecordAccountFingerprintsParams{
-			UserID: r.UserID, Kinds: []string{r.Kind}, Digests: []string{s.fingerprint(r.Kind, r.Source)},
-			FirstSeenAt: r.FirstSeenAt, LastSeenAt: r.LastSeenAt,
-		}); err != nil {
+	// One write per account: a half-written account would not be offered again.
+	for len(rows) > 0 {
+		arg := sqlcgen.RecordAccountFingerprintsParams{UserID: rows[0].UserID}
+		for len(rows) > 0 && rows[0].UserID == arg.UserID {
+			r := rows[0]
+			rows = rows[1:]
+			if r.Kind == fingerprintNetwork && !publicNetwork(r.Source) {
+				continue
+			}
+			s.addFingerprint(&arg, r.Kind, r.Source, r.FirstSeenAt, r.LastSeenAt)
+		}
+		if len(arg.Kinds) == 0 {
+			continue
+		}
+		if err := s.fingerprintStore.RecordAccountFingerprints(ctx, arg); err != nil {
 			return 0, err
 		}
 	}
-	return s.fingerprintStore.PruneAccountFingerprints(ctx, sqlcgen.PruneAccountFingerprintsParams{
-		Cutoff: s.now().Add(-fingerprintRetention), Keep: fingerprintKeep,
-	})
+	expired, err := s.fingerprintStore.PruneAccountFingerprints(ctx, s.now().Add(-fingerprintRetention))
+	if err != nil {
+		return 0, err
+	}
+	if err := s.fingerprintStore.DeleteTracesOfDeletedAccounts(ctx); err != nil {
+		return expired, err
+	}
+	excess, err := s.fingerprintStore.CapAccountFingerprints(ctx, fingerprintKeep)
+	return expired + excess, err
+}
+
+// publicNetwork reports whether an ipScope value names a public network.
+func publicNetwork(scope string) bool {
+	p, err := netip.ParsePrefix(strings.TrimPrefix(scope, "ip:"))
+	if err != nil {
+		return false
+	}
+	_, ok := publicAddress(p.Addr().String())
+	return ok
 }

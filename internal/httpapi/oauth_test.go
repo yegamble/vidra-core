@@ -457,6 +457,9 @@ func TestOAuthFullFlowCreatesAccountAndSession(t *testing.T) {
 	if session == nil {
 		t.Fatal("callback must set the vidra_refresh session cookie")
 	}
+	if !strings.Contains(strings.Join(rec.Header().Values("Set-Cookie"), ";"), deviceCookieName+"=") {
+		t.Error("callback must set the device cookie")
+	}
 	// The single-use state cookie is cleared alongside.
 	for _, ck := range rec.Result().Cookies() {
 		if ck.Name == oauthStateCookieName && ck.MaxAge >= 0 {

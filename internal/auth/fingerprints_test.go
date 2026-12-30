@@ -17,7 +17,7 @@ type fakeFingerprints struct {
 	calls    int
 	err      error
 	backfill []sqlcgen.ListFingerprintBackfillRow
-	pruned   sqlcgen.PruneAccountFingerprintsParams
+	cutoff   time.Time
 }
 
 func (f *fakeFingerprints) RecordAccountFingerprints(_ context.Context, a sqlcgen.RecordAccountFingerprintsParams) error {
@@ -33,13 +33,15 @@ func (f *fakeFingerprints) RecordAccountFingerprints(_ context.Context, a sqlcge
 	}
 	return nil
 }
-func (f *fakeFingerprints) ListFingerprintBackfill(context.Context) ([]sqlcgen.ListFingerprintBackfillRow, error) {
+func (f *fakeFingerprints) ListFingerprintBackfill(context.Context, float64) ([]sqlcgen.ListFingerprintBackfillRow, error) {
 	return f.backfill, nil
 }
-func (f *fakeFingerprints) PruneAccountFingerprints(_ context.Context, a sqlcgen.PruneAccountFingerprintsParams) (int64, error) {
-	f.pruned = a
+func (f *fakeFingerprints) PruneAccountFingerprints(_ context.Context, cutoff time.Time) (int64, error) {
+	f.cutoff = cutoff
 	return 0, nil
 }
+func (*fakeFingerprints) DeleteTracesOfDeletedAccounts(context.Context) error          { return nil }
+func (*fakeFingerprints) CapAccountFingerprints(context.Context, int64) (int64, error) { return 0, nil }
 
 func fingerprintEnv(secret string) (*Service, *fakeFingerprints) {
 	f := &fakeFingerprints{rows: map[uuid.UUID]map[string]string{}}
@@ -140,16 +142,22 @@ func TestSweepBackfillMatchesLiveSignIns(t *testing.T) {
 	f.backfill = []sqlcgen.ListFingerprintBackfillRow{
 		{UserID: closed, Kind: fingerprintDevice, Source: deviceHash("tok", browser, os)},
 		{UserID: closed, Kind: fingerprintNetwork, Source: strings.TrimPrefix(okScope(ipScope("203.0.113.7")), "ok:")},
+		{UserID: uuid.New(), Kind: fingerprintNetwork, Source: "ip:172.18.0.0/24"},
+		{UserID: uuid.New(), Kind: fingerprintNetwork, Source: "ip:unknown"},
 	}
+	calls := f.calls
 	if _, err := svc.SweepFingerprints(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+	if f.calls != calls+1 {
+		t.Errorf("writes = %d, want one for the closed account and none for a private or unknown network", f.calls-calls)
 	}
 	for _, k := range []string{fingerprintDevice, fingerprintNetwork} {
 		if f.rows[closed][k] != f.rows[live][k] {
 			t.Errorf("%s: backfilled value does not match a live one", k)
 		}
 	}
-	if want := now.Add(-90 * 24 * time.Hour); !f.pruned.Cutoff.Equal(want) {
-		t.Errorf("cutoff = %v, want %v", f.pruned.Cutoff, want)
+	if want := now.Add(-90 * 24 * time.Hour); !f.cutoff.Equal(want) {
+		t.Errorf("cutoff = %v, want %v", f.cutoff, want)
 	}
 }

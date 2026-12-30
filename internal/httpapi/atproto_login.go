@@ -250,6 +250,7 @@ func (s *Server) handleATProtoLoginCallback(c *echo.Context) error {
 		return s.finishATProtoLink(c, returnTo, uid, outcome, lerr, "oauth_error")
 	}
 
+	deviceTok := s.withDevice(c)
 	sess, err := s.atprotologinsvc.ResolveVerified(c.Request().Context(), p.ATProtoState, did, c.Request().UserAgent())
 	if err != nil {
 		switch {
@@ -302,6 +303,7 @@ func (s *Server) handleATProtoLoginCallback(c *echo.Context) error {
 	// vidra_refresh cookie and the SPA obtains its access token via
 	// POST /auth/refresh (credentials included).
 	s.setRefreshCookie(c, sess.Tokens.RefreshToken)
+	s.setDeviceCookie(c, deviceTok)
 	return atprotoLoginSuccessRedirect(c, returnTo)
 }
 

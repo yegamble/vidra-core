@@ -292,6 +292,7 @@ func (s *Server) handleOAuthCallback(c *echo.Context) error {
 
 	as.TermsAccepted = st.TermsAccepted
 	as.AgeAttested = st.AgeAttested
+	deviceTok := s.withDevice(c)
 	sess, err := s.oauthsvc.ResolveAssertion(c.Request().Context(), as, c.Request().UserAgent())
 	if err != nil {
 		switch {
@@ -363,6 +364,7 @@ func (s *Server) handleOAuthCallback(c *echo.Context) error {
 	// the httpOnly vidra_refresh cookie and the SPA obtains its access token
 	// via POST /auth/refresh (credentials included).
 	s.setRefreshCookie(c, sess.Tokens.RefreshToken)
+	s.setDeviceCookie(c, deviceTok)
 	return c.Redirect(http.StatusFound, returnTo)
 }
 

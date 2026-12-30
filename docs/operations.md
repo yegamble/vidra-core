@@ -1516,7 +1516,8 @@ it makes everything stored before unmatchable.
 
 **Retention.** An hourly leader-elected worker deletes a row 90 days after it was
 last seen, except while the account is suspended or was closed by staff. Deleting an account
-deletes its rows.
+deletes its rows. An account staff closed before fingerprints existed is filled in
+from the devices and sign-in networks already remembered about it.
 
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
 proxy's own public address for every visitor, and unrelated accounts would share
