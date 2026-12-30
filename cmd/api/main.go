@@ -509,7 +509,8 @@ func run() error {
 		})
 	}
 	var authOpts []auth.Option
-	authOpts = append(authOpts, auth.WithLoginLockStore(db.Queries()), auth.WithDeviceStore(db.Queries()))
+	authOpts = append(authOpts, auth.WithLoginLockStore(db.Queries()), auth.WithDeviceStore(db.Queries()),
+		auth.WithFingerprints(db.Queries(), []byte(cfg.JWTSecret)))
 	if len(cfg.TrustedProxyCIDRs) == 0 {
 		// Per-network lockout needs the real client address. Behind a CDN/proxy outside
 		// the built-in trusted ranges every visitor shares the edge's, so a prefix
@@ -3160,6 +3161,7 @@ func run() error {
 		workerCtx, workerCancel := context.WithCancel(context.Background())
 		defer workerCancel()
 		go runOperationalJobRetentionWorker(workerCtx, logger, jobStatusSvc, cronLeader)
+		go runFingerprintSweepWorker(workerCtx, logger, authsvc, cronLeader)
 		go runSuspensionExpiryWorker(workerCtx, logger, adminsvc, cronLeader, ipfsMirror.EnqueueUserReeval)
 		logger.Info("operational job retention worker started")
 	}
@@ -4520,6 +4522,21 @@ func runSuspensionExpiryWorker(ctx context.Context, logger *slog.Logger, svc *ad
 					}
 				}
 				return len(ids), err
+			},
+		}},
+	}.Run(ctx, logger)
+}
+
+// runFingerprintSweepWorker applies the account-fingerprint retention hourly.
+func runFingerprintSweepWorker(ctx context.Context, logger *slog.Logger, svc *auth.Service, leader *leaderlock.Elector) {
+	jobloop.Loop{
+		Interval: time.Hour,
+		Leader:   leader,
+		Passes: []jobloop.Pass{{
+			FailMsg: "account fingerprint sweep failed",
+			Run: func(ctx context.Context, _ time.Time) (int, error) {
+				n, err := svc.SweepFingerprints(ctx)
+				return int(n), err
 			},
 		}},
 	}.Run(ctx, logger)

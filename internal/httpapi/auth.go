@@ -434,6 +434,7 @@ func (s *Server) handleRegister(c *echo.Context) error {
 		return c.JSON(http.StatusAccepted, map[string]string{"status": "verification_pending"})
 	}
 
+	deviceTok := s.withDevice(c)
 	user, tokens, err := s.authsvc.Register(c.Request().Context(), regInput, c.Request().UserAgent())
 	if err != nil {
 		if errors.Is(err, auth.ErrTermsRequired) {
@@ -455,6 +456,7 @@ func (s *Server) handleRegister(c *echo.Context) error {
 	}
 	s.invalidateUserCount()
 	s.audit(c, observability.ActionRegister, observability.ResultSuccess, user.ID.String(), "")
+	s.setDeviceCookie(c, deviceTok)
 	cookieMode := in.CookieMode || refreshCookieToken(c) != ""
 	return s.authResponse(http.StatusCreated, c, user, tokens, cookieMode)
 }

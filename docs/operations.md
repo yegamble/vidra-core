@@ -1502,6 +1502,26 @@ normal public catalogue it is 0 and the session ids are client-asserted. And
 iOS) permanently: the browser picks the variant itself and exposes no hook, so
 zero bitrate switches there is a capability gap, not flawless adaptive streaming.
 
+## Account fingerprints
+
+So staff can recognise someone returning after a ban, core remembers which
+device, address and network each account's sessions came from
+(`account_fingerprints`). Nothing acts on it automatically.
+
+**What is stored.** Three keyed digests, never an address, cookie or User-Agent:
+the device (the `vidra_device` cookie with the browser and OS), the address (for
+IPv6, its /64) and the network (IPv4 /24, IPv6 /48). They are written when a
+session is created or refreshed. The key derives from `JWT_SECRET`, so rotating
+it makes everything stored before unmatchable.
+
+**Retention.** An hourly leader-elected worker deletes a row 90 days after it was
+last seen, except while the account is closed or suspended. Deleting an account
+deletes its rows.
+
+**Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
+proxy's own public address for every visitor, and unrelated accounts would share
+one. Private addresses are never recorded.
+
 ## IPFS mirror (pinset) — a distribution surface, not a backup
 
 To keep full pins off the application disk, point `IPFS_API_URL` at a dedicated remote Kubo RPC endpoint. The worker streams objects from the configured storage backend (including S3) into the node. The node stores the pin. Set `IPFS_GATEWAY_URL` to the visitor-facing gateway. Configure Kubo's [API authorizations](https://github.com/ipfs/kubo/blob/v0.43.1/docs/config.md#apiauthorizations) and put its bearer token in `IPFS_RPC_TOKEN` on the application and worker. Supply a different credential in `IPFS_PRIVATE_RPC_TOKEN` for a dedicated private swarm. Authenticated RPC requires HTTPS and rejects redirects. Keep RPC access limited to your workers and API hosts. Gateway requests from browsers never carry the RPC credential.

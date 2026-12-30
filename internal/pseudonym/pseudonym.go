@@ -68,3 +68,20 @@ func (d *Digester) Of(now time.Time, principal string) string {
 	mac.Write([]byte(principal))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// Lasting returns the same pseudonym for a principal on every day. It gives up
+// property 3 above, so use it only where recognising someone over time IS the
+// purpose, under its own domain, with a retention limit on whatever stores it.
+func (d *Digester) Lasting(principal string) string {
+	if d == nil {
+		return ""
+	}
+	if principal = strings.TrimSpace(principal); principal == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, d.key)
+	// No date starts with "lasting", so this can never equal an Of value.
+	mac.Write([]byte("lasting|"))
+	mac.Write([]byte(principal))
+	return hex.EncodeToString(mac.Sum(nil))
+}

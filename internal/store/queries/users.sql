@@ -247,11 +247,18 @@ RETURNING id, username, email, password_hash, role, email_verified, is_active, c
 -- marker is never what keeps a tombstone shut. The enforcement history goes with
 -- it for the reason above and one more: those rows keep a suspended account out,
 -- so they may only go once it can no longer sign in, and a separate step after
--- this one could never be retried.
+-- this one could never be retried. So do the devices, networks and fingerprints
+-- its sign-ins left (0175, 0222): the kept row means no cascade removes them.
 WITH cleared AS (
     DELETE FROM user_self_deactivations WHERE user_id = sqlc.arg('id')
 ), sanctions AS (
     DELETE FROM account_sanctions WHERE user_id = sqlc.arg('id')
+), fingerprints AS (
+    DELETE FROM account_fingerprints WHERE user_id = sqlc.arg('id')
+), devices AS (
+    DELETE FROM user_known_devices WHERE user_id = sqlc.arg('id')
+), networks AS (
+    DELETE FROM login_throttles WHERE user_id = sqlc.arg('id')
 )
 UPDATE users
 SET username      = sqlc.arg('username'),

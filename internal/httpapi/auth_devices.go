@@ -39,6 +39,20 @@ func (s *Server) withDevice(c *echo.Context) string {
 	return tok
 }
 
+// withClient hands the caller's address and existing device cookie to the auth
+// service, which keeps only keyed digests of them (see auth/fingerprints.go).
+func withClient(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		tok := ""
+		if ck, err := c.Cookie(deviceCookieName); err == nil && ck != nil {
+			tok = strings.TrimSpace(ck.Value)
+		}
+		req := c.Request()
+		c.SetRequest(req.WithContext(auth.WithClient(req.Context(), c.RealIP(), tok)))
+		return next(c)
+	}
+}
+
 func (s *Server) setDeviceCookie(c *echo.Context, tok string) {
 	if tok != "" {
 		s.writeStateCookie(c, deviceCookieName, refreshCookiePath, tok, deviceCookieTTL)

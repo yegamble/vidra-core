@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/pgconv"
+	"github.com/vidra/vidra-core/internal/pseudonym"
 	"github.com/vidra/vidra-core/internal/secretbox"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -291,6 +292,10 @@ type Service struct {
 	// deviceStore backs new-device recognition and notices (devices.go);
 	// nil = off.
 	deviceStore DeviceStore
+	// fingerprintStore and fingerprintKey record account fingerprints
+	// (fingerprints.go); both nil disables them.
+	fingerprintStore FingerprintStore
+	fingerprintKey   *pseudonym.Digester
 	// async runs background sends; nil = a goroutine (tests set it inline).
 	async func(func())
 
@@ -488,6 +493,7 @@ func (s *Service) issueTokensForSession(ctx context.Context, user sqlcgen.User, 
 	if err != nil {
 		return Tokens{}, uuid.Nil, err
 	}
+	s.recordFingerprints(ctx, user.ID, userAgent)
 	return Tokens{AccessToken: access, RefreshToken: raw}, sess.ID, nil
 }
 

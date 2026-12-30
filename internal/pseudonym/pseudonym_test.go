@@ -61,3 +61,26 @@ func TestDegradesToEmpty(t *testing.T) {
 		t.Errorf("blank principal produced %q, want empty", got)
 	}
 }
+
+// TestLasting: the durable form is stable and keyed, is not joinable with the
+// day-scoped one, and degrades to empty like it.
+func TestLasting(t *testing.T) {
+	d := New(secretA, domainA)
+	got := d.Lasting("ip:203.0.113.7")
+	if got == "" || got != New(secretA, domainA).Lasting("ip:203.0.113.7") {
+		t.Fatalf("Lasting = %q, want a stable value", got)
+	}
+	for name, other := range map[string]string{
+		"another secret":    New([]byte("another"), domainA).Lasting("ip:203.0.113.7"),
+		"another domain":    New(secretA, domainB).Lasting("ip:203.0.113.7"),
+		"the day-scoped Of": d.Of(day, "ip:203.0.113.7"),
+	} {
+		if got == other {
+			t.Errorf("Lasting equals %s", name)
+		}
+	}
+	var nilD *Digester
+	if nilD.Lasting("x") != "" || d.Lasting(" ") != "" {
+		t.Error("a missing key or blank principal must yield no value")
+	}
+}
