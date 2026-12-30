@@ -157,3 +157,32 @@ func (f *authFakeRepo) GetBanInForce(ctx context.Context, id uuid.UUID) (sqlcgen
 	}
 	return row, nil
 }
+
+func (f *authFakeRepo) ListStaffMessages(_ context.Context, id uuid.UUID) ([]sqlcgen.ListStaffMessagesRow, error) {
+	var out []sqlcgen.ListStaffMessagesRow
+	for i := len(f.sanctions) - 1; i >= 0; i-- {
+		if s := f.sanctions[i]; s.UserID == id && s.SentAt.Valid {
+			out = append(out, sqlcgen.ListStaffMessagesRow{ID: s.ID, Body: s.InternalNote, SentAt: s.SentAt, ReadAt: s.AcknowledgedAt})
+		}
+	}
+	return out, nil
+}
+
+func (f *authFakeRepo) MarkStaffMessagesRead(_ context.Context, a sqlcgen.MarkStaffMessagesReadParams) (int64, error) {
+	seen := f.sanctionByID(a.ID)
+	if seen == nil || seen.UserID != a.UserID || !seen.SentAt.Valid {
+		return 0, nil
+	}
+	var n int64
+	for i := range f.sanctions {
+		s := &f.sanctions[i]
+		if s.UserID != a.UserID || !s.SentAt.Valid || s.CreatedAt.After(seen.CreatedAt) {
+			continue
+		}
+		if !s.AcknowledgedAt.Valid {
+			s.AcknowledgedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
+		}
+		n++
+	}
+	return n, nil
+}

@@ -111,6 +111,8 @@ type Repository interface {
 	LiftSanction(ctx context.Context, arg sqlcgen.LiftSanctionParams) error
 	// Appeals and the holder's own view of their record (0220); see appeals.go.
 	ListHolderSanctions(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListHolderSanctionsRow, error)
+	ListStaffMessages(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListStaffMessagesRow, error)
+	MarkStaffMessagesRead(ctx context.Context, arg sqlcgen.MarkStaffMessagesReadParams) (int64, error)
 	AcknowledgeWarning(ctx context.Context, arg sqlcgen.AcknowledgeWarningParams) (int64, error)
 	GetHolderSanctionForAppeal(ctx context.Context, arg sqlcgen.GetHolderSanctionForAppealParams) (sqlcgen.GetHolderSanctionForAppealRow, error)
 	CreateAccountAppeal(ctx context.Context, arg sqlcgen.CreateAccountAppealParams) (sqlcgen.AccountAppeal, error)

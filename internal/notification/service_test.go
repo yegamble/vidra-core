@@ -1356,3 +1356,15 @@ func TestAccountWarningCannotBeMuted(t *testing.T) {
 		t.Errorf("created = %+v", repo.notifs)
 	}
 }
+
+func TestStaffMessageCannotBeMuted(t *testing.T) {
+	user := uuid.New()
+	repo := &fakeRepo{}
+	svc := NewService(repo)
+	if err := svc.SetPrefs(t.Context(), user, map[string]bool{TypeStaffMessage: false}); !errors.Is(err, ErrUnknownType) {
+		t.Errorf("set = %v, want ErrUnknownType", err)
+	}
+	if err := svc.NotifyStaffMessage(t.Context(), user); err != nil || len(repo.notifs) != 1 || repo.notifs[0].Type != TypeStaffMessage {
+		t.Errorf("notice = %+v, %v", repo.notifs, err)
+	}
+}

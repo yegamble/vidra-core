@@ -34,6 +34,7 @@ type sanctionView struct {
 	LiftedAt       *time.Time       `json:"lifted_at"`
 	LiftedBy       *string          `json:"lifted_by"`
 	AcknowledgedAt *time.Time       `json:"acknowledged_at"`
+	SentAt         *time.Time       `json:"sent_at"`
 	Appeal         *staffAppealView `json:"appeal"`
 }
 
@@ -47,6 +48,7 @@ type createSanctionRequest struct {
 	InternalNote    string `json:"internal_note"`
 	DurationSeconds *int64 `json:"duration_seconds"`
 	HideContent     bool   `json:"hide_content"`
+	SendToUser      bool   `json:"send_to_user"`
 }
 
 func (r createSanctionRequest) Validate() []FieldError {
@@ -81,6 +83,9 @@ func (r createSanctionRequest) Validate() []FieldError {
 	case !suspension && r.DurationSeconds != nil:
 		out = append(out, FieldError{Field: "duration_seconds", Message: "is only valid for a suspension"})
 	}
+	if r.SendToUser && r.Kind != admin.SanctionNote {
+		out = append(out, FieldError{Field: "send_to_user", Message: "is only valid for a note"})
+	}
 	if !suspension && r.HideContent {
 		out = append(out, FieldError{Field: "hide_content", Message: "is only valid for a suspension"})
 	}
@@ -107,7 +112,7 @@ func (s *Server) handleListSanctions(c *echo.Context) error {
 			HideContent: r.HideContent, EndsAt: pgconv.TimeOrNil(r.EndsAt), CreatedAt: r.CreatedAt,
 			CreatedBy: r.CreatedByUsername, LiftedAt: pgconv.TimeOrNil(r.LiftedAt),
 			LiftedBy: r.LiftedByUsername, AcknowledgedAt: pgconv.TimeOrNil(r.AcknowledgedAt),
-			Appeal: sanctionAppeal(r),
+			SentAt: pgconv.TimeOrNil(r.SentAt), Appeal: sanctionAppeal(r),
 		})
 	}
 	return c.JSON(http.StatusOK, sanctionListResponse{Sanctions: views})
@@ -128,7 +133,7 @@ func (s *Server) handleCreateSanction(c *echo.Context) error {
 	}
 	res, err := s.adminsvc.Sanction(c.Request().Context(), callerID, targetID, admin.SanctionInput{
 		Kind: in.Kind, Reason: in.Reason, Note: in.InternalNote, HideContent: in.HideContent,
-		Duration: time.Duration(pgconv.Deref(in.DurationSeconds)) * time.Second, ActorRole: callerRole,
+		Duration: time.Duration(pgconv.Deref(in.DurationSeconds)) * time.Second, ActorRole: callerRole, Send: in.SendToUser,
 	})
 	if err != nil {
 		return s.sanctionError(c, observability.ActionAdminUserSanction, callerID, targetID, err)
@@ -141,7 +146,15 @@ func (s *Server) handleCreateSanction(c *echo.Context) error {
 		reason += " duration_seconds=" + strconv.FormatInt(*in.DurationSeconds, 10) +
 			" hide_content=" + strconv.FormatBool(res.Sanction.HideContent)
 	}
+	if in.SendToUser {
+		reason += " sent=true"
+	}
 	s.finishSanction(c, observability.ActionAdminUserSanction, callerID, res, reason)
+	if in.SendToUser && s.notifsvc != nil {
+		if err := s.notifsvc.NotifyStaffMessage(c.Request().Context(), targetID); err != nil {
+			s.logger.WarnContext(c.Request().Context(), "staff message notice not delivered", "error", err, "target", targetID.String())
+		}
+	}
 	if in.Kind != admin.SanctionNote {
 		s.notifySanction(c, res.User, res.Sanction.ID, auth.SanctionNotice{
 			Kind: in.Kind, Reason: res.Sanction.Reason, Until: res.Sanction.EndsAt.Time, ContentHidden: res.Sanction.HideContent,

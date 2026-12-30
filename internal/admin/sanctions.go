@@ -50,7 +50,10 @@ type SanctionInput struct {
 	Note        string // staff only
 	Duration    time.Duration
 	HideContent bool
-	ActorRole   string
+	// Send also delivers a note to its subject; refused for the other kinds,
+	// which already tell them.
+	Send      bool
+	ActorRole string
 }
 
 // SanctionResult is a recorded action and the account around it.
@@ -89,7 +92,8 @@ func guardSanction(callerID uuid.UUID, target sqlcgen.User, kind, actorRole stri
 // Sanction records a note, warning, suspension or ban, and puts it in force.
 func (s *Service) Sanction(ctx context.Context, callerID, targetID uuid.UUID, in SanctionInput) (SanctionResult, error) {
 	in.Reason, in.Note = strings.TrimSpace(in.Reason), strings.TrimSpace(in.Note)
-	if utf8.RuneCountInString(in.Reason) > MaxBanReasonLen || utf8.RuneCountInString(in.Note) > MaxSanctionNoteLen {
+	if utf8.RuneCountInString(in.Reason) > MaxBanReasonLen || utf8.RuneCountInString(in.Note) > MaxSanctionNoteLen ||
+		(in.Send && in.Kind != SanctionNote) {
 		return SanctionResult{}, ErrInvalidSanction
 	}
 	var res SanctionResult
@@ -103,7 +107,7 @@ func (s *Service) Sanction(ctx context.Context, callerID, targetID uuid.UUID, in
 		}
 		res.User = target
 		params := sqlcgen.CreateAccountSanctionParams{
-			UserID: targetID, Kind: in.Kind, Reason: in.Reason, InternalNote: in.Note, CreatedBy: pgconv.UUID(callerID),
+			UserID: targetID, Kind: in.Kind, Reason: in.Reason, InternalNote: in.Note, CreatedBy: pgconv.UUID(callerID), Send: in.Send,
 		}
 		switch in.Kind {
 		case SanctionNote, SanctionWarning:

@@ -84,3 +84,9 @@ func (f *fakeRepo) GetAccountAppeal(context.Context, uuid.UUID) (sqlcgen.GetAcco
 func (f *fakeRepo) DecideAccountAppeal(context.Context, sqlcgen.DecideAccountAppealParams) (int64, error) {
 	return 0, nil
 }
+func (f *fakeRepo) ListStaffMessages(context.Context, uuid.UUID) ([]sqlcgen.ListStaffMessagesRow, error) {
+	return nil, nil
+}
+func (f *fakeRepo) MarkStaffMessagesRead(context.Context, sqlcgen.MarkStaffMessagesReadParams) (int64, error) {
+	return 0, nil
+}
