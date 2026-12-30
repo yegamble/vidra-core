@@ -622,3 +622,11 @@ WHERE ap.id = sqlc.arg('appeal_id')
       WHERE np.user_id = s.user_id AND np.type = 'appeal_decided' AND np.enabled = FALSE
   )
 ON CONFLICT (user_id, appeal_id, type) WHERE appeal_id IS NOT NULL DO NOTHING;
+
+-- name: NotifyStaffMessage :exec
+-- Replaces the unread one, so several messages in a row are one notification
+-- that moves to the top: this type cannot be muted and must not pile up.
+WITH replaced AS (
+    DELETE FROM notifications WHERE user_id = $1 AND type = 'staff_message' AND read_at IS NULL
+)
+INSERT INTO notifications (user_id, type) VALUES ($1, 'staff_message');

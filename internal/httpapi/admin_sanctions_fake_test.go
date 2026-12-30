@@ -14,6 +14,9 @@ import (
 func (f *authFakeRepo) CreateAccountSanction(_ context.Context, a sqlcgen.CreateAccountSanctionParams) (sqlcgen.AccountSanction, error) {
 	row := sqlcgen.AccountSanction{ID: uuid.New(), UserID: a.UserID, Kind: a.Kind, Reason: a.Reason, InternalNote: a.InternalNote,
 		HideContent: a.HideContent, EndsAt: a.EndsAt, CreatedAt: time.Now(), CreatedBy: a.CreatedBy}
+	if a.Send {
+		row.SentAt = pgtype.Timestamptz{Time: row.CreatedAt, Valid: true}
+	}
 	f.sanctions = append(f.sanctions, row)
 	return row, nil
 }
@@ -23,7 +26,8 @@ func (f *authFakeRepo) ListAccountSanctions(_ context.Context, id uuid.UUID) ([]
 	for i := len(f.sanctions) - 1; i >= 0; i-- {
 		if r := f.sanctions[i]; r.UserID == id {
 			out = append(out, sqlcgen.ListAccountSanctionsRow{ID: r.ID, UserID: r.UserID, Kind: r.Kind, Reason: r.Reason,
-				InternalNote: r.InternalNote, HideContent: r.HideContent, EndsAt: r.EndsAt, CreatedAt: r.CreatedAt, LiftedAt: r.LiftedAt})
+				InternalNote: r.InternalNote, HideContent: r.HideContent, EndsAt: r.EndsAt, CreatedAt: r.CreatedAt, LiftedAt: r.LiftedAt,
+				SentAt: r.SentAt, AcknowledgedAt: r.AcknowledgedAt})
 		}
 	}
 	return out, nil

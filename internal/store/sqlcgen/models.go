@@ -56,6 +56,7 @@ type AccountSanction struct {
 	LiftedAt       pgtype.Timestamptz `json:"lifted_at"`
 	LiftedBy       pgtype.UUID        `json:"lifted_by"`
 	AcknowledgedAt pgtype.Timestamptz `json:"acknowledged_at"`
+	SentAt         pgtype.Timestamptz `json:"sent_at"`
 }
 
 type ActorHandle struct {

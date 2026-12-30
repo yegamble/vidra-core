@@ -59,6 +59,21 @@ func (s *Service) AcknowledgeWarning(ctx context.Context, userID, sanctionID uui
 	return err
 }
 
+// StaffMessages lists the notes staff sent to this account holder.
+func (s *Service) StaffMessages(ctx context.Context, userID uuid.UUID) ([]sqlcgen.ListStaffMessagesRow, error) {
+	return s.repo.ListStaffMessages(ctx, userID)
+}
+
+// MarkStaffMessagesRead records that the holder read this message and every
+// earlier one. Anything that was not sent to them is ErrNotFound.
+func (s *Service) MarkStaffMessagesRead(ctx context.Context, userID, messageID uuid.UUID) error {
+	n, err := s.repo.MarkStaffMessagesRead(ctx, sqlcgen.MarkStaffMessagesReadParams{ID: messageID, UserID: userID})
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 // Appeal files the holder's one appeal against a sanction in force. Another
 // account's sanction, or a staff note, is ErrNotFound like an unknown one.
 func (s *Service) Appeal(ctx context.Context, userID, sanctionID uuid.UUID, message string) (sqlcgen.AccountAppeal, error) {

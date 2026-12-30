@@ -33,10 +33,11 @@ func (q *Queries) CloseOpenSanctions(ctx context.Context, arg CloseOpenSanctions
 }
 
 const createAccountSanction = `-- name: CreateAccountSanction :one
-INSERT INTO account_sanctions (user_id, kind, reason, internal_note, hide_content, ends_at, created_by)
+INSERT INTO account_sanctions (user_id, kind, reason, internal_note, hide_content, ends_at, created_by, sent_at)
 VALUES ($1, $2, $3, $4,
-        $5, $6, $7)
-RETURNING id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at
+        $5, $6, $7,
+        CASE WHEN $8::bool THEN clock_timestamp() END)
+RETURNING id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at, sent_at
 `
 
 type CreateAccountSanctionParams struct {
@@ -47,8 +48,12 @@ type CreateAccountSanctionParams struct {
 	HideContent  bool               `json:"hide_content"`
 	EndsAt       pgtype.Timestamptz `json:"ends_at"`
 	CreatedBy    pgtype.UUID        `json:"created_by"`
+	Send         bool               `json:"send"`
 }
 
+// sent_at is the clock and not now(): writers hold the user's row lock here, so
+// it follows the order messages become visible in, which created_at (the start
+// of the transaction, before the wait for the lock) does not.
 func (q *Queries) CreateAccountSanction(ctx context.Context, arg CreateAccountSanctionParams) (AccountSanction, error) {
 	row := q.db.QueryRow(ctx, createAccountSanction,
 		arg.UserID,
@@ -58,6 +63,7 @@ func (q *Queries) CreateAccountSanction(ctx context.Context, arg CreateAccountSa
 		arg.HideContent,
 		arg.EndsAt,
 		arg.CreatedBy,
+		arg.Send,
 	)
 	var i AccountSanction
 	err := row.Scan(
@@ -73,6 +79,7 @@ func (q *Queries) CreateAccountSanction(ctx context.Context, arg CreateAccountSa
 		&i.LiftedAt,
 		&i.LiftedBy,
 		&i.AcknowledgedAt,
+		&i.SentAt,
 	)
 	return i, err
 }
@@ -117,7 +124,7 @@ func (q *Queries) ExpireSuspension(ctx context.Context, userID uuid.UUID) (int64
 }
 
 const getActiveSuspension = `-- name: GetActiveSuspension :one
-SELECT id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at FROM account_sanctions
+SELECT id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at, sent_at FROM account_sanctions
 WHERE user_id = $1 AND kind = 'suspension' AND lifted_at IS NULL AND ends_at > now()
 `
 
@@ -138,6 +145,7 @@ func (q *Queries) GetActiveSuspension(ctx context.Context, userID uuid.UUID) (Ac
 		&i.LiftedAt,
 		&i.LiftedBy,
 		&i.AcknowledgedAt,
+		&i.SentAt,
 	)
 	return i, err
 }
@@ -167,7 +175,7 @@ func (q *Queries) GetBanInForce(ctx context.Context, userID uuid.UUID) (GetBanIn
 }
 
 const getOpenSuspension = `-- name: GetOpenSuspension :one
-SELECT id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at FROM account_sanctions
+SELECT id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at, sent_at FROM account_sanctions
 WHERE user_id = $1 AND kind = 'suspension' AND lifted_at IS NULL
 `
 
@@ -188,6 +196,7 @@ func (q *Queries) GetOpenSuspension(ctx context.Context, userID uuid.UUID) (Acco
 		&i.LiftedAt,
 		&i.LiftedBy,
 		&i.AcknowledgedAt,
+		&i.SentAt,
 	)
 	return i, err
 }
@@ -210,7 +219,7 @@ func (q *Queries) LiftSanction(ctx context.Context, arg LiftSanctionParams) erro
 }
 
 const listAccountSanctions = `-- name: ListAccountSanctions :many
-SELECT s.id, s.user_id, s.kind, s.reason, s.internal_note, s.hide_content, s.ends_at, s.created_at, s.created_by, s.lifted_at, s.lifted_by, s.acknowledged_at, cu.username AS created_by_username, lu.username AS lifted_by_username,
+SELECT s.id, s.user_id, s.kind, s.reason, s.internal_note, s.hide_content, s.ends_at, s.created_at, s.created_by, s.lifted_at, s.lifted_by, s.acknowledged_at, s.sent_at, cu.username AS created_by_username, lu.username AS lifted_by_username,
        a.id AS appeal_id, a.message AS appeal_message, a.status AS appeal_status, a.reply AS appeal_reply,
        a.created_at AS appealed_at, a.decided_at AS appeal_decided_at, du.username AS appeal_decided_by
 FROM account_sanctions s
@@ -236,6 +245,7 @@ type ListAccountSanctionsRow struct {
 	LiftedAt          pgtype.Timestamptz `json:"lifted_at"`
 	LiftedBy          pgtype.UUID        `json:"lifted_by"`
 	AcknowledgedAt    pgtype.Timestamptz `json:"acknowledged_at"`
+	SentAt            pgtype.Timestamptz `json:"sent_at"`
 	CreatedByUsername *string            `json:"created_by_username"`
 	LiftedByUsername  *string            `json:"lifted_by_username"`
 	AppealID          pgtype.UUID        `json:"appeal_id"`
@@ -269,6 +279,7 @@ func (q *Queries) ListAccountSanctions(ctx context.Context, userID uuid.UUID) ([
 			&i.LiftedAt,
 			&i.LiftedBy,
 			&i.AcknowledgedAt,
+			&i.SentAt,
 			&i.CreatedByUsername,
 			&i.LiftedByUsername,
 			&i.AppealID,
@@ -316,6 +327,48 @@ func (q *Queries) ListExpiredSuspensionUsers(ctx context.Context) ([]uuid.UUID, 
 	return items, nil
 }
 
+const listStaffMessages = `-- name: ListStaffMessages :many
+SELECT id, internal_note AS body, sent_at, acknowledged_at AS read_at
+FROM account_sanctions
+WHERE user_id = $1 AND kind = 'note' AND sent_at IS NOT NULL
+ORDER BY sent_at DESC, id DESC
+LIMIT 200
+`
+
+type ListStaffMessagesRow struct {
+	ID     uuid.UUID          `json:"id"`
+	Body   string             `json:"body"`
+	SentAt pgtype.Timestamptz `json:"sent_at"`
+	ReadAt pgtype.Timestamptz `json:"read_at"`
+}
+
+// The notes staff chose to send to this account holder, newest first. sent_at is
+// what keeps every other note private; who wrote it is never selected.
+func (q *Queries) ListStaffMessages(ctx context.Context, userID uuid.UUID) ([]ListStaffMessagesRow, error) {
+	rows, err := q.db.Query(ctx, listStaffMessages, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStaffMessagesRow
+	for rows.Next() {
+		var i ListStaffMessagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Body,
+			&i.SentAt,
+			&i.ReadAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockUserForSanction = `-- name: LockUserForSanction :one
 SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE
 `
@@ -329,4 +382,38 @@ func (q *Queries) LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.U
 	var id_2 uuid.UUID
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const markStaffMessagesRead = `-- name: MarkStaffMessagesRead :execrows
+WITH seen AS (
+    SELECT s.sent_at FROM account_sanctions s
+    WHERE s.id = $2 AND s.user_id = $1 AND s.sent_at IS NOT NULL
+), told AS (
+    UPDATE notifications n
+    SET read_at = now()
+    FROM seen
+    WHERE n.user_id = $1 AND n.type = 'staff_message' AND n.read_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM account_sanctions later
+                      WHERE later.user_id = $1 AND later.sent_at > seen.sent_at)
+)
+UPDATE account_sanctions m
+SET acknowledged_at = COALESCE(m.acknowledged_at, now())
+FROM seen
+WHERE m.user_id = $1 AND m.sent_at <= seen.sent_at
+`
+
+type MarkStaffMessagesReadParams struct {
+	UserID uuid.UUID `json:"user_id"`
+	ID     uuid.UUID `json:"id"`
+}
+
+// Marks one of the holder's messages, and those before it, as read. Bounded by
+// the message they saw, so one that arrives meanwhile stays unread. Zero rows
+// means it is not theirs; an already read one still counts.
+func (q *Queries) MarkStaffMessagesRead(ctx context.Context, arg MarkStaffMessagesReadParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markStaffMessagesRead, arg.UserID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

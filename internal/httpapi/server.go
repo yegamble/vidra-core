@@ -2531,6 +2531,8 @@ func (s *Server) routes() {
 		api.GET("/me/sanctions", s.handleListMySanctions, s.requireAuth)
 		api.POST("/me/sanctions/:id/acknowledge", s.handleAcknowledgeWarning, s.requireAuth)
 		api.POST("/me/sanctions/:id/appeal", s.handleAppealSanction, s.requireAuth)
+		api.GET("/me/staff-messages", s.handleListStaffMessages, s.requireAuth)
+		api.POST("/me/staff-messages/:id/read", s.handleReadStaffMessages, s.requireAuth)
 		api.GET("/admin/appeals", s.handleListAppeals, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.POST("/admin/appeals/:id/decision", s.handleDecideAppeal, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		// Administrator removal of a user's second factor (A05 ruling 2): the

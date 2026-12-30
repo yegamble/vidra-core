@@ -89,11 +89,14 @@ const (
 	// TypeAccountWarning tells someone staff warned them. Deliberately absent
 	// from KnownTypes: a warning nobody sees is no warning, so it has no switch.
 	TypeAccountWarning = "account_warning"
+	// TypeStaffMessage tells someone the moderators wrote to them. No switch,
+	// for the same reason.
+	TypeStaffMessage = "staff_message"
 )
 
 // KnownTypes lists every notification type a user may switch off, in stable
-// order: all of them but TypeAccountWarning. Preferences may target exactly
-// these; every type defaults to enabled.
+// order: all of them but TypeAccountWarning and TypeStaffMessage. Preferences
+// may target exactly these; every type defaults to enabled.
 func KnownTypes() []string {
 	return []string{TypeAppealDecided, TypeCaptionReady, TypeComment, TypeCommentHeld, TypeCommentMention, TypeCommentReply, TypeFederationFollowerRequest, TypeFollow, TypeMessage, TypeNewAppeal, TypeNewRegistrationRequest, TypeNewReport, TypeNewVideo, TypeReportMessage, TypeReportResolved, TypeUploadQuarantined, TypeVideoBlocked, TypeVideoOwnershipRequest, TypeVideoRejected, TypeVideoUnblocked}
 }
@@ -160,6 +163,7 @@ type Repository interface {
 	NotifyStaffOfNewRegistrationRequest(ctx context.Context, requestID uuid.UUID) (int64, error)
 	NotifyStaffOfNewAppeal(ctx context.Context, appealID uuid.UUID) (int64, error)
 	NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (int64, error)
+	NotifyStaffMessage(ctx context.Context, userID uuid.UUID) error
 	NotifyStaffOfQuarantinedUpload(ctx context.Context, videoID uuid.UUID) (int64, error)
 	NotifyStaffOfFederationFollowerRequest(ctx context.Context, remoteFollowID uuid.UUID) (int64, error)
 	NotifyStaffOfInstanceFollowerRequest(ctx context.Context) (int64, error)
@@ -846,4 +850,10 @@ func (s *Service) NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (
 func (s *Service) NotifyAccountWarning(ctx context.Context, userID uuid.UUID) error {
 	_, err := s.repo.CreateNotification(ctx, sqlcgen.CreateNotificationParams{UserID: userID, Type: TypeAccountWarning})
 	return err
+}
+
+// NotifyStaffMessage tells the account holder the moderators wrote to them, on
+// the same terms as NotifyAccountWarning, but at most one unread at a time.
+func (s *Service) NotifyStaffMessage(ctx context.Context, userID uuid.UUID) error {
+	return s.repo.NotifyStaffMessage(ctx, userID)
 }
