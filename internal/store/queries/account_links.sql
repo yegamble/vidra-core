@@ -6,17 +6,24 @@
 -- it, one row per account and kind of evidence (kind '' when only a review is
 -- left; seen and other_seen then mean nothing). Confirmed first, then undecided by strength, dismissed last.
 --
--- A fingerprint more than @crowd accounts share says nothing about any of them
--- and is skipped; counting stops there too, so a very common one costs no more.
+-- An address or network more than @crowd accounts share says nothing about any of
+-- them and is skipped. A device is one browser, so a crowd on it is a finding,
+-- not noise: it stays, as moderate. Counting stops at @crowd + 1 either way.
+-- Without @include_staff the count leaves staff out as well as the list does:
+-- one more account than is listed would tell a moderator a staff account is there.
 -- weight: 3 strong, 2 moderate, 1 weak, 0 nothing shared any more.
 WITH mine AS (
     SELECT f.kind, f.digest, f.last_seen_at, n.accounts
     FROM account_fingerprints f
     CROSS JOIN LATERAL (
-        SELECT count(*) AS accounts
-        FROM (SELECT 1 FROM account_fingerprints o
+        SELECT CASE WHEN count(*) > sqlc.arg('crowd')::int THEN count(*)
+                    ELSE count(*) FILTER (WHERE u.deleted_at IS NULL
+                         AND (sqlc.arg('include_staff')::bool OR (u.role = 'user' AND NOT u.is_owner)))
+               END AS accounts
+        FROM (SELECT o.user_id FROM account_fingerprints o
               WHERE o.kind = f.kind AND o.digest = f.digest
               LIMIT sqlc.arg('crowd')::int + 1) c
+        JOIN users u ON u.id = c.user_id
     ) n
     WHERE f.user_id = sqlc.arg('user_id')
 ), shared AS (
@@ -27,7 +34,7 @@ WITH mine AS (
                     ELSE 1 END) AS weight
     FROM mine m
     JOIN account_fingerprints o ON o.kind = m.kind AND o.digest = m.digest AND o.user_id <> sqlc.arg('user_id')
-    WHERE m.accounts <= sqlc.arg('crowd')::int
+    WHERE m.kind = 'device' OR m.accounts <= sqlc.arg('crowd')::int
     GROUP BY o.user_id, m.kind
 ), reviewed AS (
     SELECT CASE WHEN r.user_low = sqlc.arg('user_id') THEN r.user_high ELSE r.user_low END AS user_id,
@@ -48,7 +55,7 @@ WITH mine AS (
     LEFT JOIN (SELECT user_id, max(weight) AS weight, max(other_seen) AS other_seen
                FROM shared GROUP BY user_id) s ON s.user_id = u.id
     LEFT JOIN reviewed r ON r.user_id = u.id
-    LEFT JOIN users d ON d.id = r.decided_by
+    LEFT JOIN users d ON d.id = r.decided_by AND d.deleted_at IS NULL
     LEFT JOIN user_bans b ON b.user_id = u.id
     LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
          AND sp.lifted_at IS NULL AND sp.ends_at > now()
@@ -67,7 +74,7 @@ ORDER BY l.place, e.weight DESC, e.kind;
 -- name: CountAccountFingerprints :one
 -- How much there is to compare, and how much of it was too common to use.
 SELECT count(*)::bigint AS recorded,
-       (count(*) FILTER (WHERE n.accounts > sqlc.arg('crowd')::int))::bigint AS too_common
+       (count(*) FILTER (WHERE f.kind <> 'device' AND n.accounts > sqlc.arg('crowd')::int))::bigint AS too_common
 FROM account_fingerprints f
 CROSS JOIN LATERAL (
     SELECT count(*) AS accounts

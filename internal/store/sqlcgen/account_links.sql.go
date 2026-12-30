@@ -31,7 +31,7 @@ func (q *Queries) ClearAccountLinkReview(ctx context.Context, arg ClearAccountLi
 
 const countAccountFingerprints = `-- name: CountAccountFingerprints :one
 SELECT count(*)::bigint AS recorded,
-       (count(*) FILTER (WHERE n.accounts > $1::int))::bigint AS too_common
+       (count(*) FILTER (WHERE f.kind <> 'device' AND n.accounts > $1::int))::bigint AS too_common
 FROM account_fingerprints f
 CROSS JOIN LATERAL (
     SELECT count(*) AS accounts
@@ -66,27 +66,31 @@ WITH mine AS (
     SELECT f.kind, f.digest, f.last_seen_at, n.accounts
     FROM account_fingerprints f
     CROSS JOIN LATERAL (
-        SELECT count(*) AS accounts
-        FROM (SELECT 1 FROM account_fingerprints o
+        SELECT CASE WHEN count(*) > $2::int THEN count(*)
+                    ELSE count(*) FILTER (WHERE u.deleted_at IS NULL
+                         AND ($3::bool OR (u.role = 'user' AND NOT u.is_owner)))
+               END AS accounts
+        FROM (SELECT o.user_id FROM account_fingerprints o
               WHERE o.kind = f.kind AND o.digest = f.digest
               LIMIT $2::int + 1) c
+        JOIN users u ON u.id = c.user_id
     ) n
-    WHERE f.user_id = $3
+    WHERE f.user_id = $4
 ), shared AS (
     SELECT o.user_id, m.kind, count(*) AS shared, min(m.accounts) AS accounts,
            max(m.last_seen_at) AS seen, max(o.last_seen_at) AS other_seen,
-           max(CASE WHEN m.kind = 'device' AND m.accounts <= $4::int THEN 3
-                    WHEN m.kind = 'device' OR (m.kind = 'address' AND m.accounts <= $4::int) THEN 2
+           max(CASE WHEN m.kind = 'device' AND m.accounts <= $5::int THEN 3
+                    WHEN m.kind = 'device' OR (m.kind = 'address' AND m.accounts <= $5::int) THEN 2
                     ELSE 1 END) AS weight
     FROM mine m
-    JOIN account_fingerprints o ON o.kind = m.kind AND o.digest = m.digest AND o.user_id <> $3
-    WHERE m.accounts <= $2::int
+    JOIN account_fingerprints o ON o.kind = m.kind AND o.digest = m.digest AND o.user_id <> $4
+    WHERE m.kind = 'device' OR m.accounts <= $2::int
     GROUP BY o.user_id, m.kind
 ), reviewed AS (
-    SELECT CASE WHEN r.user_low = $3 THEN r.user_high ELSE r.user_low END AS user_id,
+    SELECT CASE WHEN r.user_low = $4 THEN r.user_high ELSE r.user_low END AS user_id,
            r.verdict, r.decided_by, r.decided_at
     FROM account_link_reviews r
-    WHERE r.user_low = $3 OR r.user_high = $3
+    WHERE r.user_low = $4 OR r.user_high = $4
 ), linked AS (
     SELECT u.id, u.username, u.display_name, u.role, u.is_owner, u.is_active, u.created_at,
            b.banned_at, sp.ends_at AS suspended_until,
@@ -101,11 +105,11 @@ WITH mine AS (
     LEFT JOIN (SELECT user_id, max(weight) AS weight, max(other_seen) AS other_seen
                FROM shared GROUP BY user_id) s ON s.user_id = u.id
     LEFT JOIN reviewed r ON r.user_id = u.id
-    LEFT JOIN users d ON d.id = r.decided_by
+    LEFT JOIN users d ON d.id = r.decided_by AND d.deleted_at IS NULL
     LEFT JOIN user_bans b ON b.user_id = u.id
     LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
          AND sp.lifted_at IS NULL AND sp.ends_at > now()
-    WHERE $5::bool OR (u.role = 'user' AND NOT u.is_owner)
+    WHERE $3::bool OR (u.role = 'user' AND NOT u.is_owner)
 )
 SELECT l.id, l.username, l.display_name, l.role, l.is_owner, l.is_active, l.created_at,
        l.banned_at, l.suspended_until, l.verdict, l.decided_at, l.decided_by, l.weight, l.total,
@@ -121,9 +125,9 @@ ORDER BY l.place, e.weight DESC, e.kind
 type ListLinkedAccountsParams struct {
 	MaxAccounts  int32     `json:"max_accounts"`
 	Crowd        int32     `json:"crowd"`
+	IncludeStaff bool      `json:"include_staff"`
 	UserID       uuid.UUID `json:"user_id"`
 	Few          int32     `json:"few"`
-	IncludeStaff bool      `json:"include_staff"`
 }
 
 type ListLinkedAccountsRow struct {
@@ -154,16 +158,19 @@ type ListLinkedAccountsRow struct {
 // it, one row per account and kind of evidence (kind ” when only a review is
 // left; seen and other_seen then mean nothing). Confirmed first, then undecided by strength, dismissed last.
 //
-// A fingerprint more than @crowd accounts share says nothing about any of them
-// and is skipped; counting stops there too, so a very common one costs no more.
+// An address or network more than @crowd accounts share says nothing about any of
+// them and is skipped. A device is one browser, so a crowd on it is a finding,
+// not noise: it stays, as moderate. Counting stops at @crowd + 1 either way.
+// Without @include_staff the count leaves staff out as well as the list does:
+// one more account than is listed would tell a moderator a staff account is there.
 // weight: 3 strong, 2 moderate, 1 weak, 0 nothing shared any more.
 func (q *Queries) ListLinkedAccounts(ctx context.Context, arg ListLinkedAccountsParams) ([]ListLinkedAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listLinkedAccounts,
 		arg.MaxAccounts,
 		arg.Crowd,
+		arg.IncludeStaff,
 		arg.UserID,
 		arg.Few,
-		arg.IncludeStaff,
 	)
 	if err != nil {
 		return nil, err

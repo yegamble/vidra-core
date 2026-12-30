@@ -80,12 +80,13 @@ func TestLinkedAccounts(t *testing.T) {
 		}
 		return rows, strings.Join(out, " ")
 	}
-	const undecided = "device:device*1/3=3 device:address*2/2=3 "
+	// The moderator on the same device is neither listed nor counted.
+	const undecided = "device:device*1/2=3 device:address*2/2=3 "
 	const rest = "address:address*1/3=2 banned:network*1/3=1 network:network*1/3=1"
 	if _, got := list(me, false, 100); got != undecided+rest {
 		t.Errorf("a moderator's list = %s", got)
 	}
-	if rows, got := list(me, true, 100); !strings.Contains(got, "mod:device*1/3=3") || rows[0].Total != 5 {
+	if rows, got := list(me, true, 100); !strings.Contains(got, "mod:device*1/3=3") || !strings.Contains(got, "device:device*1/3=3") || rows[0].Total != 5 {
 		t.Errorf("an admin's list = %s", got)
 	}
 	if rows, got := list(me, false, 1); got != strings.TrimSpace(undecided) || rows[0].Total != 4 {
@@ -99,6 +100,60 @@ func TestLinkedAccounts(t *testing.T) {
 	rows, err := q.ListLinkedAccounts(ctx, sqlcgen.ListLinkedAccountsParams{UserID: me, Few: 1, Crowd: 3, MaxAccounts: 100})
 	if err != nil || rows[0].Weight != 2 || rows[len(rows)-1].Weight != 1 || names[rows[2].ID] == "device" {
 		t.Errorf("widely shared: %+v, %v", rows, err)
+	}
+
+	// A crowd on one device is reported, and the count stops at one past it.
+	farm := make([]uuid.UUID, 5)
+	for i := range farm {
+		farm[i] = seed(fmt.Sprint("farm", i), "user")
+	}
+	saw("device", "farm", farm...)
+	if rows, got := list(farm[0], false, 100); len(rows) != 4 || !strings.Contains(got, "farm1:device*1/4=2") {
+		t.Errorf("a crowd on one device = %s", got)
+	}
+	if n, err := q.CountAccountFingerprints(ctx, sqlcgen.CountAccountFingerprintsParams{UserID: farm[0], Crowd: 3}); err != nil || n.TooCommon != 0 {
+		t.Errorf("device counted as too common: %+v, %v", n, err)
+	}
+
+	// The owner marker hides an account from moderators whatever its role. Rolled
+	// back: there is one owner, and other tests share this database.
+	tx, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, sql := range []string{`UPDATE users SET is_owner = false WHERE is_owner AND id <> $1`, `UPDATE users SET is_owner = true WHERE id = $1`} {
+		if _, err := tx.Exec(ctx, sql, farm[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owned, err := q.WithTx(tx).ListLinkedAccounts(ctx, sqlcgen.ListLinkedAccountsParams{UserID: farm[0], Few: 3, Crowd: 3, MaxAccounts: 100})
+	if err != nil || len(owned) != 3 || owned[0].Total != 3 {
+		t.Errorf("with an owner among them: %+v, %v", owned, err)
+	}
+	for _, r := range owned {
+		if r.ID == farm[1] {
+			t.Error("a moderator was shown the owner")
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// A ban and only the suspension in force are reported, without repeating the account.
+	exec(`INSERT INTO user_bans (user_id, reason) VALUES ($1, 'r')`, farm[2])
+	exec(`INSERT INTO account_sanctions (user_id, kind, reason, ends_at, lifted_at) VALUES
+		($1, 'suspension', 'r', now() + interval '9 days', now()), ($1, 'suspension', 'r', now() + interval '1 day', NULL),
+		($2, 'suspension', 'r', now() - interval '1 day', NULL)`, farm[3], farm[4])
+	rows, got := list(farm[0], false, 100)
+	if len(rows) != 4 || rows[0].Total != 4 {
+		t.Fatalf("list = %s", got)
+	}
+	for _, r := range rows {
+		until := r.SuspendedUntil.Time.Sub(time.Now())
+		if r.BannedAt.Valid != (r.ID == farm[2]) || r.SuspendedUntil.Valid != (r.ID == farm[3]) || until > 48*time.Hour {
+			t.Errorf("%s: banned %v, suspended %v", names[r.ID], r.BannedAt, r.SuspendedUntil)
+		}
 	}
 
 	review := func(a, b uuid.UUID, verdict string) int64 {
@@ -117,7 +172,7 @@ func TestLinkedAccounts(t *testing.T) {
 	if review(me, deleted, "confirmed") != 0 || review(me, me, "confirmed") != 0 {
 		t.Error("reviewed a deleted account or an account against itself")
 	}
-	rows, got := list(me, false, 100)
+	rows, got = list(me, false, 100)
 	if got != "network:network*1/3=1 stranger:*0/0=0 address:address*1/3=2 banned:network*1/3=1 "+strings.TrimSpace(undecided) {
 		t.Errorf("after reviews = %s", got)
 	}
@@ -126,6 +181,11 @@ func TestLinkedAccounts(t *testing.T) {
 	}
 	if rows, _ := list(network, false, 100); rows[0].ID != me || *rows[0].Verdict != "confirmed" {
 		t.Errorf("the other side does not show the decision: %+v", rows[0])
+	}
+	// A former staff member is no longer named.
+	exec(`UPDATE users SET deleted_at = now() WHERE id = $1`, mod)
+	if rows, _ := list(network, false, 100); rows[0].Verdict == nil || rows[0].DecidedBy != nil {
+		t.Errorf("decided by a deleted account: %+v", rows[0])
 	}
 	if err := q.ClearAccountLinkReview(ctx, sqlcgen.ClearAccountLinkReviewParams{UserID: stranger, OtherID: me}); err != nil {
 		t.Fatal(err)

@@ -136,7 +136,7 @@ func TestInvestigateNeedsTheAuditLog(t *testing.T) {
 	f := newModFixture(t)
 	f.env.srv.auditLog = audit.NewService(&failingAudit{})
 	f.env.authRepo.links.linked = []sqlcgen.ListLinkedAccountsRow{{ID: uuid.New(), Username: "hidden-link", Total: 1}}
-	if code, body := investigate(f, f.ada, f.umaID); code != 500 || strings.Contains(body, "hidden-link") {
+	if code, body := investigate(f, f.ada, f.umaID); code != 503 || strings.Contains(body, "hidden-link") {
 		t.Fatalf("unrecorded lookup = %d %s", code, body)
 	}
 }
@@ -166,7 +166,12 @@ func TestReviewAccountLink(t *testing.T) {
 	if len(links.reviews) != 1 || links.reviews[0].Verdict != "confirmed" || links.reviews[0].DecidedBy.String() != f.moID || len(links.cleared) != 1 {
 		t.Errorf("written: %+v %+v", links.reviews, links.cleared)
 	}
-	ev := findAudit(auditEvents(t, f.env.logs), observability.ActionAdminUserLinkReview, "success")
+	// A refusal names the account it is about, here the second one.
+	ev := findAudit(auditEvents(t, f.env.logs), observability.ActionAdminUserLinkReview, "failure")
+	if ev == nil || !strings.Contains(ev["reason"].(string), "target="+f.mo2ID) {
+		t.Errorf("refusal not recorded: %v", ev)
+	}
+	ev = findAudit(auditEvents(t, f.env.logs), observability.ActionAdminUserLinkReview, "success")
 	if ev == nil || !strings.Contains(ev["reason"].(string), "other="+f.vicID+" verdict=confirmed") {
 		t.Errorf("decision not recorded: %v", ev)
 	}

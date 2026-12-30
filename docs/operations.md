@@ -1521,7 +1521,7 @@ from the devices and sign-in networks already remembered about it.
 
 **Looking an account up.** `GET /api/v1/admin/users/{id}/investigation` lists the
 accounts seen on the same device, address or network, never the codes or an
-address. Anything more than 50 accounts share is ignored. Each lookup is written
+address. An address or network more than 50 accounts share is ignored. Each lookup is written
 to the audit log (`admin.user.investigate`), and refused if that fails. Staff can
 confirm or dismiss a pair (`account_link_reviews`); the decision changes neither
 account, has no expiry, and goes when either account is deleted.

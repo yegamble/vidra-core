@@ -28,8 +28,9 @@ const (
 
 	// linkFew is the most accounts a household plausibly has.
 	linkFew = 5
-	// linkCrowd: something more accounts than this share identifies nobody (a
-	// VPN exit, a school, a proxy in front of the whole site).
+	// linkCrowd: an address or network more accounts than this share identifies
+	// nobody (a VPN exit, a school, a proxy in front of the whole site). Counts
+	// stop at one more than this.
 	linkCrowd = 50
 	// linkMaxAccounts bounds one answer; Total says how many there were.
 	linkMaxAccounts = 100
@@ -56,7 +57,7 @@ type AccountSummary struct {
 type LinkEvidence struct {
 	Kind string // device, address or network
 	// Shared is how many of them; Accounts is how many accounts use the least
-	// common one, the two compared included.
+	// common one, the two compared included and, for a moderator, staff left out.
 	Shared, Accounts        int64
 	LastSeenAt, OtherSeenAt time.Time
 }
@@ -157,25 +158,26 @@ func linkedAccount(r sqlcgen.ListLinkedAccountsRow) LinkedAccount {
 }
 
 // ReviewLink records what staff decided about a pair of accounts, or withdraws
-// the decision when verdict is empty. It changes neither account.
-func (s *Service) ReviewLink(ctx context.Context, callerID, targetID, otherID uuid.UUID, verdict, actorRole string) error {
+// the decision when verdict is empty. It changes neither account. An error comes
+// with the account it is about.
+func (s *Service) ReviewLink(ctx context.Context, callerID, targetID, otherID uuid.UUID, verdict, actorRole string) (refused uuid.UUID, err error) {
 	if targetID == otherID || (verdict != "" && verdict != LinkConfirmed && verdict != LinkDismissed) {
-		return ErrInvalidVerdict
+		return targetID, ErrInvalidVerdict
 	}
 	for _, id := range []uuid.UUID{targetID, otherID} {
 		if _, err := s.investigable(ctx, callerID, id, actorRole); err != nil {
-			return err
+			return id, err
 		}
 	}
 	if verdict == "" {
-		return s.repo.ClearAccountLinkReview(ctx, sqlcgen.ClearAccountLinkReviewParams{UserID: targetID, OtherID: otherID})
+		return targetID, s.repo.ClearAccountLinkReview(ctx, sqlcgen.ClearAccountLinkReviewParams{UserID: targetID, OtherID: otherID})
 	}
 	n, err := s.repo.ReviewAccountLink(ctx, sqlcgen.ReviewAccountLinkParams{
 		UserID: targetID, OtherID: otherID, Verdict: verdict, DecidedBy: callerID})
 	if err == nil && n == 0 {
-		return ErrDeletedAccount // deleted since the check above
+		err = ErrDeletedAccount // one of them, since the check above
 	}
-	return err
+	return targetID, err
 }
 
 // investigable loads an account the caller may investigate: the same rule as

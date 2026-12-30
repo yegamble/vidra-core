@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -96,12 +97,17 @@ func (s *Server) handleInvestigateAccount(c *echo.Context) error {
 	if err != nil {
 		return s.sanctionError(c, observability.ActionAdminUserInvestigate, callerID, targetID, err)
 	}
-	if err := s.auditEventErr(c, audit.Event{
-		Action: observability.ActionAdminUserInvestigate, Result: observability.ResultSuccess, ActorID: callerID.String(),
-		Reason:       "target=" + targetID.String() + " linked=" + strconv.FormatInt(res.Total, 10),
-		ResourceType: auditResourceUser, ResourceID: targetID.String(),
-	}); err != nil {
-		return err
+	auditErr := errors.New("no durable audit log is wired")
+	if s.auditLog != nil {
+		auditErr = s.auditEventErr(c, audit.Event{
+			Action: observability.ActionAdminUserInvestigate, Result: observability.ResultSuccess, ActorID: callerID.String(),
+			Reason:       "target=" + targetID.String() + " linked=" + strconv.FormatInt(res.Total, 10),
+			ResourceType: auditResourceUser, ResourceID: targetID.String(),
+		})
+	}
+	if auditErr != nil {
+		s.logger.ErrorContext(c.Request().Context(), "account lookup withheld: not recorded", "error", auditErr)
+		return echo.NewHTTPError(http.StatusServiceUnavailable, "the lookup could not be recorded in the audit log, so it was not done")
 	}
 	out := investigationResponse{
 		Account: newInvestigatedAccountView(res.Account), Devices: make([]signInDeviceView, 0, len(res.Devices)),
@@ -158,8 +164,8 @@ func (s *Server) reviewAccountLink(c *echo.Context, verdict func() (string, erro
 	if err != nil {
 		return err
 	}
-	if err := s.adminsvc.ReviewLink(c.Request().Context(), callerID, ids[0], ids[1], v, callerRole); err != nil {
-		return s.sanctionError(c, observability.ActionAdminUserLinkReview, callerID, ids[0], err)
+	if refused, err := s.adminsvc.ReviewLink(c.Request().Context(), callerID, ids[0], ids[1], v, callerRole); err != nil {
+		return s.sanctionError(c, observability.ActionAdminUserLinkReview, callerID, refused, err)
 	}
 	if v == "" {
 		v = "cleared"

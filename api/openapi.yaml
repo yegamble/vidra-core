@@ -21664,8 +21664,8 @@ paths:
         the same device, address or network, with how strong each link is and
         what staff decided about it. Links are evidence for a person to weigh,
         not proof: households, offices and VPNs share addresses. No address,
-        cookie or stored code is ever returned. Something more than 50 accounts
-        share is left out and counted in `too_common_count`. At most 100
+        cookie or stored code is ever returned. An address or network more than
+        50 accounts share is left out and counted in `too_common_count`. At most 100
         accounts are returned; `linked_total` counts them all. Moderators may
         look up only ordinary accounts and are shown only ordinary accounts
         (`includes_staff` is false). Every lookup is written to the audit log,
@@ -21705,6 +21705,12 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: The account was deleted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The lookup could not be recorded, so nothing was returned.
           content:
             application/json:
               schema:
@@ -27929,7 +27935,7 @@ components:
       properties:
         kind: {type: string, enum: [device, address, network]}
         shared_count: {type: integer, format: int64, description: How many of this kind both accounts used.}
-        account_count: {type: integer, format: int64, description: "How many accounts used the least common of them, these two included."}
+        account_count: {type: integer, format: int64, description: "How many accounts used the least common of them, these two included; 51 means more than 50. Staff accounts are not counted for a moderator."}
         last_seen_at: {type: string, format: date-time, description: When the account looked up last used one.}
         other_last_seen_at: {type: string, format: date-time, description: When the linked account last used one.}
     AccountLinkReview:
@@ -27975,7 +27981,7 @@ components:
           items:
             $ref: "#/components/schemas/SignInDevice"
         recorded_count: {type: integer, format: int64, description: "Devices, addresses and networks there were to compare. Zero means nothing was recorded, not that nothing is linked."}
-        too_common_count: {type: integer, format: int64, description: How many of those too many accounts share to mean anything.}
+        too_common_count: {type: integer, format: int64, description: How many of those addresses and networks too many accounts share to mean anything.}
         linked:
           type: array
           description: Confirmed first, then undecided from strongest to weakest, dismissed last.
