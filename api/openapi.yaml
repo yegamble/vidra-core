@@ -27974,7 +27974,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SignInDevice"
-        recorded_count: {type: integer, format: int64, description: Devices, addresses and networks there were to compare. Zero means nothing was recorded, not that nothing is linked.}
+        recorded_count: {type: integer, format: int64, description: "Devices, addresses and networks there were to compare. Zero means nothing was recorded, not that nothing is linked."}
         too_common_count: {type: integer, format: int64, description: How many of those too many accounts share to mean anything.}
         linked:
           type: array
