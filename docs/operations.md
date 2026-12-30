@@ -1519,6 +1519,13 @@ last seen, except while the account is suspended or was closed by staff. Deletin
 deletes its rows. An account staff closed before fingerprints existed is filled in
 from the devices and sign-in networks already remembered about it.
 
+**Looking an account up.** `GET /api/v1/admin/users/{id}/investigation` lists the
+accounts seen on the same device, address or network, never the codes or an
+address. Anything more than 50 accounts share is ignored. Each lookup is written
+to the audit log (`admin.user.investigate`), and refused if that fails. Staff can
+confirm or dismiss a pair (`account_link_reviews`); the decision changes neither
+account, has no expiry, and goes when either account is deleted.
+
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
 proxy's own public address for every visitor, and unrelated accounts would share
 one. Private addresses are never recorded.

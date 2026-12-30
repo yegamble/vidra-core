@@ -76,6 +76,9 @@ WHERE r.n > sqlc.arg('keep')::bigint
 WITH devices AS (
     DELETE FROM user_known_devices d USING users u
     WHERE u.id = d.user_id AND u.deleted_at IS NOT NULL
+), links AS (
+    DELETE FROM account_link_reviews r USING users u
+    WHERE u.id IN (r.user_low, r.user_high) AND u.deleted_at IS NOT NULL
 )
 DELETE FROM login_throttles t USING users u
 WHERE u.id = t.user_id AND u.deleted_at IS NOT NULL;

@@ -168,6 +168,10 @@ const (
 	// early. The texts never appear, only their lengths.
 	ActionAdminUserSanction       = "admin.user.sanction"
 	ActionAdminUserSuspensionLift = "admin.user.suspension_lift"
+	// Staff looked up which accounts seem linked to one (a sensitive read, so it
+	// is recorded like a write), and what they decided about a pair.
+	ActionAdminUserInvestigate = "admin.user.investigate"
+	ActionAdminUserLinkReview  = "admin.user.link_review"
 	// An account holder appealed a warning, suspension or ban, and staff
 	// answered it. Lengths only, as above.
 	ActionAccountAppeal     = "account.appeal"

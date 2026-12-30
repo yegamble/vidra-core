@@ -47,6 +47,7 @@ type regReqRow struct {
 
 // authFakeRepo is a tiny in-memory auth.Repository for handler tests.
 type authFakeRepo struct {
+	links     linkFakes // see admin_investigation_test.go
 	sanctions []sqlcgen.AccountSanction
 	appeals   []*sqlcgen.AccountAppeal
 	// requested is every CreateRegistrationRequest argument, in order.
@@ -519,7 +520,7 @@ func (f *authFakeRepo) GetUserByID(_ context.Context, id uuid.UUID) (sqlcgen.Use
 			return u, nil
 		}
 	}
-	return sqlcgen.User{}, errors.New("not found")
+	return sqlcgen.User{}, pgx.ErrNoRows
 }
 
 // TransferInstanceOwner mirrors the one-statement marker swap in
