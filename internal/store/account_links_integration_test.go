@@ -96,6 +96,20 @@ func TestLinkedAccounts(t *testing.T) {
 	if err != nil || n.Recorded != 6 || n.TooCommon != 1 {
 		t.Errorf("counts = %+v, %v", n, err)
 	}
+	// Staff must not move any number a moderator sees, even past the crowd limit:
+	// three ordinary accounts and a moderator, with @crowd 3.
+	odd := []uuid.UUID{seed("odd1", "user"), seed("odd2", "user"), seed("odd3", "user")}
+	saw("device", "odd", append(odd, mod)...)
+	saw("address", "odd", append(odd, mod)...)
+	if _, got := list(odd[0], false, 100); strings.Count(got, "device*1/3=3") != 2 || strings.Count(got, "address*1/3=3") != 2 {
+		t.Errorf("a moderator can tell staff are there: %s", got)
+	}
+	for staff, want := range map[bool]int64{false: 0, true: 1} {
+		n, err := q.CountAccountFingerprints(ctx, sqlcgen.CountAccountFingerprintsParams{UserID: odd[0], Crowd: 3, IncludeStaff: staff})
+		if err != nil || n.TooCommon != want {
+			t.Errorf("too common, staff %v = %+v, want %d, %v", staff, n, want, err)
+		}
+	}
 	// Past @few a device stops being strong, and an address moderate.
 	rows, err := q.ListLinkedAccounts(ctx, sqlcgen.ListLinkedAccountsParams{UserID: me, Few: 1, Crowd: 3, MaxAccounts: 100})
 	if err != nil || rows[0].Weight != 2 || rows[len(rows)-1].Weight != 1 || names[rows[2].ID] == "device" {
@@ -127,13 +141,14 @@ func TestLinkedAccounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	owned, err := q.WithTx(tx).ListLinkedAccounts(ctx, sqlcgen.ListLinkedAccountsParams{UserID: farm[0], Few: 3, Crowd: 3, MaxAccounts: 100})
+	owned, err := q.WithTx(tx).ListLinkedAccounts(ctx, sqlcgen.ListLinkedAccountsParams{UserID: farm[0], Few: 3, Crowd: 9, MaxAccounts: 100})
 	if err != nil || len(owned) != 3 || owned[0].Total != 3 {
 		t.Errorf("with an owner among them: %+v, %v", owned, err)
 	}
 	for _, r := range owned {
-		if r.ID == farm[1] {
-			t.Error("a moderator was shown the owner")
+		// Five accounts on the device, four without the owner.
+		if r.ID == farm[1] || r.Accounts != 4 {
+			t.Errorf("a moderator can tell the owner is there: %+v", r)
 		}
 	}
 	if err := tx.Rollback(ctx); err != nil {

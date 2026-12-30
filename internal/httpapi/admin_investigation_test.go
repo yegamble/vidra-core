@@ -23,6 +23,8 @@ type linkFakes struct {
 	counts  sqlcgen.CountAccountFingerprintsRow
 	linked  []sqlcgen.ListLinkedAccountsRow
 	asked   sqlcgen.ListLinkedAccountsParams
+	counted sqlcgen.CountAccountFingerprintsParams
+	gone    bool
 	reviews []sqlcgen.ReviewAccountLinkParams
 	cleared []sqlcgen.ClearAccountLinkReviewParams
 }
@@ -31,7 +33,8 @@ func (f *authFakeRepo) ListKnownDevices(context.Context, uuid.UUID) ([]sqlcgen.L
 	return f.links.devices, nil
 }
 
-func (f *authFakeRepo) CountAccountFingerprints(context.Context, sqlcgen.CountAccountFingerprintsParams) (sqlcgen.CountAccountFingerprintsRow, error) {
+func (f *authFakeRepo) CountAccountFingerprints(_ context.Context, a sqlcgen.CountAccountFingerprintsParams) (sqlcgen.CountAccountFingerprintsRow, error) {
+	f.links.counted = a
 	return f.links.counts, nil
 }
 
@@ -41,6 +44,9 @@ func (f *authFakeRepo) ListLinkedAccounts(_ context.Context, a sqlcgen.ListLinke
 }
 
 func (f *authFakeRepo) ReviewAccountLink(_ context.Context, a sqlcgen.ReviewAccountLinkParams) (int64, error) {
+	if f.links.gone {
+		return 0, nil
+	}
 	f.links.reviews = append(f.links.reviews, a)
 	return 1, nil
 }
@@ -98,11 +104,15 @@ func TestInvestigateAccount(t *testing.T) {
 			t.Errorf("response carries %q: %s", leak, body)
 		}
 	}
+	// The web page repeats the crowd limit in words.
+	if links.asked.Crowd != 50 || links.counted.Crowd != 50 || links.asked.Few != 5 {
+		t.Errorf("limits = %+v", links.asked)
+	}
 	// A moderator is not shown staff; an admin is.
-	if got.IncludesStaff || links.asked.IncludeStaff || links.asked.UserID.String() != f.umaID {
+	if got.IncludesStaff || links.asked.IncludeStaff || links.counted.IncludeStaff || links.asked.UserID.String() != f.umaID {
 		t.Errorf("moderator asked %+v", links.asked)
 	}
-	if code, _ := investigate(f, f.ada, f.umaID); code != 200 || !links.asked.IncludeStaff {
+	if code, _ := investigate(f, f.ada, f.umaID); code != 200 || !links.asked.IncludeStaff || !links.counted.IncludeStaff {
 		t.Errorf("admin = %d, asked %+v", code, links.asked)
 	}
 	ev := findAudit(auditEvents(t, f.env.logs), observability.ActionAdminUserInvestigate, "success")
@@ -136,8 +146,11 @@ func TestInvestigateNeedsTheAuditLog(t *testing.T) {
 	f := newModFixture(t)
 	f.env.srv.auditLog = audit.NewService(&failingAudit{})
 	f.env.authRepo.links.linked = []sqlcgen.ListLinkedAccountsRow{{ID: uuid.New(), Username: "hidden-link", Total: 1}}
-	if code, body := investigate(f, f.ada, f.umaID); code != 503 || strings.Contains(body, "hidden-link") {
-		t.Fatalf("unrecorded lookup = %d %s", code, body)
+	for range 2 {
+		if code, body := investigate(f, f.ada, f.umaID); code != 503 || strings.Contains(body, "hidden-link") {
+			t.Fatalf("unrecorded lookup = %d %s", code, body)
+		}
+		f.env.srv.auditLog = nil // and with no log wired at all
 	}
 }
 
@@ -174,5 +187,17 @@ func TestReviewAccountLink(t *testing.T) {
 	ev = findAudit(auditEvents(t, f.env.logs), observability.ActionAdminUserLinkReview, "success")
 	if ev == nil || !strings.Contains(ev["reason"].(string), "other="+f.vicID+" verdict=confirmed") {
 		t.Errorf("decision not recorded: %v", ev)
+	}
+	// Deleted between the check and the write.
+	f.env.authRepo.links.gone = true
+	if rec := sendJSONAuth(f.env.srv, http.MethodPut, "/api/v1/admin/users/"+f.umaID+"/links/"+f.vicID, confirm, f.ada); rec.Code != 422 {
+		t.Errorf("deleted meanwhile = %d", rec.Code)
+	}
+	// The account looked up shows its own ban.
+	if got := sanction(f, f.ada, f.vicID, `{"kind":"ban","reason":"spam"}`); got != 204 {
+		t.Fatalf("ban = %d", got)
+	}
+	if _, body := investigate(f, f.ada, f.vicID); !strings.Contains(body, `"is_active":false`) || strings.Contains(body, `"banned_at":null`) {
+		t.Errorf("banned account = %s", body)
 	}
 }

@@ -116,7 +116,8 @@ func (s *Service) Investigate(ctx context.Context, callerID, targetID uuid.UUID,
 	if out.Devices, err = s.repo.ListKnownDevices(ctx, targetID); err != nil {
 		return Investigation{}, err
 	}
-	n, err := s.repo.CountAccountFingerprints(ctx, sqlcgen.CountAccountFingerprintsParams{UserID: targetID, Crowd: linkCrowd})
+	n, err := s.repo.CountAccountFingerprints(ctx, sqlcgen.CountAccountFingerprintsParams{
+		UserID: targetID, Crowd: linkCrowd, IncludeStaff: out.IncludesStaff})
 	if err != nil {
 		return Investigation{}, err
 	}

@@ -9,21 +9,19 @@
 -- An address or network more than @crowd accounts share says nothing about any of
 -- them and is skipped. A device is one browser, so a crowd on it is a finding,
 -- not noise: it stays, as moderate. Counting stops at @crowd + 1 either way.
--- Without @include_staff the count leaves staff out as well as the list does:
--- one more account than is listed would tell a moderator a staff account is there.
+-- Without @include_staff staff are left out before anything is counted: any number
+-- they had moved would tell a moderator a staff account is there.
 -- weight: 3 strong, 2 moderate, 1 weak, 0 nothing shared any more.
 WITH mine AS (
     SELECT f.kind, f.digest, f.last_seen_at, n.accounts
     FROM account_fingerprints f
     CROSS JOIN LATERAL (
-        SELECT CASE WHEN count(*) > sqlc.arg('crowd')::int THEN count(*)
-                    ELSE count(*) FILTER (WHERE u.deleted_at IS NULL
-                         AND (sqlc.arg('include_staff')::bool OR (u.role = 'user' AND NOT u.is_owner)))
-               END AS accounts
-        FROM (SELECT o.user_id FROM account_fingerprints o
+        SELECT count(*) AS accounts
+        FROM (SELECT 1 FROM account_fingerprints o
+              JOIN users u ON u.id = o.user_id AND u.deleted_at IS NULL
               WHERE o.kind = f.kind AND o.digest = f.digest
+                AND (sqlc.arg('include_staff')::bool OR (u.role = 'user' AND NOT u.is_owner))
               LIMIT sqlc.arg('crowd')::int + 1) c
-        JOIN users u ON u.id = c.user_id
     ) n
     WHERE f.user_id = sqlc.arg('user_id')
 ), shared AS (
@@ -72,14 +70,17 @@ WHERE l.place <= sqlc.arg('max_accounts')::int
 ORDER BY l.place, e.weight DESC, e.kind;
 
 -- name: CountAccountFingerprints :one
--- How much there is to compare, and how much of it was too common to use.
+-- How much there is to compare, and how much of it ListLinkedAccounts skipped as
+-- too common; the two must count alike.
 SELECT count(*)::bigint AS recorded,
        (count(*) FILTER (WHERE f.kind <> 'device' AND n.accounts > sqlc.arg('crowd')::int))::bigint AS too_common
 FROM account_fingerprints f
 CROSS JOIN LATERAL (
     SELECT count(*) AS accounts
     FROM (SELECT 1 FROM account_fingerprints o
+          JOIN users u ON u.id = o.user_id AND u.deleted_at IS NULL
           WHERE o.kind = f.kind AND o.digest = f.digest
+            AND (sqlc.arg('include_staff')::bool OR (u.role = 'user' AND NOT u.is_owner))
           LIMIT sqlc.arg('crowd')::int + 1) c
 ) n
 WHERE f.user_id = sqlc.arg('user_id');

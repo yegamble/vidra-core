@@ -36,15 +36,18 @@ FROM account_fingerprints f
 CROSS JOIN LATERAL (
     SELECT count(*) AS accounts
     FROM (SELECT 1 FROM account_fingerprints o
+          JOIN users u ON u.id = o.user_id AND u.deleted_at IS NULL
           WHERE o.kind = f.kind AND o.digest = f.digest
+            AND ($2::bool OR (u.role = 'user' AND NOT u.is_owner))
           LIMIT $1::int + 1) c
 ) n
-WHERE f.user_id = $2
+WHERE f.user_id = $3
 `
 
 type CountAccountFingerprintsParams struct {
-	Crowd  int32     `json:"crowd"`
-	UserID uuid.UUID `json:"user_id"`
+	Crowd        int32     `json:"crowd"`
+	IncludeStaff bool      `json:"include_staff"`
+	UserID       uuid.UUID `json:"user_id"`
 }
 
 type CountAccountFingerprintsRow struct {
@@ -52,9 +55,10 @@ type CountAccountFingerprintsRow struct {
 	TooCommon int64 `json:"too_common"`
 }
 
-// How much there is to compare, and how much of it was too common to use.
+// How much there is to compare, and how much of it ListLinkedAccounts skipped as
+// too common; the two must count alike.
 func (q *Queries) CountAccountFingerprints(ctx context.Context, arg CountAccountFingerprintsParams) (CountAccountFingerprintsRow, error) {
-	row := q.db.QueryRow(ctx, countAccountFingerprints, arg.Crowd, arg.UserID)
+	row := q.db.QueryRow(ctx, countAccountFingerprints, arg.Crowd, arg.IncludeStaff, arg.UserID)
 	var i CountAccountFingerprintsRow
 	err := row.Scan(&i.Recorded, &i.TooCommon)
 	return i, err
@@ -66,14 +70,12 @@ WITH mine AS (
     SELECT f.kind, f.digest, f.last_seen_at, n.accounts
     FROM account_fingerprints f
     CROSS JOIN LATERAL (
-        SELECT CASE WHEN count(*) > $2::int THEN count(*)
-                    ELSE count(*) FILTER (WHERE u.deleted_at IS NULL
-                         AND ($3::bool OR (u.role = 'user' AND NOT u.is_owner)))
-               END AS accounts
-        FROM (SELECT o.user_id FROM account_fingerprints o
+        SELECT count(*) AS accounts
+        FROM (SELECT 1 FROM account_fingerprints o
+              JOIN users u ON u.id = o.user_id AND u.deleted_at IS NULL
               WHERE o.kind = f.kind AND o.digest = f.digest
-              LIMIT $2::int + 1) c
-        JOIN users u ON u.id = c.user_id
+                AND ($2::bool OR (u.role = 'user' AND NOT u.is_owner))
+              LIMIT $3::int + 1) c
     ) n
     WHERE f.user_id = $4
 ), shared AS (
@@ -84,7 +86,7 @@ WITH mine AS (
                     ELSE 1 END) AS weight
     FROM mine m
     JOIN account_fingerprints o ON o.kind = m.kind AND o.digest = m.digest AND o.user_id <> $4
-    WHERE m.kind = 'device' OR m.accounts <= $2::int
+    WHERE m.kind = 'device' OR m.accounts <= $3::int
     GROUP BY o.user_id, m.kind
 ), reviewed AS (
     SELECT CASE WHEN r.user_low = $4 THEN r.user_high ELSE r.user_low END AS user_id,
@@ -109,7 +111,7 @@ WITH mine AS (
     LEFT JOIN user_bans b ON b.user_id = u.id
     LEFT JOIN account_sanctions sp ON sp.user_id = u.id AND sp.kind = 'suspension'
          AND sp.lifted_at IS NULL AND sp.ends_at > now()
-    WHERE $3::bool OR (u.role = 'user' AND NOT u.is_owner)
+    WHERE $2::bool OR (u.role = 'user' AND NOT u.is_owner)
 )
 SELECT l.id, l.username, l.display_name, l.role, l.is_owner, l.is_active, l.created_at,
        l.banned_at, l.suspended_until, l.verdict, l.decided_at, l.decided_by, l.weight, l.total,
@@ -124,8 +126,8 @@ ORDER BY l.place, e.weight DESC, e.kind
 
 type ListLinkedAccountsParams struct {
 	MaxAccounts  int32     `json:"max_accounts"`
-	Crowd        int32     `json:"crowd"`
 	IncludeStaff bool      `json:"include_staff"`
+	Crowd        int32     `json:"crowd"`
 	UserID       uuid.UUID `json:"user_id"`
 	Few          int32     `json:"few"`
 }
@@ -161,14 +163,14 @@ type ListLinkedAccountsRow struct {
 // An address or network more than @crowd accounts share says nothing about any of
 // them and is skipped. A device is one browser, so a crowd on it is a finding,
 // not noise: it stays, as moderate. Counting stops at @crowd + 1 either way.
-// Without @include_staff the count leaves staff out as well as the list does:
-// one more account than is listed would tell a moderator a staff account is there.
+// Without @include_staff staff are left out before anything is counted: any number
+// they had moved would tell a moderator a staff account is there.
 // weight: 3 strong, 2 moderate, 1 weak, 0 nothing shared any more.
 func (q *Queries) ListLinkedAccounts(ctx context.Context, arg ListLinkedAccountsParams) ([]ListLinkedAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listLinkedAccounts,
 		arg.MaxAccounts,
-		arg.Crowd,
 		arg.IncludeStaff,
+		arg.Crowd,
 		arg.UserID,
 		arg.Few,
 	)
