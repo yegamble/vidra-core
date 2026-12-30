@@ -150,7 +150,7 @@ func TestLinkedAccounts(t *testing.T) {
 		t.Fatalf("list = %s", got)
 	}
 	for _, r := range rows {
-		until := r.SuspendedUntil.Time.Sub(time.Now())
+		until := time.Until(r.SuspendedUntil.Time)
 		if r.BannedAt.Valid != (r.ID == farm[2]) || r.SuspendedUntil.Valid != (r.ID == farm[3]) || until > 48*time.Hour {
 			t.Errorf("%s: banned %v, suspended %v", names[r.ID], r.BannedAt, r.SuspendedUntil)
 		}
