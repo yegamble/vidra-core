@@ -1368,3 +1368,11 @@ func TestStaffMessageCannotBeMuted(t *testing.T) {
 		t.Errorf("notice = %+v, %v", repo.notifs, err)
 	}
 }
+
+func (f *fakeRepo) NotifyStaffMessage(_ context.Context, userID uuid.UUID) error {
+	f.notifs = slices.DeleteFunc(f.notifs, func(n sqlcgen.Notification) bool {
+		return n.UserID == userID && n.Type == "staff_message" && !n.ReadAt.Valid
+	})
+	f.notifs = append(f.notifs, sqlcgen.Notification{ID: uuid.New(), UserID: userID, Type: "staff_message", CreatedAt: time.Now()})
+	return nil
+}

@@ -805,6 +805,20 @@ func (q *Queries) NotifyReportMessage(ctx context.Context, messageID uuid.UUID) 
 	return result.RowsAffected(), nil
 }
 
+const notifyStaffMessage = `-- name: NotifyStaffMessage :exec
+WITH replaced AS (
+    DELETE FROM notifications WHERE user_id = $1 AND type = 'staff_message' AND read_at IS NULL
+)
+INSERT INTO notifications (user_id, type) VALUES ($1, 'staff_message')
+`
+
+// Replaces the unread one, so several messages in a row are one notification
+// that moves to the top: this type cannot be muted and must not pile up.
+func (q *Queries) NotifyStaffMessage(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, notifyStaffMessage, userID)
+	return err
+}
+
 const notifyStaffOfFederationFollowerRequest = `-- name: NotifyStaffOfFederationFollowerRequest :execrows
 INSERT INTO notifications (user_id, type, channel_id, remote_follow_id)
 SELECT u.id, 'federation_follower_request', rf.channel_id, rf.id

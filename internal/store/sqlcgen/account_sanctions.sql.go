@@ -36,7 +36,7 @@ const createAccountSanction = `-- name: CreateAccountSanction :one
 INSERT INTO account_sanctions (user_id, kind, reason, internal_note, hide_content, ends_at, created_by, sent_at)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7,
-        CASE WHEN $8::bool THEN now() END)
+        CASE WHEN $8::bool THEN clock_timestamp() END)
 RETURNING id, user_id, kind, reason, internal_note, hide_content, ends_at, created_at, created_by, lifted_at, lifted_by, acknowledged_at, sent_at
 `
 
@@ -51,6 +51,9 @@ type CreateAccountSanctionParams struct {
 	Send         bool               `json:"send"`
 }
 
+// sent_at is the clock and not now(): writers hold the user's row lock here, so
+// it follows the order messages become visible in, which created_at (the start
+// of the transaction, before the wait for the lock) does not.
 func (q *Queries) CreateAccountSanction(ctx context.Context, arg CreateAccountSanctionParams) (AccountSanction, error) {
 	row := q.db.QueryRow(ctx, createAccountSanction,
 		arg.UserID,
@@ -328,7 +331,7 @@ const listStaffMessages = `-- name: ListStaffMessages :many
 SELECT id, internal_note AS body, sent_at, acknowledged_at AS read_at
 FROM account_sanctions
 WHERE user_id = $1 AND kind = 'note' AND sent_at IS NOT NULL
-ORDER BY created_at DESC, id DESC
+ORDER BY sent_at DESC, id DESC
 LIMIT 200
 `
 
@@ -383,7 +386,7 @@ func (q *Queries) LockUserForSanction(ctx context.Context, id uuid.UUID) (uuid.U
 
 const markStaffMessagesRead = `-- name: MarkStaffMessagesRead :execrows
 WITH seen AS (
-    SELECT s.created_at FROM account_sanctions s
+    SELECT s.sent_at FROM account_sanctions s
     WHERE s.id = $2 AND s.user_id = $1 AND s.sent_at IS NOT NULL
 ), told AS (
     UPDATE notifications n
@@ -391,13 +394,12 @@ WITH seen AS (
     FROM seen
     WHERE n.user_id = $1 AND n.type = 'staff_message' AND n.read_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM account_sanctions later
-                      WHERE later.user_id = $1 AND later.sent_at IS NOT NULL
-                        AND later.created_at > seen.created_at)
+                      WHERE later.user_id = $1 AND later.sent_at > seen.sent_at)
 )
 UPDATE account_sanctions m
 SET acknowledged_at = COALESCE(m.acknowledged_at, now())
 FROM seen
-WHERE m.user_id = $1 AND m.sent_at IS NOT NULL AND m.created_at <= seen.created_at
+WHERE m.user_id = $1 AND m.sent_at <= seen.sent_at
 `
 
 type MarkStaffMessagesReadParams struct {

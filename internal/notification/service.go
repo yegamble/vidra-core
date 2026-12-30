@@ -163,6 +163,7 @@ type Repository interface {
 	NotifyStaffOfNewRegistrationRequest(ctx context.Context, requestID uuid.UUID) (int64, error)
 	NotifyStaffOfNewAppeal(ctx context.Context, appealID uuid.UUID) (int64, error)
 	NotifyAppealDecided(ctx context.Context, appealID uuid.UUID) (int64, error)
+	NotifyStaffMessage(ctx context.Context, userID uuid.UUID) error
 	NotifyStaffOfQuarantinedUpload(ctx context.Context, videoID uuid.UUID) (int64, error)
 	NotifyStaffOfFederationFollowerRequest(ctx context.Context, remoteFollowID uuid.UUID) (int64, error)
 	NotifyStaffOfInstanceFollowerRequest(ctx context.Context) (int64, error)
@@ -852,8 +853,7 @@ func (s *Service) NotifyAccountWarning(ctx context.Context, userID uuid.UUID) er
 }
 
 // NotifyStaffMessage tells the account holder the moderators wrote to them, on
-// the same terms as NotifyAccountWarning.
+// the same terms as NotifyAccountWarning, but at most one unread at a time.
 func (s *Service) NotifyStaffMessage(ctx context.Context, userID uuid.UUID) error {
-	_, err := s.repo.CreateNotification(ctx, sqlcgen.CreateNotificationParams{UserID: userID, Type: TypeStaffMessage})
-	return err
+	return s.repo.NotifyStaffMessage(ctx, userID)
 }

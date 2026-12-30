@@ -1,8 +1,11 @@
 -- name: CreateAccountSanction :one
+-- sent_at is the clock and not now(): writers hold the user's row lock here, so
+-- it follows the order messages become visible in, which created_at (the start
+-- of the transaction, before the wait for the lock) does not.
 INSERT INTO account_sanctions (user_id, kind, reason, internal_note, hide_content, ends_at, created_by, sent_at)
 VALUES (sqlc.arg('user_id'), sqlc.arg('kind'), sqlc.arg('reason'), sqlc.arg('internal_note'),
         sqlc.arg('hide_content'), sqlc.narg('ends_at'), sqlc.narg('created_by'),
-        CASE WHEN sqlc.arg('send')::bool THEN now() END)
+        CASE WHEN sqlc.arg('send')::bool THEN clock_timestamp() END)
 RETURNING *;
 
 -- name: ListAccountSanctions :many
@@ -96,7 +99,7 @@ WHERE id = sqlc.arg('id') AND lifted_at IS NULL;
 SELECT id, internal_note AS body, sent_at, acknowledged_at AS read_at
 FROM account_sanctions
 WHERE user_id = $1 AND kind = 'note' AND sent_at IS NOT NULL
-ORDER BY created_at DESC, id DESC
+ORDER BY sent_at DESC, id DESC
 LIMIT 200;
 
 -- name: MarkStaffMessagesRead :execrows
@@ -104,7 +107,7 @@ LIMIT 200;
 -- the message they saw, so one that arrives meanwhile stays unread. Zero rows
 -- means it is not theirs; an already read one still counts.
 WITH seen AS (
-    SELECT s.created_at FROM account_sanctions s
+    SELECT s.sent_at FROM account_sanctions s
     WHERE s.id = sqlc.arg('id') AND s.user_id = sqlc.arg('user_id') AND s.sent_at IS NOT NULL
 ), told AS (
     UPDATE notifications n
@@ -112,10 +115,9 @@ WITH seen AS (
     FROM seen
     WHERE n.user_id = sqlc.arg('user_id') AND n.type = 'staff_message' AND n.read_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM account_sanctions later
-                      WHERE later.user_id = sqlc.arg('user_id') AND later.sent_at IS NOT NULL
-                        AND later.created_at > seen.created_at)
+                      WHERE later.user_id = sqlc.arg('user_id') AND later.sent_at > seen.sent_at)
 )
 UPDATE account_sanctions m
 SET acknowledged_at = COALESCE(m.acknowledged_at, now())
 FROM seen
-WHERE m.user_id = sqlc.arg('user_id') AND m.sent_at IS NOT NULL AND m.created_at <= seen.created_at;
+WHERE m.user_id = sqlc.arg('user_id') AND m.sent_at <= seen.sent_at;

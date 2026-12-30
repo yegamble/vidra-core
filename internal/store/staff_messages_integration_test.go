@@ -61,9 +61,12 @@ func TestStaffMessages(t *testing.T) {
 	first := note(user, "first", true)
 	second := note(user, "second", true)
 	for range 2 {
-		if _, err := q.CreateNotification(ctx, sqlcgen.CreateNotificationParams{UserID: user, Type: "staff_message"}); err != nil {
+		if err := q.NotifyStaffMessage(ctx, user); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if unread(user) != 1 {
+		t.Errorf("%d unread notices, want one however many messages", unread(user))
 	}
 	if _, err := q.CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{UserID: user, Kind: "warning", Reason: "r", InternalNote: "n", Send: true}); err == nil {
 		t.Error("a warning's staff text was marked as sent")
@@ -77,8 +80,8 @@ func TestStaffMessages(t *testing.T) {
 		t.Errorf("marked %d rows through a private note or another account", n)
 	}
 	// Seeing the first says nothing about the second, which arrived later.
-	if n := read(user, first); n != 1 || unread(user) != 2 {
-		t.Errorf("read first = %d rows with %d notices left, want 1 and 2", n, unread(user))
+	if n := read(user, first); n != 1 || unread(user) != 1 {
+		t.Errorf("read first = %d rows with %d notices left, want 1 and 1", n, unread(user))
 	}
 	if msgs, _ = q.ListStaffMessages(ctx, user); msgs[0].ReadAt.Valid || !msgs[1].ReadAt.Valid {
 		t.Errorf("after the first: %+v", msgs)
@@ -89,6 +92,26 @@ func TestStaffMessages(t *testing.T) {
 	}
 	if msgs, _ = q.ListStaffMessages(ctx, user); !msgs[0].ReadAt.Valid || !msgs[1].ReadAt.Time.Equal(was) {
 		t.Errorf("the first reading must be kept: %+v", msgs)
+	}
+	// Two writers: the one that started first may be the one that commits last.
+	tx, err := st.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
+		t.Fatal(err)
+	}
+	quick := note(user, "started last", true)
+	if _, err := q.WithTx(tx).CreateAccountSanction(ctx, sqlcgen.CreateAccountSanctionParams{UserID: user, Kind: "note", InternalNote: "started first", Send: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read(user, quick)
+	if msgs, _ = q.ListStaffMessages(ctx, user); msgs[0].Body != "started first" || msgs[0].ReadAt.Valid {
+		t.Errorf("a message nobody saw was marked read: %+v", msgs[0])
 	}
 	var touched bool
 	if err := st.Pool.QueryRow(ctx, `SELECT acknowledged_at IS NOT NULL FROM account_sanctions WHERE id = $1`, private).Scan(&touched); err != nil || touched {

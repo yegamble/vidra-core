@@ -1289,3 +1289,11 @@ func (f *notifFakeRepo) NotifyAppealDecided(_ context.Context, id uuid.UUID) (in
 	f.appealsTold = append(f.appealsTold, "decided:"+id.String())
 	return 1, nil
 }
+
+func (f *notifFakeRepo) NotifyStaffMessage(_ context.Context, userID uuid.UUID) error {
+	f.notifs = slices.DeleteFunc(f.notifs, func(n sqlcgen.Notification) bool {
+		return n.UserID == userID && n.Type == "staff_message" && !n.ReadAt.Valid
+	})
+	f.notifs = append(f.notifs, sqlcgen.Notification{ID: uuid.New(), UserID: userID, Type: "staff_message", CreatedAt: time.Now()})
+	return nil
+}
