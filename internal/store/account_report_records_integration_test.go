@@ -94,7 +94,7 @@ func TestAccountReportRecords(t *testing.T) {
 	exec(`UPDATE videos SET channel_id = $2 WHERE id = $1`, moved, sold)
 	resolve(second, mod, "accepted")
 	resolve(first, mod, "accepted")
-	if rows := upheld(owner); len(rows) != 1 || rows[0].Total != 2 || !rows[0].ReportID.Valid || rows[0].TargetType != "video" || rows[0].Reasons[0] != "spam" {
+	if rows := upheld(owner); len(rows) != 1 || rows[0].Total != 2 || !rows[0].ReportExists || rows[0].TargetType != "video" || rows[0].Reasons[0] != "spam" {
 		t.Errorf("upheld = %+v", rows)
 	}
 	reporters(buyer, 0)
@@ -102,10 +102,47 @@ func TestAccountReportRecords(t *testing.T) {
 	// Everything reported is deleted, the comment before staff got to it.
 	exec(`DELETE FROM videos WHERE id IN ($1, $2)`, clip, moved)
 	exec(`DELETE FROM comments WHERE id = $1`, comment)
-	if rows := upheld(owner); len(rows) != 1 || rows[0].Total != 2 || rows[0].ReportID.Valid {
+	if rows := upheld(owner); len(rows) != 1 || rows[0].Total != 2 || rows[0].ReportExists {
 		t.Errorf("upheld after deletion = %+v", rows)
 	}
 	reporters(owner, 3)
+
+	// An admin can still take one back, by an id the report no longer has.
+	if _, err := q.DeleteReport(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if rows := upheld(owner); len(rows) != 1 || rows[0].Total != 1 || rows[0].ReportID != first {
+		t.Errorf("upheld after taking one back = %+v", rows)
+	}
+
+	// The first owner is gone when staff decide: it is nobody's, not the new owner's.
+	leaver := user()
+	passed := video(channel(leaver))
+	orphan := one(byVideo, ann, passed)
+	exec(`UPDATE videos SET channel_id = $2 WHERE id = $1`, passed, sold)
+	name := uuid.NewString()
+	if n, err := q.AnonymizeDeletedUser(ctx, sqlcgen.AnonymizeDeletedUserParams{ID: leaver, Username: "deleted-" + name, Email: name + "@deleted.invalid"}); err != nil || n != 1 {
+		t.Fatalf("anonymize = %d, %v", n, err)
+	}
+	resolve(orphan, mod, "accepted")
+	if rows := upheld(buyer); len(rows) != 0 {
+		t.Errorf("a report about someone else was upheld against the new owner: %+v", rows)
+	}
+	reporters(buyer, 0)
+
+	// A direct message, and a report an older version deletes with no more than this.
+	sender := user()
+	talk := one(`INSERT INTO conversations DEFAULT VALUES RETURNING id`)
+	msg := one(`INSERT INTO messages (conversation_id, sender_id, body) VALUES ($1, $2, 'm') RETURNING id`, talk, sender)
+	dm := one(`INSERT INTO reports (reporter_id, target_type, message_id, message_body_snapshot, reason) VALUES ($1, 'message', $2, 'm', 'r') RETURNING id`, ann, msg)
+	resolve(dm, mod, "accepted")
+	if rows := upheld(sender); len(rows) != 1 || rows[0].TargetType != "message" {
+		t.Errorf("message = %+v", rows)
+	}
+	exec(`DELETE FROM reports WHERE id = $1`, dm)
+	if rows := upheld(sender); len(rows) != 0 {
+		t.Errorf("a deleted report is still upheld: %+v", rows)
+	}
 
 	// Staff change their mind; an admin deletes a report outright.
 	other, again := user(), user()
@@ -127,12 +164,19 @@ func TestAccountReportRecords(t *testing.T) {
 	open := one(byVideo, ann, kept)
 	resolve(one(byVideo, ann, yes), mod, "accepted")
 	exec(`UPDATE account_report_records SET reported_at = now() - interval '91 days' WHERE user_id = $1`, again)
-	exec(`DELETE FROM videos WHERE id IN ($1, $2)`, gone, yes)
+	exec(`DELETE FROM videos WHERE id = $1`, gone)
+	exec(`DELETE FROM channels WHERE id = (SELECT channel_id FROM videos WHERE id = $1)`, yes)
 	late := video(channel(again))
 	one(byVideo, ben, late)
 	exec(`DELETE FROM videos WHERE id = $1`, late)
 	if err := q.DeleteTracesOfDeletedAccounts(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Who reported is forgotten then too, and only recent reporters count.
+	reporters(again, 1)
+	var named int
+	if err := tx.QueryRow(ctx, `SELECT count(reporter_id) FROM account_report_records WHERE user_id = $1 AND status = 'accepted'`, again).Scan(&named); err != nil || named != 0 {
+		t.Errorf("%d old upheld reports still name who reported, %v", named, err)
 	}
 	left := func(id uuid.UUID) (n int) {
 		t.Helper()

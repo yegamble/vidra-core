@@ -1,9 +1,9 @@
 -- What an account was reported for (migration 0224); written by a trigger.
 
 -- name: ListUpheldReports :many
--- The reports about an account that staff accepted, newest first. report_id is
--- NULL once the report went with what was reported. total ignores the limit.
-SELECT r.id AS report_id, a.target_type, a.reasons, a.reported_at,
+-- The reports about an account that staff accepted, newest first. report_exists is
+-- false once the report went with what was reported. total ignores the limit.
+SELECT a.report_id, (r.id IS NOT NULL)::bool AS report_exists, a.target_type, a.reasons, a.reported_at,
        COALESCE(a.resolved_at, a.reported_at)::timestamptz AS upheld_at, count(*) OVER () AS total
 FROM account_report_records a
 LEFT JOIN reports r ON r.id = a.report_id

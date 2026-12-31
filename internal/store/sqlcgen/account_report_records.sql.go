@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const countRecentReporters = `-- name: CountRecentReporters :one
@@ -36,7 +35,7 @@ func (q *Queries) CountRecentReporters(ctx context.Context, arg CountRecentRepor
 
 const listUpheldReports = `-- name: ListUpheldReports :many
 
-SELECT r.id AS report_id, a.target_type, a.reasons, a.reported_at,
+SELECT a.report_id, (r.id IS NOT NULL)::bool AS report_exists, a.target_type, a.reasons, a.reported_at,
        COALESCE(a.resolved_at, a.reported_at)::timestamptz AS upheld_at, count(*) OVER () AS total
 FROM account_report_records a
 LEFT JOIN reports r ON r.id = a.report_id
@@ -51,17 +50,18 @@ type ListUpheldReportsParams struct {
 }
 
 type ListUpheldReportsRow struct {
-	ReportID   pgtype.UUID `json:"report_id"`
-	TargetType string      `json:"target_type"`
-	Reasons    []string    `json:"reasons"`
-	ReportedAt time.Time   `json:"reported_at"`
-	UpheldAt   time.Time   `json:"upheld_at"`
-	Total      int64       `json:"total"`
+	ReportID     uuid.UUID `json:"report_id"`
+	ReportExists bool      `json:"report_exists"`
+	TargetType   string    `json:"target_type"`
+	Reasons      []string  `json:"reasons"`
+	ReportedAt   time.Time `json:"reported_at"`
+	UpheldAt     time.Time `json:"upheld_at"`
+	Total        int64     `json:"total"`
 }
 
 // What an account was reported for (migration 0224); written by a trigger.
-// The reports about an account that staff accepted, newest first. report_id is
-// NULL once the report went with what was reported. total ignores the limit.
+// The reports about an account that staff accepted, newest first. report_exists is
+// false once the report went with what was reported. total ignores the limit.
 func (q *Queries) ListUpheldReports(ctx context.Context, arg ListUpheldReportsParams) ([]ListUpheldReportsRow, error) {
 	rows, err := q.db.Query(ctx, listUpheldReports, arg.UserID, arg.MaxReports)
 	if err != nil {
@@ -73,6 +73,7 @@ func (q *Queries) ListUpheldReports(ctx context.Context, arg ListUpheldReportsPa
 		var i ListUpheldReportsRow
 		if err := rows.Scan(
 			&i.ReportID,
+			&i.ReportExists,
 			&i.TargetType,
 			&i.Reasons,
 			&i.ReportedAt,

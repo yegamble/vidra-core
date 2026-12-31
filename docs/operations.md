@@ -1541,8 +1541,9 @@ about (`account_report_records`): who reported, the kind of content, the chosen
 reasons, the dates and the outcome, never the reporter's words or the content. The
 investigation above lists the ones staff accepted. A report that was not accepted is
 dropped 90 days after it was filed once the report itself is gone. An accepted one
-is kept until the account is deleted, or an admin deletes that report. Reports lost before
-this existed cannot be recovered.
+is kept until the account is deleted or an admin removes it, and who reported is
+forgotten after 90 days. Staff who delete content before accepting the report leave
+it unaccepted. Reports lost before this existed cannot be recovered.
 
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
 proxy's own public address for every visitor, and unrelated accounts would share

@@ -242,7 +242,8 @@ DELETE FROM reports WHERE id = $1
 // Hard-delete a report row (admin purge). Notifications referencing it cascade
 // away (0042 FK). Returns rows deleted so the caller can log 0 vs 1; the
 // endpoint is idempotent either way. What it left on the account's record (0224)
-// goes too: deleting the report is how an admin takes one back.
+// goes too, also when the report went earlier with what it was about: this is how an
+// admin takes one back.
 func (q *Queries) DeleteReport(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteReport, id)
 	if err != nil {

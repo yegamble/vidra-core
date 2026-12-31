@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/observability"
@@ -99,7 +98,7 @@ func TestInvestigateAccount(t *testing.T) {
 
 	// The second went with the video it was about.
 	links.upheld = []sqlcgen.ListUpheldReportsRow{
-		{ReportID: pgtype.UUID{Bytes: vic, Valid: true}, TargetType: "comment", Reasons: []string{"spam"}, ReportedAt: now, UpheldAt: now, Total: 7},
+		{ReportID: vic, ReportExists: true, TargetType: "comment", Reasons: []string{"spam"}, ReportedAt: now, UpheldAt: now, Total: 7},
 		{TargetType: "video", Reasons: []string{}, ReportedAt: now, UpheldAt: now, Total: 7},
 	}
 
@@ -120,7 +119,7 @@ func TestInvestigateAccount(t *testing.T) {
 	if l := got.Linked[1]; l.Strength != nil || l.Evidence == nil || len(l.Evidence) != 0 || l.Review == nil || l.Review.Verdict != "confirmed" || *l.Review.DecidedBy != "ada" {
 		t.Errorf("reviewed link = %+v", l)
 	}
-	if u := got.UpheldReports; len(u) != 2 || got.UpheldReportTotal != 7 || u[0].ReportID == nil || *u[0].ReportID != f.vicID || u[0].Reasons[0] != "spam" || u[1].ReportID != nil {
+	if u := got.UpheldReports; len(u) != 2 || got.UpheldReportTotal != 7 || u[0].ReportID != f.vicID || !u[0].Exists || u[0].Reasons[0] != "spam" || u[1].Exists {
 		t.Errorf("upheld = %+v", u)
 	}
 	if got.RecentReporterCount != 3 || links.recent.WindowDays != 90 || links.recent.UserID.String() != f.umaID {

@@ -55,10 +55,11 @@ type linkedAccountView struct {
 	Review   *linkReviewView         `json:"review"`
 }
 
-// upheldReportView is a report staff accepted. ReportID is nil once the report was
-// deleted along with what it was about.
+// upheldReportView is a report staff accepted. Exists is false once the report was
+// deleted along with what it was about; an admin can still delete it by its id.
 type upheldReportView struct {
-	ReportID   *string   `json:"report_id"`
+	ReportID   string    `json:"report_id"`
+	Exists     bool      `json:"report_exists"`
 	TargetType string    `json:"target_type"`
 	Reasons    []string  `json:"predefined_reasons"`
 	ReportedAt time.Time `json:"reported_at"`
@@ -125,12 +126,8 @@ func (s *Server) handleInvestigateAccount(c *echo.Context) error {
 		UpheldReports: make([]upheldReportView, 0, len(res.Upheld)), UpheldReportTotal: res.UpheldTotal, RecentReporterCount: res.RecentReporters,
 	}
 	for _, r := range res.Upheld {
-		v := upheldReportView{TargetType: r.TargetType, Reasons: r.Reasons, ReportedAt: r.ReportedAt, UpheldAt: r.UpheldAt}
-		if r.ReportID.Valid {
-			id := uuid.UUID(r.ReportID.Bytes).String()
-			v.ReportID = &id
-		}
-		out.UpheldReports = append(out.UpheldReports, v)
+		out.UpheldReports = append(out.UpheldReports, upheldReportView{ReportID: r.ReportID.String(), Exists: r.ReportExists,
+			TargetType: r.TargetType, Reasons: r.Reasons, ReportedAt: r.ReportedAt, UpheldAt: r.UpheldAt})
 	}
 	for _, d := range res.Devices {
 		out.Devices = append(out.Devices, signInDeviceView{Label: d.Label, FirstSeenAt: d.FirstSeenAt, LastSeenAt: d.LastSeenAt})

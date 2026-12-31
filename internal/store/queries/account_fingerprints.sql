@@ -87,6 +87,11 @@ WITH devices AS (
       AND (u.deleted_at IS NOT NULL
            OR (a.status <> 'accepted' AND a.reported_at < now() - interval '90 days'
                AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.id = a.report_id)))
+), reporters AS (
+    -- And who reported is only of use in those same 90 days.
+    UPDATE account_report_records a SET reporter_id = NULL, reporter_domain = NULL
+    WHERE a.reported_at < now() - interval '90 days' AND a.status = 'accepted'
+      AND (a.reporter_id IS NOT NULL OR a.reporter_domain IS NOT NULL)
 )
 DELETE FROM login_throttles t USING users u
 WHERE u.id = t.user_id AND u.deleted_at IS NOT NULL;
