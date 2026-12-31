@@ -91,6 +91,12 @@ func (f *fakeRepo) MarkStaffMessagesRead(context.Context, sqlcgen.MarkStaffMessa
 	return 0, nil
 }
 
+func (f *fakeRepo) ListUpheldReports(context.Context, sqlcgen.ListUpheldReportsParams) ([]sqlcgen.ListUpheldReportsRow, error) {
+	return nil, nil
+}
+func (f *fakeRepo) CountRecentReporters(context.Context, sqlcgen.CountRecentReportersParams) (int64, error) {
+	return 0, nil
+}
 func (f *fakeRepo) ListKnownDevices(context.Context, uuid.UUID) ([]sqlcgen.ListKnownDevicesRow, error) {
 	return nil, nil
 }

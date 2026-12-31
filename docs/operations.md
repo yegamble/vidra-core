@@ -1532,8 +1532,17 @@ which restrictions each would get if they were automatic. Nothing applies them: 
 is worked out on request, stores nothing, and is audited like a lookup
 (`admin.restrictions.preview`). Dismissing a pair takes it off the list. The rules
 are in the header of `internal/store/queries/restriction_preview.sql`; the limits in
-`internal/admin/restriction_preview.go`. Deleting a reported video or comment also
-deletes its reports, so they stop counting against the account.
+`internal/admin/restriction_preview.go`. Reports count from the account's
+record below, so deleting what was reported does not hide them.
+
+**What an account was reported for.** Deleting a video or comment deletes its
+reports, so a database trigger also notes each report against the account it was
+about (`account_report_records`): who reported, the kind of content, the chosen
+reasons, the dates and the outcome, never the reporter's words or the content. The
+investigation above lists the ones staff accepted. A report that was not accepted is
+dropped 90 days after it was filed once the report itself is gone. An accepted one
+is kept until the account is deleted, or an admin deletes that report. Reports lost before
+this existed cannot be recovered.
 
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
 proxy's own public address for every visitor, and unrelated accounts would share

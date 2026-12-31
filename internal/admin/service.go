@@ -127,6 +127,9 @@ type Repository interface {
 	ReviewAccountLink(ctx context.Context, arg sqlcgen.ReviewAccountLinkParams) (int64, error)
 	PreviewRestrictions(ctx context.Context, arg sqlcgen.PreviewRestrictionsParams) ([]sqlcgen.PreviewRestrictionsRow, error)
 	ClearAccountLinkReview(ctx context.Context, arg sqlcgen.ClearAccountLinkReviewParams) error
+	// What an account was reported for (0224).
+	ListUpheldReports(ctx context.Context, arg sqlcgen.ListUpheldReportsParams) ([]sqlcgen.ListUpheldReportsRow, error)
+	CountRecentReporters(ctx context.Context, arg sqlcgen.CountRecentReportersParams) (int64, error)
 	// Per-user rolling-24h upload quota override (user_daily_quotas) and the
 	// ledger it is measured against.
 	GetUserDailyQuota(ctx context.Context, userID uuid.UUID) (int64, error)

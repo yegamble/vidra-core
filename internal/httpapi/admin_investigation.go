@@ -55,6 +55,16 @@ type linkedAccountView struct {
 	Review   *linkReviewView         `json:"review"`
 }
 
+// upheldReportView is a report staff accepted. ReportID is nil once the report was
+// deleted along with what it was about.
+type upheldReportView struct {
+	ReportID   *string   `json:"report_id"`
+	TargetType string    `json:"target_type"`
+	Reasons    []string  `json:"predefined_reasons"`
+	ReportedAt time.Time `json:"reported_at"`
+	UpheldAt   time.Time `json:"upheld_at"`
+}
+
 type investigationResponse struct {
 	Account        investigatedAccountView `json:"account"`
 	Devices        []signInDeviceView      `json:"devices"`
@@ -63,6 +73,10 @@ type investigationResponse struct {
 	Linked         []linkedAccountView     `json:"linked"`
 	LinkedTotal    int64                   `json:"linked_total"`
 	IncludesStaff  bool                    `json:"includes_staff"`
+
+	UpheldReports       []upheldReportView `json:"upheld_reports"`
+	UpheldReportTotal   int64              `json:"upheld_report_total"`
+	RecentReporterCount int64              `json:"recent_reporter_count"`
 }
 
 type reviewAccountLinkRequest struct {
@@ -108,6 +122,15 @@ func (s *Server) handleInvestigateAccount(c *echo.Context) error {
 		Account: newInvestigatedAccountView(res.Account), Devices: make([]signInDeviceView, 0, len(res.Devices)),
 		RecordedCount: res.Recorded, TooCommonCount: res.TooCommon,
 		Linked: make([]linkedAccountView, 0, len(res.Linked)), LinkedTotal: res.Total, IncludesStaff: res.IncludesStaff,
+		UpheldReports: make([]upheldReportView, 0, len(res.Upheld)), UpheldReportTotal: res.UpheldTotal, RecentReporterCount: res.RecentReporters,
+	}
+	for _, r := range res.Upheld {
+		v := upheldReportView{TargetType: r.TargetType, Reasons: r.Reasons, ReportedAt: r.ReportedAt, UpheldAt: r.UpheldAt}
+		if r.ReportID.Valid {
+			id := uuid.UUID(r.ReportID.Bytes).String()
+			v.ReportID = &id
+		}
+		out.UpheldReports = append(out.UpheldReports, v)
 	}
 	for _, d := range res.Devices {
 		out.Devices = append(out.Devices, signInDeviceView{Label: d.Label, FirstSeenAt: d.FirstSeenAt, LastSeenAt: d.LastSeenAt})

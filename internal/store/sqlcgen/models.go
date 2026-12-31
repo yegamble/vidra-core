@@ -59,6 +59,18 @@ type AccountLinkReview struct {
 	DecidedAt time.Time   `json:"decided_at"`
 }
 
+type AccountReportRecord struct {
+	ReportID       uuid.UUID          `json:"report_id"`
+	UserID         uuid.UUID          `json:"user_id"`
+	ReporterID     pgtype.UUID        `json:"reporter_id"`
+	ReporterDomain *string            `json:"reporter_domain"`
+	TargetType     string             `json:"target_type"`
+	Reasons        []string           `json:"reasons"`
+	Status         string             `json:"status"`
+	ReportedAt     time.Time          `json:"reported_at"`
+	ResolvedAt     pgtype.Timestamptz `json:"resolved_at"`
+}
+
 type AccountSanction struct {
 	ID             uuid.UUID          `json:"id"`
 	UserID         uuid.UUID          `json:"user_id"`

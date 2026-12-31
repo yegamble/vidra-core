@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/audit"
 	"github.com/vidra/vidra-core/internal/observability"
@@ -30,6 +31,17 @@ type linkFakes struct {
 	// see admin_restriction_preview_test.go
 	preview   []sqlcgen.PreviewRestrictionsRow
 	previewed sqlcgen.PreviewRestrictionsParams
+	upheld    []sqlcgen.ListUpheldReportsRow
+	recent    sqlcgen.CountRecentReportersParams
+}
+
+func (f *authFakeRepo) ListUpheldReports(context.Context, sqlcgen.ListUpheldReportsParams) ([]sqlcgen.ListUpheldReportsRow, error) {
+	return f.links.upheld, nil
+}
+
+func (f *authFakeRepo) CountRecentReporters(_ context.Context, a sqlcgen.CountRecentReportersParams) (int64, error) {
+	f.links.recent = a
+	return 3, nil
 }
 
 func (f *authFakeRepo) ListKnownDevices(context.Context, uuid.UUID) ([]sqlcgen.ListKnownDevicesRow, error) {
@@ -85,6 +97,12 @@ func TestInvestigateAccount(t *testing.T) {
 	reviewed := sqlcgen.ListLinkedAccountsRow{ID: uuid.New(), Username: "old", Role: "user", Total: 2, Verdict: &verdict, DecidedBy: &by}
 	links.linked = []sqlcgen.ListLinkedAccountsRow{row, second, reviewed}
 
+	// The second went with the video it was about.
+	links.upheld = []sqlcgen.ListUpheldReportsRow{
+		{ReportID: pgtype.UUID{Bytes: vic, Valid: true}, TargetType: "comment", Reasons: []string{"spam"}, ReportedAt: now, UpheldAt: now, Total: 7},
+		{TargetType: "video", Reasons: []string{}, ReportedAt: now, UpheldAt: now, Total: 7},
+	}
+
 	code, body := investigate(f, f.mo, f.umaID)
 	if code != 200 {
 		t.Fatalf("investigate = %d %s", code, body)
@@ -101,6 +119,12 @@ func TestInvestigateAccount(t *testing.T) {
 	}
 	if l := got.Linked[1]; l.Strength != nil || l.Evidence == nil || len(l.Evidence) != 0 || l.Review == nil || l.Review.Verdict != "confirmed" || *l.Review.DecidedBy != "ada" {
 		t.Errorf("reviewed link = %+v", l)
+	}
+	if u := got.UpheldReports; len(u) != 2 || got.UpheldReportTotal != 7 || u[0].ReportID == nil || *u[0].ReportID != f.vicID || u[0].Reasons[0] != "spam" || u[1].ReportID != nil {
+		t.Errorf("upheld = %+v", u)
+	}
+	if got.RecentReporterCount != 3 || links.recent.WindowDays != 90 || links.recent.UserID.String() != f.umaID {
+		t.Errorf("recent reporters = %d, asked %+v", got.RecentReporterCount, links.recent)
 	}
 	for _, leak := range []string{"secret-hash", "digest", "@example.test", `"email"`} {
 		if strings.Contains(body, leak) {

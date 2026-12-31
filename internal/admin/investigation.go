@@ -34,6 +34,8 @@ const (
 	linkCrowd = 50
 	// linkMaxAccounts bounds one answer; Total says how many there were.
 	linkMaxAccounts = 100
+	// maxUpheldReports bounds the reports one answer lists.
+	maxUpheldReports = 50
 )
 
 // ErrInvalidVerdict: the caller skipped the HTTP layer's validation.
@@ -90,6 +92,11 @@ type Investigation struct {
 	Total               int64
 	// IncludesStaff is false for a moderator, who is not shown staff accounts.
 	IncludesStaff bool
+	// Upheld is the newest reports staff accepted about the account, UpheldTotal
+	// all of them. RecentReporters is how many people reported it within
+	// previewWindowDays, whatever became of it short of a rejection.
+	Upheld                       []sqlcgen.ListUpheldReportsRow
+	UpheldTotal, RecentReporters int64
 }
 
 // Investigate gathers the accounts that look linked to one. A moderator may ask
@@ -114,6 +121,15 @@ func (s *Service) Investigate(ctx context.Context, callerID, targetID uuid.UUID,
 		return Investigation{}, err
 	}
 	if out.Devices, err = s.repo.ListKnownDevices(ctx, targetID); err != nil {
+		return Investigation{}, err
+	}
+	if out.Upheld, err = s.repo.ListUpheldReports(ctx, sqlcgen.ListUpheldReportsParams{UserID: targetID, MaxReports: maxUpheldReports}); err != nil {
+		return Investigation{}, err
+	}
+	if len(out.Upheld) > 0 {
+		out.UpheldTotal = out.Upheld[0].Total
+	}
+	if out.RecentReporters, err = s.repo.CountRecentReporters(ctx, sqlcgen.CountRecentReportersParams{UserID: targetID, WindowDays: previewWindowDays}); err != nil {
 		return Investigation{}, err
 	}
 	n, err := s.repo.CountAccountFingerprints(ctx, sqlcgen.CountAccountFingerprintsParams{
