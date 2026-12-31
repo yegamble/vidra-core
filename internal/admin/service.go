@@ -125,6 +125,7 @@ type Repository interface {
 	CountAccountFingerprints(ctx context.Context, arg sqlcgen.CountAccountFingerprintsParams) (sqlcgen.CountAccountFingerprintsRow, error)
 	ListLinkedAccounts(ctx context.Context, arg sqlcgen.ListLinkedAccountsParams) ([]sqlcgen.ListLinkedAccountsRow, error)
 	ReviewAccountLink(ctx context.Context, arg sqlcgen.ReviewAccountLinkParams) (int64, error)
+	PreviewRestrictions(ctx context.Context, arg sqlcgen.PreviewRestrictionsParams) ([]sqlcgen.PreviewRestrictionsRow, error)
 	ClearAccountLinkReview(ctx context.Context, arg sqlcgen.ClearAccountLinkReviewParams) error
 	// Per-user rolling-24h upload quota override (user_daily_quotas) and the
 	// ledger it is measured against.

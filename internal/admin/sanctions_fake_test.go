@@ -103,6 +103,10 @@ func (f *fakeRepo) ListLinkedAccounts(context.Context, sqlcgen.ListLinkedAccount
 	return nil, nil
 }
 
+func (f *fakeRepo) PreviewRestrictions(context.Context, sqlcgen.PreviewRestrictionsParams) ([]sqlcgen.PreviewRestrictionsRow, error) {
+	return nil, nil
+}
+
 func (f *fakeRepo) ReviewAccountLink(context.Context, sqlcgen.ReviewAccountLinkParams) (int64, error) {
 	return 1, nil
 }

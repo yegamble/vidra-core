@@ -27,6 +27,9 @@ type linkFakes struct {
 	gone    bool
 	reviews []sqlcgen.ReviewAccountLinkParams
 	cleared []sqlcgen.ClearAccountLinkReviewParams
+	// see admin_restriction_preview_test.go
+	preview   []sqlcgen.PreviewRestrictionsRow
+	previewed sqlcgen.PreviewRestrictionsParams
 }
 
 func (f *authFakeRepo) ListKnownDevices(context.Context, uuid.UUID) ([]sqlcgen.ListKnownDevicesRow, error) {

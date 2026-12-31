@@ -1526,6 +1526,15 @@ to the audit log (`admin.user.investigate`), and refused if that fails. Staff ca
 confirm or dismiss a pair (`account_link_reviews`); the decision changes neither
 account, has no expiry, and goes when either account is deleted.
 
+**Automatic restrictions, report only.** `GET /api/v1/admin/restriction-preview`
+lists the accounts that look like a banned or suspended person coming back, and
+which restrictions each would get if they were automatic. Nothing applies them: it
+is worked out on request, stores nothing, and is audited like a lookup
+(`admin.restrictions.preview`). Dismissing a pair takes it off the list. The rules
+are in the header of `internal/store/queries/restriction_preview.sql`; the limits in
+`internal/admin/restriction_preview.go`. Deleting a reported video or comment also
+deletes its reports, so they stop counting against the account.
+
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
 proxy's own public address for every visitor, and unrelated accounts would share
 one. Private addresses are never recorded.

@@ -97,17 +97,12 @@ func (s *Server) handleInvestigateAccount(c *echo.Context) error {
 	if err != nil {
 		return s.sanctionError(c, observability.ActionAdminUserInvestigate, callerID, targetID, err)
 	}
-	auditErr := errors.New("no durable audit log is wired")
-	if s.auditLog != nil {
-		auditErr = s.auditEventErr(c, audit.Event{
-			Action: observability.ActionAdminUserInvestigate, Result: observability.ResultSuccess, ActorID: callerID.String(),
-			Reason:       "target=" + targetID.String() + " linked=" + strconv.FormatInt(res.Total, 10),
-			ResourceType: auditResourceUser, ResourceID: targetID.String(),
-		})
-	}
-	if auditErr != nil {
-		s.logger.ErrorContext(c.Request().Context(), "account lookup withheld: not recorded", "error", auditErr)
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "the lookup could not be recorded in the audit log, so it was not done")
+	if err := s.recordLookup(c, audit.Event{
+		Action: observability.ActionAdminUserInvestigate, Result: observability.ResultSuccess, ActorID: callerID.String(),
+		Reason:       "target=" + targetID.String() + " linked=" + strconv.FormatInt(res.Total, 10),
+		ResourceType: auditResourceUser, ResourceID: targetID.String(),
+	}); err != nil {
+		return err
 	}
 	out := investigationResponse{
 		Account: newInvestigatedAccountView(res.Account), Devices: make([]signInDeviceView, 0, len(res.Devices)),
@@ -132,6 +127,20 @@ func (s *Server) handleInvestigateAccount(c *echo.Context) error {
 		out.Linked = append(out.Linked, v)
 	}
 	return c.JSON(http.StatusOK, out)
+}
+
+// recordLookup writes a sensitive read to the audit log. An error means it was not
+// recorded, and the caller must then return nothing it read.
+func (s *Server) recordLookup(c *echo.Context, ev audit.Event) error {
+	err := errors.New("no durable audit log is wired")
+	if s.auditLog != nil {
+		err = s.auditEventErr(c, ev)
+	}
+	if err == nil {
+		return nil
+	}
+	s.logger.ErrorContext(c.Request().Context(), "account lookup withheld: not recorded", "action", ev.Action, "error", err)
+	return echo.NewHTTPError(http.StatusServiceUnavailable, "the lookup could not be recorded in the audit log, so it was not done")
 }
 
 func (s *Server) handleReviewAccountLink(c *echo.Context) error {

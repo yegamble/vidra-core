@@ -172,6 +172,9 @@ const (
 	// is recorded like a write), and what they decided about a pair.
 	ActionAdminUserInvestigate = "admin.user.investigate"
 	ActionAdminUserLinkReview  = "admin.user.link_review"
+	// Staff looked at whom automatic restrictions would affect: it names accounts
+	// that seem linked, so it is recorded like a lookup.
+	ActionAdminRestrictionPreview = "admin.restrictions.preview"
 	// An account holder appealed a warning, suspension or ban, and staff
 	// answered it. Lengths only, as above.
 	ActionAccountAppeal     = "account.appeal"
