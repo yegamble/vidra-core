@@ -8,8 +8,8 @@
 -- Never the reporter's words nor what was reported. report_id is no foreign key,
 -- because the row outlives the report. An admin deleting the report deletes the row
 -- too, also when the report itself is already gone (DeleteReport). After 90 days
--- (DeleteTracesOfDeletedAccounts) a row says no more who reported, and one that was
--- not upheld goes once its report is gone. All of them go with the account.
+-- (DeleteTracesOfDeletedAccounts) an upheld row says no more who reported, and one
+-- that was not upheld goes once its report is gone. All of them go with the account.
 CREATE TABLE account_report_records (
     report_id       UUID        PRIMARY KEY,
     user_id         UUID        NOT NULL REFERENCES users (id) ON DELETE CASCADE,

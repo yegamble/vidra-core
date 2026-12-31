@@ -354,8 +354,8 @@ func (s *Service) Resolve(ctx context.Context, moderatorID, reportID uuid.UUID, 
 
 // Delete hard-deletes a report row (admin purge; moderators only resolve).
 // Idempotent, matching the other admin deletes (watched words, video unblock):
-// deleting an unknown or already-deleted report is a no-op. Notifications
-// referencing the report cascade away (0042 FK).
+// an unknown report is a no-op, and one that went with its content still leaves the
+// account's record (0224). Notifications referencing it cascade away (0042 FK).
 func (s *Service) Delete(ctx context.Context, reportID uuid.UUID) error {
 	_, err := s.repo.DeleteReport(ctx, reportID)
 	return err
