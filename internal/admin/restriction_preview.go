@@ -53,7 +53,8 @@ type PreviewedAccount struct {
 	Confirmed, OpenedAfter bool
 	Shared                 []string
 	Reporters, Dislikes    int64
-	WarnedAt               *time.Time
+	// WarnedAt is the latest warning, or the end of the latest suspension.
+	WarnedAt *time.Time
 	// LapsesAt is when a moderate match is forgiven; nil for the other tiers.
 	LapsesAt *time.Time
 }

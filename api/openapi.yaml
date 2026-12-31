@@ -21725,8 +21725,7 @@ paths:
         person coming back. `very_strong`: staff confirmed the match, or the
         account was opened after the penalty on a device at most 5 accounts use
         and on the same address or network. `moderate`: any other shared device,
-        or an address at most 5 accounts use, until 30 days pass without new
-        trouble. `weak`: anything less, but only when in the last 90 days 3
+        until 30 days pass without an upheld report, a warning or a suspension. `weak`: anything less, but only when in the last 90 days 3
         people reported the account or its content, 10 people disliked its
         videos and fewer liked them, or staff warned or suspended it. Pairs staff
         dismissed are left out. Staff accounts are never listed or counted,
@@ -28063,9 +28062,9 @@ components:
           type: array
           description: What the two have in common. Can be empty when staff confirmed the match.
           items: {type: string, enum: [device, address, network]}
-        reporter_count: {type: integer, format: int64, description: People who reported the account or its content in the last 90 days; rejected reports are left out.}
+        reporter_count: {type: integer, format: int64, description: "Other people who reported the account or its content in the last 90 days, a remote server counting as one. Rejected reports, and those on content deleted since, are left out."}
         dislike_count: {type: integer, format: int64, description: People who disliked its videos in the last 90 days.}
-        warned_at: {type: [string, "null"], format: date-time, description: The latest warning or suspension staff did not withdraw.}
+        warned_at: {type: [string, "null"], format: date-time, description: "The latest warning, or the end of the latest suspension; withdrawn ones are left out."}
         lapses_at: {type: [string, "null"], format: date-time, description: When a moderate match would be forgiven. Null for the other tiers.}
     RestrictionPreview:
       type: object

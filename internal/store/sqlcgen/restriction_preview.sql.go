@@ -13,8 +13,8 @@ import (
 
 const previewRestrictions = `-- name: PreviewRestrictions :many
 
-WITH held AS (
-    SELECT u.id, u.username, LEAST(b.banned_at, sp.created_at)::timestamptz AS since,
+WITH RECURSIVE penalised AS (
+    SELECT u.id, u.username, COALESCE(b.banned_at, sp.created_at)::timestamptz AS since,
            (b.user_id IS NOT NULL)::bool AS banned
     FROM users u
     LEFT JOIN user_bans b ON b.user_id = u.id AND NOT u.is_active
@@ -22,6 +22,18 @@ WITH held AS (
          AND sp.lifted_at IS NULL AND sp.ends_at > now()
     WHERE u.deleted_at IS NULL AND u.role = 'user' AND NOT u.is_owner
       AND (b.user_id IS NOT NULL OR sp.id IS NOT NULL)
+), spells AS (
+    -- A ban or suspension that replaces a suspension closes it in the same
+    -- transaction, so at the same now(): follow those back to when it all began.
+    SELECT p.id, p.since FROM penalised p
+    UNION
+    SELECT s.user_id, s.created_at
+    FROM spells sl
+    JOIN account_sanctions s ON s.user_id = sl.id AND s.kind = 'suspension' AND s.lifted_at = sl.since
+), held AS (
+    SELECT p.id, p.username, p.banned, min(sl.since)::timestamptz AS since
+    FROM penalised p JOIN spells sl ON sl.id = p.id
+    GROUP BY p.id, p.username, p.banned
 ), things AS (
     SELECT t.kind, t.digest, n.accounts
     FROM (SELECT DISTINCT f.kind, f.digest FROM account_fingerprints f JOIN held h ON h.id = f.user_id) t
@@ -34,10 +46,11 @@ WITH held AS (
     ) n
     WHERE n.accounts > 1
 ), shared AS (
-    SELECT o.user_id, f.user_id AS held_id, min(o.first_seen_at) AS began,
+    SELECT o.user_id, f.user_id AS held_id, -- The device is what earns weight 2, so older, weaker evidence must
+           -- not have used up its time.
+           COALESCE(min(o.first_seen_at) FILTER (WHERE t.kind = 'device'), min(o.first_seen_at)) AS began,
            bool_or(t.kind = 'device') AS device, bool_or(t.kind = 'address') AS address, bool_or(t.kind = 'network') AS network,
-           bool_or(t.kind = 'device' AND t.accounts <= $3::int) AS close_device,
-           bool_or(t.kind = 'address' AND t.accounts <= $3::int) AS close_address
+           bool_or(t.kind = 'device' AND t.accounts <= $3::int) AS close_device
     FROM things t
     JOIN account_fingerprints f ON f.kind = t.kind AND f.digest = t.digest
     JOIN held h ON h.id = f.user_id
@@ -55,7 +68,7 @@ WITH held AS (
            GREATEST(h.since, u.created_at, s.began, r.decided_at) AS began,
            CASE WHEN r.verdict = 'confirmed'
                      OR (s.close_device AND (s.address OR s.network) AND u.created_at > h.since) THEN 3
-                WHEN s.device OR s.close_address THEN 2
+                WHEN s.device THEN 2
                 ELSE 1 END AS weight
     FROM (SELECT user_id, held_id FROM shared UNION SELECT user_id, held_id FROM reviewed) ids
     JOIN held h ON h.id = ids.held_id
@@ -70,11 +83,11 @@ WITH held AS (
     ORDER BY p.user_id, p.weight DESC, p.began DESC, p.held_id
 ), reported AS (
     SELECT x.user_id,
-           count(DISTINCT x.reporter) FILTER (WHERE x.status <> 'rejected'
+           count(DISTINCT x.reporter) FILTER (WHERE x.status <> 'rejected' AND x.reporter <> x.user_id::text
                AND x.created_at > now() - make_interval(days => $4::int)) AS reporters,
            max(x.resolved_at) FILTER (WHERE x.status = 'accepted') AS upheld_at
     FROM (SELECT COALESCE(r.reported_user_id, ch.owner_id, cm.user_id, m.sender_id) AS user_id,
-                 COALESCE(r.reporter_id::text, r.remote_reporter_actor_url) AS reporter,
+                 COALESCE(r.reporter_id::text, r.remote_reporter_domain) AS reporter,
                  r.status, r.created_at, r.resolved_at
           FROM reports r
           LEFT JOIN videos v ON v.id = r.video_id
@@ -101,7 +114,7 @@ WITH held AS (
     ) d
     CROSS JOIN LATERAL (
         -- One that ran out still counts; one staff withdrew does not.
-        SELECT max(s.created_at)::timestamptz AS warned_at FROM account_sanctions s
+        SELECT max(COALESCE(s.ends_at, s.created_at))::timestamptz AS warned_at FROM account_sanctions s
         WHERE s.user_id = b.user_id AND s.kind IN ('warning', 'suspension') AND s.lifted_by IS NULL
     ) w
 ), decided AS (
@@ -191,12 +204,15 @@ type PreviewRestrictionsRow struct {
 // account closed without a recorded ban does not count as banned (0198).
 //
 // weight, per pair: 3 confirmed by staff, or a device few accounts use plus the same
-// address or network on an account opened after the penalty; 2 a device, or an
-// address few accounts use; 1 the rest. The device alone, or an account that was
-// already there, is as likely to be a relative. Crowds as in ListLinkedAccounts.
+// address or network on an account opened after the penalty; 2 any other shared
+// device; 1 the rest: an address alone is never more. The device alone, or an
+// account that was already there, is as likely to be a relative. Crowds as in
+// ListLinkedAccounts.
 //
-// 2 lapses @grace_days after the match began or the account last got into
-// trouble; 1, and a lapsed 2, matter only past a threshold of recent trouble.
+// 2 lapses @grace_days after the match began or the account last had a report
+// upheld, a warning or the end of a suspension; 1, and a lapsed 2, matter only
+// past a threshold of recent trouble. Deleting a reported video or comment deletes
+// its reports, so that trouble is forgotten: keep it elsewhere before enforcing.
 func (q *Queries) PreviewRestrictions(ctx context.Context, arg PreviewRestrictionsParams) ([]PreviewRestrictionsRow, error) {
 	rows, err := q.db.Query(ctx, previewRestrictions,
 		arg.MaxAccounts,

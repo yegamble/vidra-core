@@ -1532,7 +1532,8 @@ which restrictions each would get if they were automatic. Nothing applies them: 
 is worked out on request, stores nothing, and is audited like a lookup
 (`admin.restrictions.preview`). Dismissing a pair takes it off the list. The rules
 are in the header of `internal/store/queries/restriction_preview.sql`; the limits in
-`internal/admin/restriction_preview.go`.
+`internal/admin/restriction_preview.go`. Deleting a reported video or comment also
+deletes its reports, so they stop counting against the account.
 
 **Behind a proxy or CDN**, set `TRUSTED_PROXY_CIDRS`. Without it core may see the
 proxy's own public address for every visitor, and unrelated accounts would share

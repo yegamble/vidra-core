@@ -99,6 +99,16 @@ func TestPreviewRestrictions(t *testing.T) {
 	back := seed("back", 5)
 	saw("device", "d1", 5, banned, back)
 	saw("network", "n1", 5, banned, back)
+	// Suspended, extended, then banned: the account opened during the first
+	// suspension still came after the penalty.
+	escalated, during := seed("escalated", 90), seed("during", 22)
+	exec(`INSERT INTO account_sanctions (user_id, kind, reason, created_at, ends_at, lifted_at) VALUES
+		($1, 'suspension', 'r', now() - interval '25 days', now(), now() - interval '20 days'),
+		($1, 'suspension', 'r', now() - interval '20 days', now(), now() - interval '4 days'),
+		($1, 'suspension', 'r', now() - interval '80 days', now() - interval '70 days', now() - interval '70 days')`, escalated)
+	ban(escalated, 4)
+	saw("device", "esc", 5, escalated, during)
+	saw("network", "esc", 5, escalated, during)
 	// The same, but it was already there: a relative, as likely as not.
 	relative := seed("relative", 200)
 	saw("device", "d2", 5, banned, relative)
@@ -127,6 +137,12 @@ func TestPreviewRestrictions(t *testing.T) {
 		saw("device", fmt.Sprint("o", i), 50, old, seed(label, 200))
 	}
 	saw("device", "o3", 2, old, seed("lately", 200))
+	// The clock runs from the ban when that came last, and from the device when a
+	// weaker link is older.
+	saw("device", "h1", 100, banned, seed("housemate", 200))
+	next := seed("nextdoor", 200)
+	saw("network", "o4", 60, old, next)
+	saw("device", "o4", 1, old, next)
 	// Suspended counts like banned; one that ended, or an account closed with no
 	// ban on record, does not.
 	suspended, over, closed, self := seed("suspended", 90), seed("over", 90), seed("closed", 90), seed("self", 90)
@@ -199,6 +215,30 @@ func TestPreviewRestrictions(t *testing.T) {
 		return id
 	}
 	disliked, mixed, warned, withdrawn, rejected, stale := weak("disliked"), weak("mixed"), weak("warned"), weak("withdrawn"), weak("rejected"), weak("stale")
+	// One's own report, a second account on one remote server, and trouble that is
+	// too old do not count; a comment and a suspension that just ended do.
+	own, remote, commented := weak("own"), weak("remote"), weak("commented")
+	oldwarned, olddisliked, served := weak("oldwarned"), weak("olddisliked"), weak("served")
+	ownVideo := video(own)
+	reporter(own, "open", 3)
+	exec(`INSERT INTO reports (reporter_id, target_type, video_id, reason) VALUES ($1, 'video', $2, 'r')`, own, ownVideo)
+	flag := func(kind, column string, target uuid.UUID) {
+		t.Helper()
+		exec(`INSERT INTO reports (target_type, `+column+`, reason, remote_reporter_actor_url, remote_reporter_domain, remote_flag_activity_id)
+			VALUES ($1, $2, 'r', $3, 'a.example', $3)`, kind, target, "https://a.example/"+uuid.NewString())
+	}
+	flag("account", "reported_user_id", remote)
+	flag("video", "video_id", video(remote))
+	flag("account", "reported_user_id", commented)
+	exec(`WITH c AS (INSERT INTO comments (video_id, user_id, body) VALUES ($1, $2, 'c') RETURNING id)
+		INSERT INTO reports (reporter_id, target_type, comment_id, reason) SELECT $3::uuid, 'comment', id, 'r' FROM c`, ownVideo, commented, relative)
+	exec(`INSERT INTO account_sanctions (user_id, kind, reason, created_at) VALUES ($1, 'warning', 'r', now() - interval '100 days')`, oldwarned)
+	exec(`INSERT INTO account_sanctions (user_id, kind, reason, created_at, ends_at, lifted_at)
+		VALUES ($1, 'suspension', 'r', now() - interval '100 days', now() - interval '1 day', now() - interval '1 day')`, served)
+	rate(video(olddisliked), "dislike", relative, browser)
+	exec(`UPDATE video_ratings SET updated_at = now() - interval '100 days' WHERE video_id IN
+		(SELECT v.id FROM videos v JOIN channels c ON c.id = v.channel_id WHERE c.owner_id = $1)`, olddisliked)
+	saw("network", "both", 5, suspended, relative)
 	rate(video(disliked), "dislike", relative, browser, disliked)
 	v := video(mixed)
 	rate(v, "dislike", relative, browser)
@@ -212,10 +252,10 @@ func TestPreviewRestrictions(t *testing.T) {
 
 	rows, mine := look()
 	want := map[string]string{
-		"back": "very_strong", "ofsuspended": "very_strong", "twice": "very_strong", "sure": "very_strong", "nearstaff": "very_strong",
-		"relative": "moderate", "browser": "moderate", "address": "moderate", "lately": "moderate", "upheld": "moderate",
+		"back": "very_strong", "ofsuspended": "very_strong", "twice": "very_strong", "sure": "very_strong", "nearstaff": "very_strong", "during": "very_strong",
+		"relative": "moderate", "browser": "moderate", "housemate": "moderate", "nextdoor": "moderate", "lately": "moderate", "upheld": "moderate",
 		"busy1": "moderate", "busy2": "moderate", "busy3": "moderate", "nearstaff2": "moderate",
-		"reported": "weak", "disliked": "weak", "warned": "weak",
+		"reported": "weak", "disliked": "weak", "warned": "weak", "commented": "weak", "served": "weak",
 	}
 	for l, r := range mine {
 		if want[l] != r.Outcome {
@@ -227,13 +267,13 @@ func TestPreviewRestrictions(t *testing.T) {
 			t.Errorf("%s is missing", l)
 		}
 	}
-	// Counted without being listed: forgiven; and the neighbour, three in the
-	// cafe, and four weak ones without enough trouble.
+	// Counted without being listed: forgiven; and the neighbour, one with only
+	// the address in common, three in the cafe, and eight without enough trouble.
 	a, b := before[0], rows[0]
 	for name, got := range map[string][2]int64{
-		"held": {b.Held - a.Held, 5}, "comparable": {b.Comparable - a.Comparable, 5},
-		"very strong": {b.VeryStrong - a.VeryStrong, 5}, "moderate": {b.Moderate - a.Moderate, 9}, "weak": {b.Weak - a.Weak, 3},
-		"lapsed": {b.Lapsed - a.Lapsed, 1}, "waiting": {b.Waiting - a.Waiting, 8},
+		"held": {b.Held - a.Held, 6}, "comparable": {b.Comparable - a.Comparable, 6},
+		"very strong": {b.VeryStrong - a.VeryStrong, 6}, "moderate": {b.Moderate - a.Moderate, 10}, "weak": {b.Weak - a.Weak, 5},
+		"lapsed": {b.Lapsed - a.Lapsed, 1}, "waiting": {b.Waiting - a.Waiting, 13},
 	} {
 		if got[0] != got[1] {
 			t.Errorf("%s = %d, want %d", name, got[0], got[1])
@@ -245,6 +285,12 @@ func TestPreviewRestrictions(t *testing.T) {
 	if r := mine["twice"]; r.HeldID.Bytes != suspended || r.HeldBanned || r.Matches != 1 {
 		t.Errorf("a dismissed match is still named: %+v", r)
 	}
+	if d := time.Since(mine["during"].HeldSince.Time).Hours() / 24; d < 24.9 || d > 25.1 {
+		t.Errorf("the penalty began %.1f days ago, want 25", d)
+	}
+	if mine["relative"].Matches != 2 {
+		t.Errorf("relative = %+v", mine["relative"])
+	}
 	if r := mine["sure"]; !r.Confirmed || r.Device || r.OpenedAfter {
 		t.Errorf("sure = %+v", r)
 	}
@@ -252,7 +298,7 @@ func TestPreviewRestrictions(t *testing.T) {
 		t.Errorf("trouble = %+v %+v %+v", mine["reported"], mine["disliked"], mine["warned"])
 	}
 	// The match began 2 days ago, so 28 remain; an upheld report starts it again.
-	for l, days := range map[string]int{"lately": 28, "upheld": 25} {
+	for l, days := range map[string]int{"lately": 28, "upheld": 25, "housemate": 20, "nextdoor": 29} {
 		if left := time.Until(mine[l].LapsesAt.Time); left > time.Duration(days)*24*time.Hour || left < time.Duration(days)*24*time.Hour-time.Hour {
 			t.Errorf("%s lapses in %s, want %d days", l, left, days)
 		}
