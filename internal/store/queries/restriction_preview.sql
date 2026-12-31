@@ -18,8 +18,8 @@
 --
 -- 2 lapses @grace_days after the match began or the account last had a report
 -- upheld, a warning or the end of a suspension; 1, and a lapsed 2, matter only
--- past a threshold of recent trouble. Deleting a reported video or comment deletes
--- its reports, so that trouble is forgotten: keep it elsewhere before enforcing.
+-- past a threshold of recent trouble. Reports are read from the account's record
+-- (0224), so deleting what was reported does not make them go away.
 WITH RECURSIVE penalised AS (
     SELECT u.id, u.username, COALESCE(b.banned_at, sp.created_at)::timestamptz AS since,
            (b.user_id IS NOT NULL)::bool AS banned
@@ -91,19 +91,14 @@ WITH RECURSIVE penalised AS (
     FROM pairs p
     ORDER BY p.user_id, p.weight DESC, p.began DESC, p.held_id
 ), reported AS (
-    SELECT x.user_id,
-           count(DISTINCT x.reporter) FILTER (WHERE x.status <> 'rejected' AND x.reporter <> x.user_id::text
-               AND x.created_at > now() - make_interval(days => sqlc.arg('window_days')::int)) AS reporters,
-           max(x.resolved_at) FILTER (WHERE x.status = 'accepted') AS upheld_at
-    FROM (SELECT COALESCE(r.reported_user_id, ch.owner_id, cm.user_id, m.sender_id) AS user_id,
-                 COALESCE(r.reporter_id::text, r.remote_reporter_domain) AS reporter,
-                 r.status, r.created_at, r.resolved_at
-          FROM reports r
-          LEFT JOIN videos v ON v.id = r.video_id
-          LEFT JOIN channels ch ON ch.id = v.channel_id
-          LEFT JOIN comments cm ON cm.id = r.comment_id
-          LEFT JOIN messages m ON m.id = r.message_id) x
-    GROUP BY x.user_id
+    SELECT r.user_id,
+           -- As CountRecentReporters.
+           count(DISTINCT COALESCE(r.reporter_id::text, r.reporter_domain)) FILTER (WHERE r.status <> 'rejected'
+               AND r.reporter_id IS DISTINCT FROM r.user_id
+               AND r.reported_at > now() - make_interval(days => sqlc.arg('window_days')::int)) AS reporters,
+           max(r.resolved_at) FILTER (WHERE r.status = 'accepted') AS upheld_at
+    FROM account_report_records r
+    GROUP BY r.user_id
 ), judged AS (
     SELECT b.*, COALESCE(rp.reporters, 0) AS reporters, d.dislikes, w.warned_at,
            (GREATEST(b.began, rp.upheld_at, w.warned_at) + make_interval(days => sqlc.arg('grace_days')::int))::timestamptz AS lapses_at,

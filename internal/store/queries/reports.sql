@@ -116,7 +116,12 @@ WHERE (sqlc.narg('status')::text IS NULL
 -- name: DeleteReport :execrows
 -- Hard-delete a report row (admin purge). Notifications referencing it cascade
 -- away (0042 FK). Returns rows deleted so the caller can log 0 vs 1; the
--- endpoint is idempotent either way.
+-- endpoint is idempotent either way. What it left on the account's record (0224)
+-- goes too, also when the report went earlier with what it was about: this is how an
+-- admin takes one back.
+WITH recorded AS (
+    DELETE FROM account_report_records WHERE report_id = $1
+)
 DELETE FROM reports WHERE id = $1;
 
 -- name: ResolveReport :one

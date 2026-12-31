@@ -42,6 +42,19 @@ WITH devices AS (
 ), links AS (
     DELETE FROM account_link_reviews r USING users u
     WHERE u.id IN (r.user_low, r.user_high) AND u.deleted_at IS NOT NULL
+), report_records AS (
+    -- Also the retention of 0224: a complaint nobody upheld, whose report is gone,
+    -- says nothing after the 90 days in which it counts.
+    DELETE FROM account_report_records a USING users u
+    WHERE u.id = a.user_id
+      AND (u.deleted_at IS NOT NULL
+           OR (a.status <> 'accepted' AND a.reported_at < now() - interval '90 days'
+               AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.id = a.report_id)))
+), reporters AS (
+    -- And who reported is only of use in those same 90 days.
+    UPDATE account_report_records a SET reporter_id = NULL, reporter_domain = NULL
+    WHERE a.reported_at < now() - interval '90 days' AND a.status = 'accepted'
+      AND (a.reporter_id IS NOT NULL OR a.reporter_domain IS NOT NULL)
 )
 DELETE FROM login_throttles t USING users u
 WHERE u.id = t.user_id AND u.deleted_at IS NOT NULL

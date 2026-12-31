@@ -11417,7 +11417,9 @@ paths:
         Permanently removes a report row (admin purge). Restricted to admins —
         moderators resolve reports but cannot delete them. Idempotent like the
         other admin deletes: deleting an unknown or already-deleted report still
-        returns 204. Notifications referencing the report are removed with it.
+        returns 204. Notifications referencing the report are removed with it, and
+        so is what it left on the reported account's record, even when the report
+        itself went earlier along with what it was about.
         Audited as moderation.report.delete.
       tags: [moderation]
       security:
@@ -21662,7 +21664,8 @@ paths:
       description: >-
         The devices the account signed in from, and the other accounts seen on
         the same device, address or network, with how strong each link is and
-        what staff decided about it. Links are evidence for a person to weigh,
+        what staff decided about it; also the reports about the account that
+        staff accepted. Links are evidence for a person to weigh,
         not proof: households, offices and VPNs share addresses. No address,
         cookie or stored code is ever returned. An address or network more than
         50 accounts share is left out and counted in `too_common_count`. At most 100
@@ -28018,7 +28021,7 @@ components:
         last_seen_at: {type: string, format: date-time}
     AccountInvestigation:
       type: object
-      required: [account, devices, recorded_count, too_common_count, linked, linked_total, includes_staff]
+      required: [account, devices, recorded_count, too_common_count, linked, linked_total, includes_staff, upheld_reports, upheld_report_total, recent_reporter_count]
       properties:
         account:
           $ref: "#/components/schemas/InvestigatedAccount"
@@ -28035,6 +28038,27 @@ components:
             $ref: "#/components/schemas/LinkedAccount"
         linked_total: {type: integer, format: int64}
         includes_staff: {type: boolean, description: False when staff accounts were left out because the caller is a moderator.}
+        upheld_reports:
+          type: array
+          description: The newest reports about this account or its content that staff accepted, at most 50.
+          items:
+            $ref: "#/components/schemas/UpheldReport"
+        upheld_report_total: {type: integer, format: int64}
+        recent_reporter_count: {type: integer, format: int64, description: "Other people who reported the account or its content in the last 90 days, a remote server counting as one. Rejected reports are left out."}
+    UpheldReport:
+      type: object
+      description: A report staff accepted. It stays on the account's record when what was reported is deleted.
+      required: [report_id, report_exists, target_type, predefined_reasons, reported_at, upheld_at]
+      properties:
+        report_id: {type: string, format: uuid, description: "Deleting this report (`deleteReport`) also takes it off the account's record, whether or not it still exists."}
+        report_exists: {type: boolean, description: False once the report was deleted along with what it was about.}
+        target_type: {type: string, enum: [video, comment, account, message]}
+        predefined_reasons:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportReason"
+        reported_at: {type: string, format: date-time}
+        upheld_at: {type: string, format: date-time}
     PenalisedAccount:
       type: object
       required: [id, username, penalty, since, first_penalised_at]
@@ -28063,7 +28087,7 @@ components:
           type: array
           description: What the two have in common. Can be empty when staff confirmed the match.
           items: {type: string, enum: [device, address, network]}
-        reporter_count: {type: integer, format: int64, description: "Other people who reported the account or its content in the last 90 days, a remote server counting as one. Rejected reports, and those on content deleted since, are left out."}
+        reporter_count: {type: integer, format: int64, description: "Other people who reported the account or its content in the last 90 days, a remote server counting as one. Rejected reports are left out."}
         dislike_count: {type: integer, format: int64, description: People who disliked its videos in the last 90 days.}
         warned_at: {type: [string, "null"], format: date-time, description: "The latest warning, or the end of the latest suspension; withdrawn ones are left out."}
         lapses_at: {type: [string, "null"], format: date-time, description: "When a moderate match would be forgiven. With enough recent trouble it then becomes `weak` instead. Null for the other tiers."}
