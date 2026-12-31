@@ -33,6 +33,7 @@ type penalisedAccountView struct {
 	Username string    `json:"username"`
 	Penalty  string    `json:"penalty"`
 	Since    time.Time `json:"since"`
+	FirstAt  time.Time `json:"first_penalised_at"`
 }
 
 type restrictionPreviewResponse struct {
@@ -75,7 +76,7 @@ func (s *Server) handlePreviewRestrictions(c *echo.Context) error {
 		}
 		out.Accounts = append(out.Accounts, previewedAccountView{
 			ID: a.ID.String(), Username: a.Username, DisplayName: a.DisplayName, CreatedAt: a.CreatedAt, Tier: a.Tier,
-			Match:      penalisedAccountView{ID: a.HeldID.String(), Username: a.HeldUsername, Penalty: penalty, Since: a.HeldSince},
+			Match:      penalisedAccountView{ID: a.HeldID.String(), Username: a.HeldUsername, Penalty: penalty, Since: a.HeldSince, FirstAt: a.HeldFirstSince},
 			MatchCount: a.Matches, Confirmed: a.Confirmed, OpenedAfter: a.OpenedAfter, Shared: append([]string{}, a.Shared...),
 			Reporters: a.Reporters, Dislikes: a.Dislikes, WarnedAt: a.WarnedAt, LapsesAt: a.LapsesAt,
 		})

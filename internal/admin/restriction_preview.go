@@ -45,11 +45,13 @@ type PreviewedAccount struct {
 	HeldID       uuid.UUID
 	HeldUsername string
 	HeldBanned   bool
-	HeldSince    time.Time
+	// HeldSince is when that penalty began, HeldFirstSince when the first of an
+	// unbroken run did: a suspension can be extended or turned into a ban.
+	HeldSince, HeldFirstSince time.Time
 	// Matches counts the penalised accounts it matches, Held included.
 	Matches int64
 	// Confirmed: staff decided they are one person. OpenedAfter: it was opened
-	// after the penalty. Shared lists the kinds of thing in common.
+	// after the first penalty. Shared lists the kinds of thing in common.
 	Confirmed, OpenedAfter bool
 	Shared                 []string
 	Reporters, Dislikes    int64
@@ -90,7 +92,7 @@ func (s *Service) PreviewRestrictions(ctx context.Context) (RestrictionPreview, 
 		}
 		a := PreviewedAccount{
 			ID: r.UserID.Bytes, Username: r.Username, DisplayName: r.DisplayName, CreatedAt: r.CreatedAt.Time, Tier: r.Outcome,
-			HeldID: r.HeldID.Bytes, HeldUsername: r.HeldUsername, HeldBanned: r.HeldBanned, HeldSince: r.HeldSince.Time,
+			HeldID: r.HeldID.Bytes, HeldUsername: r.HeldUsername, HeldBanned: r.HeldBanned, HeldSince: r.HeldSince.Time, HeldFirstSince: r.HeldFirstSince.Time,
 			Matches: r.Matches, Confirmed: r.Confirmed, OpenedAfter: r.OpenedAfter,
 			Reporters: r.Reporters, Dislikes: r.Dislikes, WarnedAt: pgconv.TimeOrNil(r.WarnedAt),
 		}

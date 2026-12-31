@@ -31,9 +31,9 @@ WITH RECURSIVE penalised AS (
     FROM spells sl
     JOIN account_sanctions s ON s.user_id = sl.id AND s.kind = 'suspension' AND s.lifted_at = sl.since
 ), held AS (
-    SELECT p.id, p.username, p.banned, min(sl.since)::timestamptz AS since
+    SELECT p.id, p.username, p.banned, p.since, min(sl.since)::timestamptz AS first_since
     FROM penalised p JOIN spells sl ON sl.id = p.id
-    GROUP BY p.id, p.username, p.banned
+    GROUP BY p.id, p.username, p.banned, p.since
 ), things AS (
     SELECT t.kind, t.digest, n.accounts
     FROM (SELECT DISTINCT f.kind, f.digest FROM account_fingerprints f JOIN held h ON h.id = f.user_id) t
@@ -46,9 +46,11 @@ WITH RECURSIVE penalised AS (
     ) n
     WHERE n.accounts > 1
 ), shared AS (
-    SELECT o.user_id, f.user_id AS held_id, -- The device is what earns weight 2, so older, weaker evidence must
-           -- not have used up its time.
-           COALESCE(min(o.first_seen_at) FILTER (WHERE t.kind = 'device'), min(o.first_seen_at)) AS began,
+    SELECT o.user_id, f.user_id AS held_id,
+           -- From the best evidence there is: older, weaker evidence must not have
+           -- used up its time.
+           COALESCE(min(o.first_seen_at) FILTER (WHERE t.kind = 'device' AND t.accounts <= $3::int),
+                    min(o.first_seen_at) FILTER (WHERE t.kind = 'device'), min(o.first_seen_at)) AS began,
            bool_or(t.kind = 'device') AS device, bool_or(t.kind = 'address') AS address, bool_or(t.kind = 'network') AS network,
            bool_or(t.kind = 'device' AND t.accounts <= $3::int) AS close_device
     FROM things t
@@ -62,12 +64,12 @@ WITH RECURSIVE penalised AS (
     FROM account_link_reviews r
     JOIN held h ON h.id IN (r.user_low, r.user_high)
 ), pairs AS (
-    SELECT ids.user_id, h.id AS held_id, h.username AS held_username, h.since, h.banned,
-           COALESCE(r.verdict = 'confirmed', false) AS confirmed, u.created_at > h.since AS opened_after,
+    SELECT ids.user_id, h.id AS held_id, h.username AS held_username, h.since, h.first_since, h.banned,
+           COALESCE(r.verdict = 'confirmed', false) AS confirmed, u.created_at > h.first_since AS opened_after,
            COALESCE(s.device, false) AS device, COALESCE(s.address, false) AS address, COALESCE(s.network, false) AS network,
            GREATEST(h.since, u.created_at, s.began, r.decided_at) AS began,
            CASE WHEN r.verdict = 'confirmed'
-                     OR (s.close_device AND (s.address OR s.network) AND u.created_at > h.since) THEN 3
+                     OR (s.close_device AND (s.address OR s.network) AND u.created_at > h.first_since) THEN 3
                 WHEN s.device THEN 2
                 ELSE 1 END AS weight
     FROM (SELECT user_id, held_id FROM shared UNION SELECT user_id, held_id FROM reviewed) ids
@@ -78,7 +80,7 @@ WITH RECURSIVE penalised AS (
     WHERE r.verdict IS DISTINCT FROM 'dismissed'
       AND NOT EXISTS (SELECT 1 FROM held x WHERE x.id = ids.user_id)
 ), best AS (
-    SELECT DISTINCT ON (p.user_id) p.user_id, p.held_id, p.held_username, p.since, p.banned, p.confirmed, p.opened_after, p.device, p.address, p.network, p.began, p.weight, count(*) OVER (PARTITION BY p.user_id) AS matches
+    SELECT DISTINCT ON (p.user_id) p.user_id, p.held_id, p.held_username, p.since, p.first_since, p.banned, p.confirmed, p.opened_after, p.device, p.address, p.network, p.began, p.weight, count(*) OVER (PARTITION BY p.user_id) AS matches
     FROM pairs p
     ORDER BY p.user_id, p.weight DESC, p.began DESC, p.held_id
 ), reported AS (
@@ -96,7 +98,7 @@ WITH RECURSIVE penalised AS (
           LEFT JOIN messages m ON m.id = r.message_id) x
     GROUP BY x.user_id
 ), judged AS (
-    SELECT b.user_id, b.held_id, b.held_username, b.since, b.banned, b.confirmed, b.opened_after, b.device, b.address, b.network, b.began, b.weight, b.matches, COALESCE(rp.reporters, 0) AS reporters, d.dislikes, w.warned_at,
+    SELECT b.user_id, b.held_id, b.held_username, b.since, b.first_since, b.banned, b.confirmed, b.opened_after, b.device, b.address, b.network, b.began, b.weight, b.matches, COALESCE(rp.reporters, 0) AS reporters, d.dislikes, w.warned_at,
            (GREATEST(b.began, rp.upheld_at, w.warned_at) + make_interval(days => $5::int))::timestamptz AS lapses_at,
            (COALESCE(rp.reporters, 0) >= $6::int
             OR (d.dislikes >= $7::int AND d.dislikes > d.likes)
@@ -118,7 +120,7 @@ WITH RECURSIVE penalised AS (
         WHERE s.user_id = b.user_id AND s.kind IN ('warning', 'suspension') AND s.lifted_by IS NULL
     ) w
 ), decided AS (
-    SELECT j.user_id, j.held_id, j.held_username, j.since, j.banned, j.confirmed, j.opened_after, j.device, j.address, j.network, j.began, j.weight, j.matches, j.reporters, j.dislikes, j.warned_at, j.lapses_at, j.troubled, CASE WHEN j.weight = 3 THEN 'very_strong'
+    SELECT j.user_id, j.held_id, j.held_username, j.since, j.first_since, j.banned, j.confirmed, j.opened_after, j.device, j.address, j.network, j.began, j.weight, j.matches, j.reporters, j.dislikes, j.warned_at, j.lapses_at, j.troubled, CASE WHEN j.weight = 3 THEN 'very_strong'
                      WHEN j.weight = 2 AND j.lapses_at > now() THEN 'moderate'
                      WHEN j.troubled THEN 'weak'
                      WHEN j.weight = 2 THEN 'lapsed'
@@ -134,7 +136,7 @@ WITH RECURSIVE penalised AS (
            count(*) FILTER (WHERE outcome = 'waiting') AS waiting
     FROM decided
 ), listed AS (
-    SELECT d.user_id, d.held_id, d.held_username, d.since, d.banned, d.confirmed, d.opened_after, d.device, d.address, d.network, d.began, d.weight, d.matches, d.reporters, d.dislikes, d.warned_at, d.lapses_at, d.troubled, d.outcome, u.username, u.display_name, u.created_at,
+    SELECT d.user_id, d.held_id, d.held_username, d.since, d.first_since, d.banned, d.confirmed, d.opened_after, d.device, d.address, d.network, d.began, d.weight, d.matches, d.reporters, d.dislikes, d.warned_at, d.lapses_at, d.troubled, d.outcome, u.username, u.display_name, u.created_at,
            row_number() OVER (ORDER BY array_position(ARRAY['very_strong', 'moderate', 'weak'], d.outcome),
                               d.began DESC, d.user_id) AS place
     FROM decided d JOIN users u ON u.id = d.user_id
@@ -144,7 +146,7 @@ SELECT t.held, t.comparable, t.very_strong, t.moderate, t.weak, t.lapsed, t.wait
        l.user_id, COALESCE(l.username, '')::text AS username, COALESCE(l.display_name, '')::text AS display_name,
        l.created_at, COALESCE(l.outcome, '')::text AS outcome,
        l.held_id, COALESCE(l.held_username, '')::text AS held_username, COALESCE(l.banned, false)::bool AS held_banned,
-       l.since AS held_since, COALESCE(l.matches, 0)::bigint AS matches,
+       l.since AS held_since, l.first_since AS held_first_since, COALESCE(l.matches, 0)::bigint AS matches,
        COALESCE(l.confirmed, false)::bool AS confirmed, COALESCE(l.opened_after, false)::bool AS opened_after,
        COALESCE(l.device, false)::bool AS device, COALESCE(l.address, false)::bool AS address, COALESCE(l.network, false)::bool AS network,
        COALESCE(l.reporters, 0)::bigint AS reporters, COALESCE(l.dislikes, 0)::bigint AS dislikes,
@@ -165,32 +167,33 @@ type PreviewRestrictionsParams struct {
 }
 
 type PreviewRestrictionsRow struct {
-	Held         int64              `json:"held"`
-	Comparable   int64              `json:"comparable"`
-	VeryStrong   int64              `json:"very_strong"`
-	Moderate     int64              `json:"moderate"`
-	Weak         int64              `json:"weak"`
-	Lapsed       int64              `json:"lapsed"`
-	Waiting      int64              `json:"waiting"`
-	UserID       pgtype.UUID        `json:"user_id"`
-	Username     string             `json:"username"`
-	DisplayName  string             `json:"display_name"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	Outcome      string             `json:"outcome"`
-	HeldID       pgtype.UUID        `json:"held_id"`
-	HeldUsername string             `json:"held_username"`
-	HeldBanned   bool               `json:"held_banned"`
-	HeldSince    pgtype.Timestamptz `json:"held_since"`
-	Matches      int64              `json:"matches"`
-	Confirmed    bool               `json:"confirmed"`
-	OpenedAfter  bool               `json:"opened_after"`
-	Device       bool               `json:"device"`
-	Address      bool               `json:"address"`
-	Network      bool               `json:"network"`
-	Reporters    int64              `json:"reporters"`
-	Dislikes     int64              `json:"dislikes"`
-	WarnedAt     pgtype.Timestamptz `json:"warned_at"`
-	LapsesAt     pgtype.Timestamptz `json:"lapses_at"`
+	Held           int64              `json:"held"`
+	Comparable     int64              `json:"comparable"`
+	VeryStrong     int64              `json:"very_strong"`
+	Moderate       int64              `json:"moderate"`
+	Weak           int64              `json:"weak"`
+	Lapsed         int64              `json:"lapsed"`
+	Waiting        int64              `json:"waiting"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	Username       string             `json:"username"`
+	DisplayName    string             `json:"display_name"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	Outcome        string             `json:"outcome"`
+	HeldID         pgtype.UUID        `json:"held_id"`
+	HeldUsername   string             `json:"held_username"`
+	HeldBanned     bool               `json:"held_banned"`
+	HeldSince      pgtype.Timestamptz `json:"held_since"`
+	HeldFirstSince pgtype.Timestamptz `json:"held_first_since"`
+	Matches        int64              `json:"matches"`
+	Confirmed      bool               `json:"confirmed"`
+	OpenedAfter    bool               `json:"opened_after"`
+	Device         bool               `json:"device"`
+	Address        bool               `json:"address"`
+	Network        bool               `json:"network"`
+	Reporters      int64              `json:"reporters"`
+	Dislikes       int64              `json:"dislikes"`
+	WarnedAt       pgtype.Timestamptz `json:"warned_at"`
+	LapsesAt       pgtype.Timestamptz `json:"lapses_at"`
 }
 
 // What automatic restrictions would do if they were switched on. Read only: see
@@ -204,7 +207,7 @@ type PreviewRestrictionsRow struct {
 // account closed without a recorded ban does not count as banned (0198).
 //
 // weight, per pair: 3 confirmed by staff, or a device few accounts use plus the same
-// address or network on an account opened after the penalty; 2 any other shared
+// address or network on an account opened after the first penalty; 2 any other shared
 // device; 1 the rest: an address alone is never more. The device alone, or an
 // account that was already there, is as likely to be a relative. Crowds as in
 // ListLinkedAccounts.
@@ -247,6 +250,7 @@ func (q *Queries) PreviewRestrictions(ctx context.Context, arg PreviewRestrictio
 			&i.HeldUsername,
 			&i.HeldBanned,
 			&i.HeldSince,
+			&i.HeldFirstSince,
 			&i.Matches,
 			&i.Confirmed,
 			&i.OpenedAfter,

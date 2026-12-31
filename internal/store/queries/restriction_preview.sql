@@ -11,7 +11,7 @@
 -- account closed without a recorded ban does not count as banned (0198).
 --
 -- weight, per pair: 3 confirmed by staff, or a device few accounts use plus the same
--- address or network on an account opened after the penalty; 2 any other shared
+-- address or network on an account opened after the first penalty; 2 any other shared
 -- device; 1 the rest: an address alone is never more. The device alone, or an
 -- account that was already there, is as likely to be a relative. Crowds as in
 -- ListLinkedAccounts.
@@ -38,9 +38,9 @@ WITH RECURSIVE penalised AS (
     FROM spells sl
     JOIN account_sanctions s ON s.user_id = sl.id AND s.kind = 'suspension' AND s.lifted_at = sl.since
 ), held AS (
-    SELECT p.id, p.username, p.banned, min(sl.since)::timestamptz AS since
+    SELECT p.id, p.username, p.banned, p.since, min(sl.since)::timestamptz AS first_since
     FROM penalised p JOIN spells sl ON sl.id = p.id
-    GROUP BY p.id, p.username, p.banned
+    GROUP BY p.id, p.username, p.banned, p.since
 ), things AS (
     SELECT t.kind, t.digest, n.accounts
     FROM (SELECT DISTINCT f.kind, f.digest FROM account_fingerprints f JOIN held h ON h.id = f.user_id) t
@@ -53,9 +53,11 @@ WITH RECURSIVE penalised AS (
     ) n
     WHERE n.accounts > 1
 ), shared AS (
-    SELECT o.user_id, f.user_id AS held_id, -- The device is what earns weight 2, so older, weaker evidence must
-           -- not have used up its time.
-           COALESCE(min(o.first_seen_at) FILTER (WHERE t.kind = 'device'), min(o.first_seen_at)) AS began,
+    SELECT o.user_id, f.user_id AS held_id,
+           -- From the best evidence there is: older, weaker evidence must not have
+           -- used up its time.
+           COALESCE(min(o.first_seen_at) FILTER (WHERE t.kind = 'device' AND t.accounts <= sqlc.arg('few')::int),
+                    min(o.first_seen_at) FILTER (WHERE t.kind = 'device'), min(o.first_seen_at)) AS began,
            bool_or(t.kind = 'device') AS device, bool_or(t.kind = 'address') AS address, bool_or(t.kind = 'network') AS network,
            bool_or(t.kind = 'device' AND t.accounts <= sqlc.arg('few')::int) AS close_device
     FROM things t
@@ -69,12 +71,12 @@ WITH RECURSIVE penalised AS (
     FROM account_link_reviews r
     JOIN held h ON h.id IN (r.user_low, r.user_high)
 ), pairs AS (
-    SELECT ids.user_id, h.id AS held_id, h.username AS held_username, h.since, h.banned,
-           COALESCE(r.verdict = 'confirmed', false) AS confirmed, u.created_at > h.since AS opened_after,
+    SELECT ids.user_id, h.id AS held_id, h.username AS held_username, h.since, h.first_since, h.banned,
+           COALESCE(r.verdict = 'confirmed', false) AS confirmed, u.created_at > h.first_since AS opened_after,
            COALESCE(s.device, false) AS device, COALESCE(s.address, false) AS address, COALESCE(s.network, false) AS network,
            GREATEST(h.since, u.created_at, s.began, r.decided_at) AS began,
            CASE WHEN r.verdict = 'confirmed'
-                     OR (s.close_device AND (s.address OR s.network) AND u.created_at > h.since) THEN 3
+                     OR (s.close_device AND (s.address OR s.network) AND u.created_at > h.first_since) THEN 3
                 WHEN s.device THEN 2
                 ELSE 1 END AS weight
     FROM (SELECT user_id, held_id FROM shared UNION SELECT user_id, held_id FROM reviewed) ids
@@ -151,7 +153,7 @@ SELECT t.held, t.comparable, t.very_strong, t.moderate, t.weak, t.lapsed, t.wait
        l.user_id, COALESCE(l.username, '')::text AS username, COALESCE(l.display_name, '')::text AS display_name,
        l.created_at, COALESCE(l.outcome, '')::text AS outcome,
        l.held_id, COALESCE(l.held_username, '')::text AS held_username, COALESCE(l.banned, false)::bool AS held_banned,
-       l.since AS held_since, COALESCE(l.matches, 0)::bigint AS matches,
+       l.since AS held_since, l.first_since AS held_first_since, COALESCE(l.matches, 0)::bigint AS matches,
        COALESCE(l.confirmed, false)::bool AS confirmed, COALESCE(l.opened_after, false)::bool AS opened_after,
        COALESCE(l.device, false)::bool AS device, COALESCE(l.address, false)::bool AS address, COALESCE(l.network, false)::bool AS network,
        COALESCE(l.reporters, 0)::bigint AS reporters, COALESCE(l.dislikes, 0)::bigint AS dislikes,

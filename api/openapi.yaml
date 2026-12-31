@@ -21723,7 +21723,7 @@ paths:
         Report only: nothing applies these restrictions, and asking changes
         nothing. Lists the accounts in use that look like a banned or suspended
         person coming back. `very_strong`: staff confirmed the match, or the
-        account was opened after the penalty on a device at most 5 accounts use
+        account was opened after the first penalty on a device at most 5 accounts use
         and on the same address or network. `moderate`: any other shared device,
         until 30 days pass without an upheld report, a warning or a suspension. `weak`: anything less, but only when in the last 90 days 3
         people reported the account or its content, 10 people disliked its
@@ -28037,12 +28037,13 @@ components:
         includes_staff: {type: boolean, description: False when staff accounts were left out because the caller is a moderator.}
     PenalisedAccount:
       type: object
-      required: [id, username, penalty, since]
+      required: [id, username, penalty, since, first_penalised_at]
       properties:
         id: {type: string, format: uuid}
         username: {type: string}
         penalty: {type: string, enum: [ban, suspension]}
-        since: {type: string, format: date-time}
+        since: {type: string, format: date-time, description: When this penalty began.}
+        first_penalised_at: {type: string, format: date-time, description: "When the first of an unbroken run of penalties began: a suspension can be extended or turned into a ban."}
     PreviewedAccount:
       type: object
       description: An account automatic restrictions would affect. Staff only; carries no email address.
@@ -28057,7 +28058,7 @@ components:
           $ref: "#/components/schemas/PenalisedAccount"
         match_count: {type: integer, format: int64, description: "How many banned or suspended accounts it matches, `match` included."}
         confirmed: {type: boolean, description: Staff decided the two are the same person.}
-        opened_after: {type: boolean, description: The account was opened after the penalty.}
+        opened_after: {type: boolean, description: The account was opened after `first_penalised_at`.}
         shared:
           type: array
           description: What the two have in common. Can be empty when staff confirmed the match.
@@ -28065,7 +28066,7 @@ components:
         reporter_count: {type: integer, format: int64, description: "Other people who reported the account or its content in the last 90 days, a remote server counting as one. Rejected reports, and those on content deleted since, are left out."}
         dislike_count: {type: integer, format: int64, description: People who disliked its videos in the last 90 days.}
         warned_at: {type: [string, "null"], format: date-time, description: "The latest warning, or the end of the latest suspension; withdrawn ones are left out."}
-        lapses_at: {type: [string, "null"], format: date-time, description: When a moderate match would be forgiven. Null for the other tiers.}
+        lapses_at: {type: [string, "null"], format: date-time, description: "When a moderate match would be forgiven. With enough recent trouble it then becomes `weak` instead. Null for the other tiers."}
     RestrictionPreview:
       type: object
       required: [penalised_count, comparable_count, very_strong_count, moderate_count, weak_count, lapsed_count, waiting_count, accounts]

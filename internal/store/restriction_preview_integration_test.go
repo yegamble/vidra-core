@@ -143,6 +143,11 @@ func TestPreviewRestrictions(t *testing.T) {
 	next := seed("nextdoor", 200)
 	saw("network", "o4", 60, old, next)
 	saw("device", "o4", 1, old, next)
+	// Nor may the start of the suspension before a ban, or an older crowded device.
+	saw("device", "esc2", 50, escalated, seed("flatmate", 200))
+	private := seed("private", 200)
+	saw("device", "pub", 60, old, private, seed("pub1", 5), seed("pub2", 5))
+	saw("device", "own", 1, old, private)
 	// Suspended counts like banned; one that ended, or an account closed with no
 	// ban on record, does not.
 	suspended, over, closed, self := seed("suspended", 90), seed("over", 90), seed("closed", 90), seed("self", 90)
@@ -253,7 +258,7 @@ func TestPreviewRestrictions(t *testing.T) {
 	rows, mine := look()
 	want := map[string]string{
 		"back": "very_strong", "ofsuspended": "very_strong", "twice": "very_strong", "sure": "very_strong", "nearstaff": "very_strong", "during": "very_strong",
-		"relative": "moderate", "browser": "moderate", "housemate": "moderate", "nextdoor": "moderate", "lately": "moderate", "upheld": "moderate",
+		"relative": "moderate", "browser": "moderate", "housemate": "moderate", "nextdoor": "moderate", "flatmate": "moderate", "private": "moderate", "pub1": "moderate", "pub2": "moderate", "lately": "moderate", "upheld": "moderate",
 		"busy1": "moderate", "busy2": "moderate", "busy3": "moderate", "nearstaff2": "moderate",
 		"reported": "weak", "disliked": "weak", "warned": "weak", "commented": "weak", "served": "weak",
 	}
@@ -272,7 +277,7 @@ func TestPreviewRestrictions(t *testing.T) {
 	a, b := before[0], rows[0]
 	for name, got := range map[string][2]int64{
 		"held": {b.Held - a.Held, 6}, "comparable": {b.Comparable - a.Comparable, 6},
-		"very strong": {b.VeryStrong - a.VeryStrong, 6}, "moderate": {b.Moderate - a.Moderate, 10}, "weak": {b.Weak - a.Weak, 5},
+		"very strong": {b.VeryStrong - a.VeryStrong, 6}, "moderate": {b.Moderate - a.Moderate, 14}, "weak": {b.Weak - a.Weak, 5},
 		"lapsed": {b.Lapsed - a.Lapsed, 1}, "waiting": {b.Waiting - a.Waiting, 13},
 	} {
 		if got[0] != got[1] {
@@ -285,8 +290,10 @@ func TestPreviewRestrictions(t *testing.T) {
 	if r := mine["twice"]; r.HeldID.Bytes != suspended || r.HeldBanned || r.Matches != 1 {
 		t.Errorf("a dismissed match is still named: %+v", r)
 	}
-	if d := time.Since(mine["during"].HeldSince.Time).Hours() / 24; d < 24.9 || d > 25.1 {
-		t.Errorf("the penalty began %.1f days ago, want 25", d)
+	for want, at := range map[float64]time.Time{4: mine["during"].HeldSince.Time, 25: mine["during"].HeldFirstSince.Time} {
+		if d := time.Since(at).Hours() / 24; d < want-.1 || d > want+.1 {
+			t.Errorf("penalised %.1f days ago, want %v", d, want)
+		}
 	}
 	if mine["relative"].Matches != 2 {
 		t.Errorf("relative = %+v", mine["relative"])
@@ -298,7 +305,7 @@ func TestPreviewRestrictions(t *testing.T) {
 		t.Errorf("trouble = %+v %+v %+v", mine["reported"], mine["disliked"], mine["warned"])
 	}
 	// The match began 2 days ago, so 28 remain; an upheld report starts it again.
-	for l, days := range map[string]int{"lately": 28, "upheld": 25, "housemate": 20, "nextdoor": 29} {
+	for l, days := range map[string]int{"lately": 28, "upheld": 25, "housemate": 20, "nextdoor": 29, "flatmate": 26, "private": 29} {
 		if left := time.Until(mine[l].LapsesAt.Time); left > time.Duration(days)*24*time.Hour || left < time.Duration(days)*24*time.Hour-time.Hour {
 			t.Errorf("%s lapses in %s, want %d days", l, left, days)
 		}

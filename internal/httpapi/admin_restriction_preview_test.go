@@ -34,7 +34,7 @@ func TestPreviewRestrictions(t *testing.T) {
 	now := time.Now()
 	strong := sqlcgen.PreviewRestrictionsRow{Held: 5, Comparable: 4, VeryStrong: 1, Moderate: 1, Lapsed: 2, Waiting: 7,
 		UserID: id(), Username: "again", CreatedAt: at(now), Outcome: "very_strong", HeldID: id(), HeldUsername: "gone", HeldBanned: true,
-		HeldSince: at(now), Matches: 2, OpenedAfter: true, Device: true, Network: true, LapsesAt: at(now)}
+		HeldSince: at(now), HeldFirstSince: at(now.Add(-time.Hour)), Matches: 2, OpenedAfter: true, Device: true, Network: true, LapsesAt: at(now)}
 	moderate := strong
 	moderate.Outcome, moderate.HeldBanned, moderate.Device, moderate.Network, moderate.Confirmed = "moderate", false, false, false, true
 	links.preview = []sqlcgen.PreviewRestrictionsRow{strong, moderate}
@@ -48,7 +48,7 @@ func TestPreviewRestrictions(t *testing.T) {
 		if got.PenalisedCount != 5 || got.ComparableCount != 4 || got.LapsedCount != 2 || got.WaitingCount != 7 || len(got.Accounts) != 2 {
 			t.Fatalf("got %s", body)
 		}
-		if a := got.Accounts[0]; a.Match.Penalty != "ban" || strings.Join(a.Shared, ",") != "device,network" || a.LapsesAt != nil || a.WarnedAt != nil || a.MatchCount != 2 {
+		if a := got.Accounts[0]; a.Match.Penalty != "ban" || a.Match.Since.Sub(a.Match.FirstAt) != time.Hour || strings.Join(a.Shared, ",") != "device,network" || a.LapsesAt != nil || a.WarnedAt != nil || a.MatchCount != 2 {
 			t.Errorf("very strong = %+v", a)
 		}
 		if a := got.Accounts[1]; a.Match.Penalty != "suspension" || a.Shared == nil || len(a.Shared) != 0 || a.LapsesAt == nil || !a.Confirmed {
