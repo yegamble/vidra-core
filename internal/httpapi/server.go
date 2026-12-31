@@ -2530,6 +2530,8 @@ func (s *Server) routes() {
 		// Accounts that seem to belong to the same person (0222), and what staff
 		// decided about each pair (0223). Same moderator rule, for both accounts.
 		api.GET("/admin/users/:id/investigation", s.handleInvestigateAccount, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
+		// Whom automatic restrictions would affect. Report only: nothing applies them.
+		api.GET("/admin/restriction-preview", s.handlePreviewRestrictions, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.PUT("/admin/users/:id/links/:otherId", s.handleReviewAccountLink, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		api.DELETE("/admin/users/:id/links/:otherId", s.handleClearAccountLinkReview, s.requireAuth, s.requireRole(admin.RoleAdmin, admin.RoleModerator))
 		// The account holder's own record, and appeals against it (0220).

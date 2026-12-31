@@ -21715,6 +21715,53 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/admin/restriction-preview:
+    get:
+      operationId: previewRestrictions
+      summary: Whom automatic restrictions would affect (admin or moderator)
+      description: >-
+        Report only: nothing applies these restrictions, and asking changes
+        nothing. Lists the accounts in use that look like a banned or suspended
+        person coming back. `very_strong`: staff confirmed the match, or the
+        account was opened after the penalty on a device at most 5 accounts use
+        and on the same address or network. `moderate`: any other shared device,
+        or an address at most 5 accounts use, until 30 days pass without new
+        trouble. `weak`: anything less, but only when in the last 90 days 3
+        people reported the account or its content, 10 people disliked its
+        videos and fewer liked them, or staff warned or suspended it. Pairs staff
+        dismissed are left out. Staff accounts are never listed or counted,
+        whoever asks, and an account closed without a recorded ban is not
+        treated as banned. At most 100 accounts are listed; the counts cover all.
+        Every lookup is written to the audit log, and nothing is returned when
+        that fails.
+      tags: [admin]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Whom each tier would affect now, strongest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestrictionPreview"
+        "401":
+          description: Missing, invalid, or expired token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: The caller is not staff.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: The lookup could not be recorded, so nothing was returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/admin/users/{id}/links/{otherId}:
     put:
       operationId: reviewAccountLink
@@ -27989,6 +28036,52 @@ components:
             $ref: "#/components/schemas/LinkedAccount"
         linked_total: {type: integer, format: int64}
         includes_staff: {type: boolean, description: False when staff accounts were left out because the caller is a moderator.}
+    PenalisedAccount:
+      type: object
+      required: [id, username, penalty, since]
+      properties:
+        id: {type: string, format: uuid}
+        username: {type: string}
+        penalty: {type: string, enum: [ban, suspension]}
+        since: {type: string, format: date-time}
+    PreviewedAccount:
+      type: object
+      description: An account automatic restrictions would affect. Staff only; carries no email address.
+      required: [id, username, display_name, created_at, tier, match, match_count, confirmed, opened_after, shared, reporter_count, dislike_count, warned_at, lapses_at]
+      properties:
+        id: {type: string, format: uuid}
+        username: {type: string}
+        display_name: {type: string}
+        created_at: {type: string, format: date-time}
+        tier: {type: string, enum: [very_strong, moderate, weak]}
+        match:
+          $ref: "#/components/schemas/PenalisedAccount"
+        match_count: {type: integer, format: int64, description: "How many banned or suspended accounts it matches, `match` included."}
+        confirmed: {type: boolean, description: Staff decided the two are the same person.}
+        opened_after: {type: boolean, description: The account was opened after the penalty.}
+        shared:
+          type: array
+          description: What the two have in common. Can be empty when staff confirmed the match.
+          items: {type: string, enum: [device, address, network]}
+        reporter_count: {type: integer, format: int64, description: People who reported the account or its content in the last 90 days; rejected reports are left out.}
+        dislike_count: {type: integer, format: int64, description: People who disliked its videos in the last 90 days.}
+        warned_at: {type: [string, "null"], format: date-time, description: The latest warning or suspension staff did not withdraw.}
+        lapses_at: {type: [string, "null"], format: date-time, description: When a moderate match would be forgiven. Null for the other tiers.}
+    RestrictionPreview:
+      type: object
+      required: [penalised_count, comparable_count, very_strong_count, moderate_count, weak_count, lapsed_count, waiting_count, accounts]
+      properties:
+        penalised_count: {type: integer, format: int64, description: Accounts banned or suspended now.}
+        comparable_count: {type: integer, format: int64, description: "How many of those have a device, address or network recorded to compare with."}
+        very_strong_count: {type: integer, format: int64}
+        moderate_count: {type: integer, format: int64}
+        weak_count: {type: integer, format: int64}
+        lapsed_count: {type: integer, format: int64, description: Moderate matches already forgiven.}
+        waiting_count: {type: integer, format: int64, description: Weak matches without enough trouble to act on.}
+        accounts:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewedAccount"
     ReviewAccountLinkRequest:
       type: object
       required: [verdict]
