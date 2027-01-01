@@ -110,8 +110,8 @@ func (m *HLSMuxer) Supported() bool {
 
 // hlsMuxHTTPOpts are httpSourceOpts read strictly front to back. Given a seekable
 // input, the mov demuxer visits every fragment header before it emits a packet:
-// one range request per fragment, which on a remote store kept a viewer waiting
-// 30 to 55 seconds for the first byte of an eight-minute video. The mux copies
+// one range request per fragment, which on a remote store held back the first
+// byte of an eight-minute video for 56 seconds. The mux copies
 // both inputs from start to end, so it never needs to seek; a dropped connection
 // still resumes at its offset through reconnect_streamed.
 var hlsMuxHTTPOpts = sequentialHTTPOpts(httpSourceOpts)
