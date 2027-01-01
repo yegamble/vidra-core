@@ -380,7 +380,12 @@ func TestHLSMuxDownloadBusy(t *testing.T) {
 	rec := sendJSONAuth(srv, http.MethodGet, "/api/v1/videos/"+id+"/download/hls/1280", "", "")
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || errorCode(t, rec) != "download_busy" {
 		t.Fatalf("busy = %d retry=%q code=%s", rec.Code, rec.Header().Get("Retry-After"), errorCode(t, rec))
+	} // The page checks with HEAD before it starts a browser download, so HEAD has to
+	// give the same answer, without taking a slot.
+	if head := sendJSONAuth(srv, http.MethodHead, "/api/v1/videos/"+id+"/download/hls/1280", "", ""); head.Code != http.StatusServiceUnavailable || head.Header().Get("Retry-After") == "" {
+		t.Errorf("HEAD while busy = %d, want 503 with Retry-After", head.Code)
 	}
+
 	if mux.callCount() != 0 {
 		t.Errorf("muxer started while full")
 	}

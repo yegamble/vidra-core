@@ -286,6 +286,14 @@ func (s *Server) admitMux(client string) (release func(), ok bool) {
 	}, true
 }
 
+// muxBusy reports whether admitMux would refuse client right now.
+func (s *Server) muxBusy(client string) bool {
+	s.muxMu.Lock()
+	defer s.muxMu.Unlock()
+	_, busy := s.muxClients[client]
+	return busy || len(s.muxSlots) == cap(s.muxSlots)
+}
+
 // serveHLSMux streams a video+audio MP4 built on request from two stored
 // objects by ffmpeg stream copy. Nothing is stored, nothing is redirected (a
 // presigned URL cannot point at a file that does not exist), and there is no
@@ -309,7 +317,13 @@ func (s *Server) serveHLSMux(c *echo.Context, v sqlcgen.GetVideoByIDRow, filenam
 		setMediaCORS(c, s.publicDownload(v))
 	}
 	if c.Request().Method == http.MethodHead {
-		// A HEAD must never start a process.
+		// A HEAD must never start a process or hold a slot, but it says what a GET
+		// would: the page checks with it before starting a browser download, whose
+		// own 503 nothing could explain to the viewer.
+		if s.muxBusy(limiterIPKey(c.RealIP())) {
+			header.Set("Retry-After", hlsMuxRetryAfter)
+			return &DownloadBusyError{}
+		}
 		successHeaders()
 		return c.NoContent(http.StatusOK)
 	}

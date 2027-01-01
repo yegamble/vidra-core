@@ -66,11 +66,12 @@ type videoDownloadResponse struct {
 // what keeps a public download anonymous, and so eligible for the edge, for
 // everyone who happens to be signed in.
 func (s *Server) videoForDownload(c *echo.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, uuid.UUID, bool, error) {
+	// Asked before the first pass: for a private or unpublished video the
+	// visibility check consults the cookie itself, and a moderator identified only
+	// there still has to be judged as staff.
+	_, _, bearer := principalFromContext(c)
 	v, viewerID, authed, err := s.authorizeDownload(c, id)
-	if err == nil {
-		return v, viewerID, authed, nil
-	}
-	if _, _, known := principalFromContext(c); known {
+	if err == nil || bearer {
 		return v, viewerID, authed, err
 	}
 	s.restoreVideoReadPrincipal(c)

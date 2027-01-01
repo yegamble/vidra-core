@@ -382,6 +382,18 @@ func TestNativeDownloadIsAuthorizedByTheVideoAccessCookie(t *testing.T) {
 	want("blocked, logged out", blocked, "", http.StatusNotFound)
 	want("blocked, admin", blocked, admin, http.StatusOK)
 
+	// The visibility check consults the cookie itself for these, before the staff
+	// exemption is considered.
+	private := createPublishedVideo(t, srv, owner, "bob", `{"title":"Private","privacy":"private"}`)
+	carol := registerAndToken(t, srv, `{"username":"carol","email":"carol@example.test","password":"supersecret"}`)
+	want("private, logged out", private, "", http.StatusNotFound)
+	want("private, another member", private, carol, http.StatusNotFound)
+	want("private, owner", private, owner, http.StatusOK)
+	want("private, admin who is not the owner", private, admin, http.StatusOK)
+	internal := createPublishedVideo(t, srv, owner, "bob", `{"title":"Internal","privacy":"internal","download_enabled":false}`)
+	want("internal with downloads off, member", internal, carol, http.StatusForbidden)
+	want("internal with downloads off, admin", internal, admin, http.StatusOK)
+
 	members := createPublishedVideo(t, srv, owner, "bob", `{"title":"Members","privacy":"public"}`)
 	setToggle(t, srv, admin, "downloads_anonymous_enabled", false)
 	want("logged-out audience closed, logged out", members, "", http.StatusForbidden)
