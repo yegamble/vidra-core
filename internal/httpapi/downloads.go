@@ -58,7 +58,31 @@ type videoDownloadResponse struct {
 //
 // It also returns the identity FileForView should use; privileged callers
 // impersonate the real owner only for that storage lookup.
+//
+// A download the browser performs itself (a link, so the file streams to disk
+// instead of through the page's memory) cannot carry the bearer token. Such a
+// request is judged as a logged-out visitor first and, only when that is
+// refused, once more as the account on the video-access cookie. That order is
+// what keeps a public download anonymous, and so eligible for the edge, for
+// everyone who happens to be signed in.
 func (s *Server) videoForDownload(c *echo.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, uuid.UUID, bool, error) {
+	v, viewerID, authed, err := s.authorizeDownload(c, id)
+	if err == nil {
+		return v, viewerID, authed, nil
+	}
+	if _, _, known := principalFromContext(c); known {
+		return v, viewerID, authed, err
+	}
+	s.restoreVideoReadPrincipal(c)
+	if _, _, known := principalFromContext(c); !known {
+		return v, viewerID, authed, err
+	}
+	return s.authorizeDownload(c, id)
+}
+
+// authorizeDownload applies videoForDownload's policy to the caller as currently
+// identified.
+func (s *Server) authorizeDownload(c *echo.Context, id uuid.UUID) (sqlcgen.GetVideoByIDRow, uuid.UUID, bool, error) {
 	viewerID, role, authed := principalFromContext(c)
 	privileged := authed && isStaff(role)
 	allowed := s.anonymousDownloadsEnabled()
