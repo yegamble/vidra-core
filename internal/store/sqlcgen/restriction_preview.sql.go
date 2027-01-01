@@ -320,6 +320,9 @@ type PreviewSevereSpammersRow struct {
 // account itself. What was reported before a suspension or ban ended is dealt
 // with, so serving one, or having it lifted, does not lead straight to the next.
 // Staff and accounts already penalised are left out, as above.
+//
+// It misses repeats: a person can report one account, comment or video only once
+// (reports.sql), so the same people reporting the same account again add nothing.
 func (q *Queries) PreviewSevereSpammers(ctx context.Context, arg PreviewSevereSpammersParams) ([]PreviewSevereSpammersRow, error) {
 	rows, err := q.db.Query(ctx, previewSevereSpammers,
 		arg.SpamReason,

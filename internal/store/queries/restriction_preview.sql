@@ -166,6 +166,9 @@ ORDER BY l.place;
 -- account itself. What was reported before a suspension or ban ended is dealt
 -- with, so serving one, or having it lifted, does not lead straight to the next.
 -- Staff and accounts already penalised are left out, as above.
+--
+-- It misses repeats: a person can report one account, comment or video only once
+-- (reports.sql), so the same people reporting the same account again add nothing.
 SELECT u.id, u.username, u.display_name, u.created_at,
        s.reporters, s.reports, s.last_reported_at, count(*) OVER () AS total
 FROM (

@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/vidra/vidra-core/internal/delivery"
@@ -187,6 +188,9 @@ func TestDMReportMessage(t *testing.T) {
 	var msg messageView
 	_ = json.Unmarshal(send.Body.Bytes(), &msg)
 
+	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/messages/"+msg.ID+"/report", `{"reason":"x","end_seconds":3}`, bobTok); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "end_seconds") {
+		t.Errorf("report with a timestamp = %d %s, want 422 on end_seconds", rec.Code, rec.Body.String())
+	}
 	// Bob (participant) reports it.
 	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/messages/"+msg.ID+"/report", `{"reason":"harassment","reasons":["spamOrMisleading"]}`, bobTok); rec.Code != http.StatusNoContent {
 		t.Fatalf("report = %d, want 204; body=%s", rec.Code, rec.Body.String())

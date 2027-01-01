@@ -75,8 +75,8 @@ func TestPreviewRestrictions(t *testing.T) {
 	if links.previewed != want {
 		t.Errorf("limits = %+v", links.previewed)
 	}
-	if ev := findAudit(auditEvents(t, f.env.logs), observability.ActionAdminRestrictionPreview, "success"); ev == nil {
-		t.Error("lookup not recorded")
+	if ev := findAudit(auditEvents(t, f.env.logs), observability.ActionAdminRestrictionPreview, "success"); ev == nil || ev["reason"] != "listed=2 spam=1" {
+		t.Errorf("lookup not recorded: %v", ev)
 	}
 
 	// Nobody to list still answers with the totals.

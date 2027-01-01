@@ -66,7 +66,11 @@ func (r createReportRequest) videoOnlyRangeError() error {
 	if r.StartSeconds == nil && r.EndSeconds == nil {
 		return nil
 	}
-	return &ValidationError{Fields: []FieldError{{Field: "start_seconds", Message: "timestamps apply to video reports only"}}}
+	field := "start_seconds"
+	if r.StartSeconds == nil {
+		field = "end_seconds"
+	}
+	return &ValidationError{Fields: []FieldError{{Field: field, Message: "timestamps apply to video reports only"}}}
 }
 
 // reportEmailAlertsAvailable is the EFFECTIVE report-email gate: a mailer is
