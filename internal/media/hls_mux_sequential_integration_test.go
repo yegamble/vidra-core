@@ -3,7 +3,6 @@
 package media
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,77 +11,86 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"github.com/vidra/vidra-core/internal/storage"
 )
 
-// The first byte of a download must not wait for a request per fragment. A
-// fragmented input is served over HTTP and every request ffmpeg makes is
-// counted: reading front to back takes one per input.
-func TestHLSMuxReadsRemoteInputsSequentially(t *testing.T) {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
-		t.Skip("ffmpeg not on PATH")
-	}
+// A download's first byte must not wait for a request per fragment, and a store
+// that drops the connection must not cost the viewer any of the file: ffmpeg has
+// to resume where it stopped, because a mux that loses packets still exits 0 and
+// would be saved as a finished download.
+func TestHLSMuxRemoteReadsAreSequentialAndResumable(t *testing.T) {
 	dir := t.TempDir()
-	for name, in := range map[string][]string{
-		"v.mp4": {"-f", "lavfi", "-i", "testsrc=size=64x64:rate=10:duration=20", "-g", "10", "-pix_fmt", "yuv420p"},
-		"a.mp4": {"-f", "lavfi", "-i", "sine=duration=20", "-c:a", "aac", "-frag_duration", "1000000"},
-	} {
-		args := append([]string{"-nostdin", "-loglevel", "error"}, in...)
-		args = append(args, "-movflags", "+frag_keyframe+empty_moov+default_base_moof", filepath.Join(dir, name))
-		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
-			t.Fatalf("fixture %s: %v: %s", name, err, out)
-		}
-	}
-	var requests atomic.Int32
-	files := http.FileServer(http.Dir(dir))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		files.ServeHTTP(w, r)
-	}))
-	defer srv.Close()
-
-	rc, err := NewHLSMuxer(muxURLBackend{base: srv.URL + "/"}).Mux(t.Context(), "v.mp4", "a.mp4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = rc.Close() }()
-	out := filepath.Join(dir, "out.mp4")
-	f, err := os.Create(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(f, rc); err != nil {
-		t.Fatalf("mux: %v", err)
-	}
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if got := requests.Load(); got != 2 {
-		t.Errorf("requests = %d, want one per input", got)
-	}
-	// Nothing may be lost by not seeking: every packet of both inputs arrives.
-	hash := func(maps ...string) string {
-		args := append([]string{"-nostdin", "-loglevel", "error"}, maps...)
-		b, err := exec.Command("ffmpeg", append(args, "-c", "copy", "-f", "streamhash", "-")...).Output()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("ffmpeg", append([]string{"-nostdin", "-v", "error"}, args...)...).Output()
 		if err != nil {
-			t.Fatalf("hash: %v", err)
+			t.Fatalf("ffmpeg %v: %v", args, err)
 		}
-		return string(b)
+		return string(out)
 	}
-	want := hash("-i", filepath.Join(dir, "v.mp4"), "-i", filepath.Join(dir, "a.mp4"), "-map", "0:v", "-map", "1:a")
-	if got := hash("-i", out); got != want {
-		t.Errorf("streams differ:\n%s\nwant\n%s", got, want)
+	video, audio := filepath.Join(dir, "v.mp4"), filepath.Join(dir, "a.mp4")
+	run("-f", "lavfi", "-i", "testsrc2=duration=20:size=320x180:rate=24", "-c:v", "libx264", "-g", "24",
+		"-movflags", "+frag_keyframe+empty_moov+default_base_moof", video)
+	run("-f", "lavfi", "-i", "sine=duration=20", "-c:a", "aac", "-frag_duration", "1000000",
+		"-movflags", "+empty_moov+default_base_moof", audio)
+	want := run("-i", video, "-i", audio, "-map", "0:v", "-map", "1:a", "-c", "copy", "-f", "streamhash", "-")
+
+	for name, tc := range map[string]struct {
+		cut      bool
+		requests int32
+	}{
+		"uninterrupted":      {false, 2},
+		"connection dropped": {true, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			var dropped atomic.Bool
+			files := http.FileServer(http.Dir(dir))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if tc.cut && r.URL.Path == "/v.mp4" && dropped.CompareAndSwap(false, true) {
+					w = &droppingWriter{ResponseWriter: w, left: 200_000}
+				}
+				files.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			rc, err := NewHLSMuxer(urlBackend{base: srv.URL}).Mux(t.Context(), "v.mp4", "a.mp4")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatalf("mux: %v", err)
+			}
+			out := filepath.Join(t.TempDir(), "out.mp4")
+			if err := os.WriteFile(out, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := run("-i", out, "-c", "copy", "-f", "streamhash", "-"); got != want {
+				t.Errorf("streams differ from the inputs:\n%s\nwant\n%s", got, want)
+			}
+			if got := requests.Load(); got != tc.requests {
+				t.Errorf("requests = %d, want %d", got, tc.requests)
+			}
+			if tc.cut && !dropped.Load() {
+				t.Error("the connection was never dropped")
+			}
+		})
 	}
 }
 
-// muxURLBackend presigns every key to a plain URL under base.
-type muxURLBackend struct {
-	storage.Backend
-	base string
+// droppingWriter severs the connection once left bytes of body were written.
+type droppingWriter struct {
+	http.ResponseWriter
+	left int
 }
 
-func (b muxURLBackend) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
-	return b.base + key, nil
+func (w *droppingWriter) Write(p []byte) (int, error) {
+	if len(p) < w.left {
+		w.left -= len(p)
+		return w.ResponseWriter.Write(p)
+	}
+	_, _ = w.ResponseWriter.Write(p[:w.left])
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	panic(http.ErrAbortHandler)
 }
