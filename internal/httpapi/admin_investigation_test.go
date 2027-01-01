@@ -30,6 +30,8 @@ type linkFakes struct {
 	// see admin_restriction_preview_test.go
 	preview   []sqlcgen.PreviewRestrictionsRow
 	previewed sqlcgen.PreviewRestrictionsParams
+	spammers  []sqlcgen.PreviewSevereSpammersRow
+	spamAsked sqlcgen.PreviewSevereSpammersParams
 	upheld    []sqlcgen.ListUpheldReportsRow
 	recent    sqlcgen.CountRecentReportersParams
 }

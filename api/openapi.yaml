@@ -21733,7 +21733,11 @@ paths:
         videos and fewer liked them, or staff warned or suspended it. Pairs staff
         dismissed are left out. Staff accounts are never listed or counted,
         whoever asks, and an account closed without a recorded ban is not
-        treated as banned. At most 100 accounts are listed; the counts cover all.
+        treated as banned. Separately, `severe_spam_accounts` lists whom a
+        moderator would be asked to suspend: staff accepted spam reports from 3
+        different people, all filed in the last 30 days and after any earlier
+        suspension or ban ended. At most 100 accounts are listed in each; the
+        counts cover all.
         Every lookup is written to the audit log, and nothing is returned when
         that fails.
       tags: [admin]
@@ -26951,8 +26955,9 @@ components:
       type: object
       required: [reason]
       description: >-
-        `reasons`, `start_seconds` and `end_seconds` apply to VIDEO reports only
-        (422 on a comment or account report). `end_seconds` needs `start_seconds`
+        `start_seconds` and `end_seconds` apply to VIDEO reports only (422 on a
+        comment, account or message report). `reasons` is ignored on a remote
+        video. `end_seconds` needs `start_seconds`
         and must exceed it; both must be within the video's duration when known.
       properties:
         reason:
@@ -28091,9 +28096,21 @@ components:
         dislike_count: {type: integer, format: int64, description: People who disliked its videos in the last 90 days.}
         warned_at: {type: [string, "null"], format: date-time, description: "The latest warning, or the end of the latest suspension; withdrawn ones are left out."}
         lapses_at: {type: [string, "null"], format: date-time, description: "When a moderate match would be forgiven. With enough recent trouble it then becomes `weak` instead. Null for the other tiers."}
+    PreviewedSpammer:
+      type: object
+      description: An account with enough accepted spam reports to be put up for suspension. Staff only; never says who reported it.
+      required: [id, username, display_name, created_at, reporter_count, report_count, last_reported_at]
+      properties:
+        id: {type: string, format: uuid}
+        username: {type: string}
+        display_name: {type: string}
+        created_at: {type: string, format: date-time}
+        reporter_count: {type: integer, format: int64, description: "Different people who filed the accepted spam reports, a remote server counting as one."}
+        report_count: {type: integer, format: int64, description: How many such reports there are.}
+        last_reported_at: {type: string, format: date-time}
     RestrictionPreview:
       type: object
-      required: [penalised_count, comparable_count, very_strong_count, moderate_count, weak_count, lapsed_count, waiting_count, accounts]
+      required: [penalised_count, comparable_count, very_strong_count, moderate_count, weak_count, lapsed_count, waiting_count, accounts, severe_spam_count, severe_spam_accounts]
       properties:
         penalised_count: {type: integer, format: int64, description: Accounts banned or suspended now.}
         comparable_count: {type: integer, format: int64, description: "How many of those have a device, address or network recorded to compare with."}
@@ -28106,6 +28123,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/PreviewedAccount"
+        severe_spam_count: {type: integer, format: int64}
+        severe_spam_accounts:
+          type: array
+          description: "Most reporters first. Independent of `accounts`: an account can be in both."
+          items:
+            $ref: "#/components/schemas/PreviewedSpammer"
     ReviewAccountLinkRequest:
       type: object
       required: [verdict]

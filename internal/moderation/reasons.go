@@ -4,8 +4,11 @@ import "slices"
 
 // PredefinedReasons are PeerTube's abuse reason tags, in its display order.
 // They are optional structure on top of a report's free-text reason.
-var PredefinedReasons = []string{"violentOrRepulsive", "hatefulOrAbusive", "spamOrMisleading",
+var PredefinedReasons = []string{"violentOrRepulsive", "hatefulOrAbusive", ReasonSpam,
 	"privacy", "rights", "serverRules", "thumbnails", "captions"}
+
+// ReasonSpam marks a report the severe-spam check counts once staff accept it.
+const ReasonSpam = "spamOrMisleading"
 
 // IsPredefinedReason reports whether r is one of PredefinedReasons.
 func IsPredefinedReason(r string) bool { return slices.Contains(PredefinedReasons, r) }

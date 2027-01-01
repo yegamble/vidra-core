@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/vidra/vidra-core/internal/moderation"
 	"github.com/vidra/vidra-core/internal/pgconv"
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
 )
@@ -32,6 +33,10 @@ const (
 	previewWindowDays   = 90
 	previewMinReporters = 3
 	previewMinDislikes  = 10
+	// A severe spammer: staff accepted spam reports from this many different people,
+	// all filed within this many days.
+	previewSpamReporters  = 3
+	previewSpamWindowDays = 30
 )
 
 // PreviewedAccount is an account that would be restricted, with the banned or
@@ -61,6 +66,17 @@ type PreviewedAccount struct {
 	LapsesAt *time.Time
 }
 
+// PreviewedSpammer is an account staff accepted enough spam reports about for a
+// moderator to be asked to suspend it.
+type PreviewedSpammer struct {
+	ID                    uuid.UUID
+	Username, DisplayName string
+	CreatedAt             time.Time
+	// Reporters are different people, a remote server being one.
+	Reporters, Reports int64
+	LastReportedAt     time.Time
+}
+
 // RestrictionPreview is whom automatic restrictions would affect right now.
 type RestrictionPreview struct {
 	// Held accounts are banned or suspended; Comparable of them have something
@@ -71,6 +87,10 @@ type RestrictionPreview struct {
 	// Matches that would lead to nothing: Lapsed moderate ones, and Waiting weak ones.
 	Lapsed, Waiting int64
 	Accounts        []PreviewedAccount
+	// SevereSpam counts the severe spammers, listed or not. They need no match, so
+	// one can be in Accounts too.
+	SevereSpam int64
+	Spammers   []PreviewedSpammer
 }
 
 // PreviewRestrictions works out whom automatic restrictions would affect. It
@@ -108,6 +128,17 @@ func (s *Service) PreviewRestrictions(ctx context.Context) (RestrictionPreview, 
 			}
 		}
 		out.Accounts = append(out.Accounts, a)
+	}
+	spammers, err := s.repo.PreviewSevereSpammers(ctx, sqlcgen.PreviewSevereSpammersParams{
+		SpamReason: moderation.ReasonSpam, WindowDays: previewSpamWindowDays, MinReporters: previewSpamReporters, MaxAccounts: linkMaxAccounts,
+	})
+	if err != nil {
+		return RestrictionPreview{}, err
+	}
+	for _, r := range spammers {
+		out.SevereSpam = r.Total
+		out.Spammers = append(out.Spammers, PreviewedSpammer{ID: r.ID, Username: r.Username, DisplayName: r.DisplayName,
+			CreatedAt: r.CreatedAt, Reporters: r.Reporters, Reports: r.Reports, LastReportedAt: r.LastReportedAt})
 	}
 	return out, nil
 }

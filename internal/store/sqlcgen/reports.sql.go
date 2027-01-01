@@ -53,16 +53,18 @@ func (q *Queries) CountReports(ctx context.Context, arg CountReportsParams) (int
 }
 
 const createAccountReport = `-- name: CreateAccountReport :one
-INSERT INTO reports (reporter_id, target_type, reported_user_id, reason)
-VALUES ($1::uuid, 'account', $2, $3)
+INSERT INTO reports (reporter_id, target_type, reported_user_id, reason, predefined_reasons)
+VALUES ($1::uuid, 'account', $2, $3,
+        COALESCE($4::text[], '{}'))
 ON CONFLICT (reporter_id, reported_user_id) WHERE reported_user_id IS NOT NULL DO NOTHING
 RETURNING id
 `
 
 type CreateAccountReportParams struct {
-	ReporterID     uuid.UUID   `json:"reporter_id"`
-	ReportedUserID pgtype.UUID `json:"reported_user_id"`
-	Reason         string      `json:"reason"`
+	ReporterID        uuid.UUID   `json:"reporter_id"`
+	ReportedUserID    pgtype.UUID `json:"reported_user_id"`
+	Reason            string      `json:"reason"`
+	PredefinedReasons []string    `json:"predefined_reasons"`
 }
 
 // Report an account (idempotent per reporter+account; returns the new report's
@@ -70,38 +72,51 @@ type CreateAccountReportParams struct {
 // violation, which the service maps to "invalid target". Self-reports are
 // rejected in the service before insert.
 func (q *Queries) CreateAccountReport(ctx context.Context, arg CreateAccountReportParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, createAccountReport, arg.ReporterID, arg.ReportedUserID, arg.Reason)
+	row := q.db.QueryRow(ctx, createAccountReport,
+		arg.ReporterID,
+		arg.ReportedUserID,
+		arg.Reason,
+		arg.PredefinedReasons,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
 }
 
 const createCommentReport = `-- name: CreateCommentReport :one
-INSERT INTO reports (reporter_id, target_type, comment_id, reason)
-VALUES ($1::uuid, 'comment', $2, $3)
+INSERT INTO reports (reporter_id, target_type, comment_id, reason, predefined_reasons)
+VALUES ($1::uuid, 'comment', $2, $3,
+        COALESCE($4::text[], '{}'))
 ON CONFLICT (reporter_id, comment_id) WHERE comment_id IS NOT NULL DO NOTHING
 RETURNING id
 `
 
 type CreateCommentReportParams struct {
-	ReporterID uuid.UUID   `json:"reporter_id"`
-	CommentID  pgtype.UUID `json:"comment_id"`
-	Reason     string      `json:"reason"`
+	ReporterID        uuid.UUID   `json:"reporter_id"`
+	CommentID         pgtype.UUID `json:"comment_id"`
+	Reason            string      `json:"reason"`
+	PredefinedReasons []string    `json:"predefined_reasons"`
 }
 
 // Report a comment (idempotent per reporter+comment; returns the new report's
 // id, no row on a repeat). A non-existent comment raises a foreign-key
 // violation, which the service maps to "invalid target".
 func (q *Queries) CreateCommentReport(ctx context.Context, arg CreateCommentReportParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, createCommentReport, arg.ReporterID, arg.CommentID, arg.Reason)
+	row := q.db.QueryRow(ctx, createCommentReport,
+		arg.ReporterID,
+		arg.CommentID,
+		arg.Reason,
+		arg.PredefinedReasons,
+	)
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
 }
 
 const createMessageReport = `-- name: CreateMessageReport :one
-INSERT INTO reports (reporter_id, target_type, message_id, message_body_snapshot, reason)
-VALUES ($1::uuid, 'message', $2, $3, $4)
+INSERT INTO reports (reporter_id, target_type, message_id, message_body_snapshot, reason, predefined_reasons)
+VALUES ($1::uuid, 'message', $2, $3, $4,
+        COALESCE($5::text[], '{}'))
 ON CONFLICT (reporter_id, message_id) WHERE message_id IS NOT NULL DO NOTHING
 RETURNING id
 `
@@ -111,6 +126,7 @@ type CreateMessageReportParams struct {
 	MessageID           pgtype.UUID `json:"message_id"`
 	MessageBodySnapshot string      `json:"message_body_snapshot"`
 	Reason              string      `json:"reason"`
+	PredefinedReasons   []string    `json:"predefined_reasons"`
 }
 
 // Report a direct-message message (product-decisions.md §14; idempotent per
@@ -124,6 +140,7 @@ func (q *Queries) CreateMessageReport(ctx context.Context, arg CreateMessageRepo
 		arg.MessageID,
 		arg.MessageBodySnapshot,
 		arg.Reason,
+		arg.PredefinedReasons,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
