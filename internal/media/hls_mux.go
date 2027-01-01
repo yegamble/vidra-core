@@ -108,6 +108,24 @@ func (m *HLSMuxer) Supported() bool {
 	return ok
 }
 
+// hlsMuxHTTPOpts are httpSourceOpts read strictly front to back. Given a seekable
+// input, the mov demuxer visits every fragment header before it emits a packet:
+// one range request per fragment, which on a remote store kept a viewer waiting
+// 30 to 55 seconds for the first byte of an eight-minute video. The mux copies
+// both inputs from start to end, so it never needs to seek; a dropped connection
+// still resumes at its offset through reconnect_streamed.
+var hlsMuxHTTPOpts = sequentialHTTPOpts(httpSourceOpts)
+
+func sequentialHTTPOpts(opts []string) []string {
+	out := append([]string(nil), opts...)
+	for i := 0; i+1 < len(out); i += 2 {
+		if out[i] == "-seekable" {
+			out[i+1] = "0"
+		}
+	}
+	return out
+}
+
 // openMuxSource is openSourceTTL without the spool-to-temp-file fallback.
 func (m *HLSMuxer) openMuxSource(ctx context.Context, key string) (source, error) {
 	if pp, ok := m.blobs.(storage.PathProvider); ok {
@@ -122,7 +140,7 @@ func (m *HLSMuxer) openMuxSource(ctx context.Context, key string) (source, error
 		if err != nil {
 			return source{}, err
 		}
-		return source{arg: u, opts: httpSourceOpts, remote: true}, nil
+		return source{arg: u, opts: hlsMuxHTTPOpts, remote: true}, nil
 	}
 	return source{}, ErrMuxUnsupported
 }
