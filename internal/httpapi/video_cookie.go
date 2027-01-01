@@ -15,8 +15,9 @@ const (
 
 // Native video/image requests cannot attach the SPA's in-memory bearer. Cookie
 // mode mirrors that short-lived access token in an HttpOnly, video-path cookie.
-// Only a private/unpublished read consults it: public playback must retain its
-// anonymous CDN/cache behavior, and writes must still require explicit bearers.
+// Only a private/unpublished read, or a download refused to a logged-out visitor,
+// consults it: public playback must retain its anonymous CDN/cache behavior, and
+// writes must still require explicit bearers.
 func (s *Server) restoreVideoReadPrincipal(c *echo.Context) {
 	req := c.Request()
 	if s.authsvc == nil || (req.Method != http.MethodGet && req.Method != http.MethodHead) ||

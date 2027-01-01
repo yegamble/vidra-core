@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -334,4 +335,69 @@ func TestDownloadAudienceFollowsTheCookieSignedInCaller(t *testing.T) {
 	if got := onCookie(owner); got != http.StatusForbidden {
 		t.Errorf("owner on the cookie, signed-in off and logged-out on = %d, want 403", got)
 	}
+}
+
+// A browser-native download (a link, not fetch) has no bearer token. Whoever the
+// bearer would admit must be admitted on the video-access cookie too: staff on a
+// video whose own downloads are off or that is blocked, and a member when the
+// logged-out audience is closed.
+func TestNativeDownloadIsAuthorizedByTheVideoAccessCookie(t *testing.T) {
+	srv := videoServer(t)
+	admin := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	owner := createChannelFor(t, srv, "bob", "bob@example.test", "bob")
+	get := func(id, cookie string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/videos/"+id+"/download/original", nil)
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "vidra_video_access", Value: cookie})
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	want := func(when, id, cookie string, code int) {
+		t.Helper()
+		rec := get(id, cookie)
+		if rec.Code != code {
+			t.Errorf("%s = %d, want %d; body=%s", when, rec.Code, code, rec.Body.String())
+		}
+		// Bytes only this account may have must never be kept by a shared cache.
+		if code == http.StatusOK && !strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+			t.Errorf("%s: Cache-Control = %q, want no-store", when, rec.Header().Get("Cache-Control"))
+		}
+	}
+
+	off := createPublishedVideo(t, srv, owner, "bob", `{"title":"Off","privacy":"public","download_enabled":false}`)
+	want("downloads off, logged out", off, "", http.StatusForbidden)
+	want("downloads off, owner", off, owner, http.StatusForbidden)
+	want("downloads off, admin", off, admin, http.StatusOK)
+	want("downloads off, unusable cookie", off, "not-a-token", http.StatusForbidden)
+
+	blocked := createPublishedVideo(t, srv, owner, "bob", `{"title":"Blocked","privacy":"public"}`)
+	if rec := get(blocked, admin); rec.Code != http.StatusOK || strings.Contains(rec.Header().Get("Cache-Control"), "no-store") {
+		t.Errorf("public download with a cookie = %d %q, want the anonymous, cacheable answer", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/admin/videos/"+blocked+"/block", `{"reason":"tos"}`, admin); rec.Code != http.StatusNoContent {
+		t.Fatalf("block = %d", rec.Code)
+	}
+	want("blocked, logged out", blocked, "", http.StatusNotFound)
+	want("blocked, admin", blocked, admin, http.StatusOK)
+
+	// The visibility check consults the cookie itself for these, before the staff
+	// exemption is considered.
+	private := createPublishedVideo(t, srv, owner, "bob", `{"title":"Private","privacy":"private"}`)
+	carol := registerAndToken(t, srv, `{"username":"carol","email":"carol@example.test","password":"supersecret"}`)
+	want("private, logged out", private, "", http.StatusNotFound)
+	want("private, another member", private, carol, http.StatusNotFound)
+	want("private, owner", private, owner, http.StatusOK)
+	want("private, admin who is not the owner", private, admin, http.StatusOK)
+	internal := createPublishedVideo(t, srv, owner, "bob", `{"title":"Internal","privacy":"internal","download_enabled":false}`)
+	want("internal with downloads off, member", internal, carol, http.StatusForbidden)
+	want("internal with downloads off, admin", internal, admin, http.StatusOK)
+
+	members := createPublishedVideo(t, srv, owner, "bob", `{"title":"Members","privacy":"public"}`)
+	setToggle(t, srv, admin, "downloads_anonymous_enabled", false)
+	want("logged-out audience closed, logged out", members, "", http.StatusForbidden)
+	want("logged-out audience closed, member", members, owner, http.StatusOK)
+	setToggle(t, srv, admin, "downloads_enabled", false)
+	want("master switch off, admin", members, admin, http.StatusForbidden)
 }
