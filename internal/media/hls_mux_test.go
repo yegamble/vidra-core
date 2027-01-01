@@ -148,3 +148,18 @@ func TestHLSMuxerRefusesToSpoolToDisk(t *testing.T) {
 		t.Error("path and presign backends must be supported")
 	}
 }
+
+// Ignoring the fragment index is what makes the first byte prompt; staying
+// seekable is what lets a dropped connection resume at its offset.
+func TestHLSMuxRemoteInputOptions(t *testing.T) {
+	src, err := (&HLSMuxer{blobs: &presignBackend{url: "https://s3.test/x?sig=1"}}).openMuxSource(t.Context(), "v.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(src.opts, " ")
+	for _, want := range []string{"-fflags +ignidx", "-seekable 1", "-reconnect 1"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("mux input options %q lack %q", got, want)
+		}
+	}
+}

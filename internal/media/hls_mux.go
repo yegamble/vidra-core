@@ -108,6 +108,17 @@ func (m *HLSMuxer) Supported() bool {
 	return ok
 }
 
+// hlsMuxHTTPOpts are httpSourceOpts with the fragment index ignored. By default
+// the mov demuxer visits every fragment header of a seekable input before it
+// emits a packet: one range request per fragment, which on a remote store held
+// back the first byte of an eight-minute video for 56 seconds. The mux copies
+// both inputs from start to end and has no use for that index.
+//
+// The input must STAY seekable. With -seekable 0 ffmpeg reconnects at byte 0
+// after a dropped connection, splices the file's start into its middle and still
+// exits 0, so a corrupt video would be saved as a finished download.
+var hlsMuxHTTPOpts = append([]string{"-fflags", "+ignidx"}, httpSourceOpts...)
+
 // openMuxSource is openSourceTTL without the spool-to-temp-file fallback.
 func (m *HLSMuxer) openMuxSource(ctx context.Context, key string) (source, error) {
 	if pp, ok := m.blobs.(storage.PathProvider); ok {
@@ -122,7 +133,7 @@ func (m *HLSMuxer) openMuxSource(ctx context.Context, key string) (source, error
 		if err != nil {
 			return source{}, err
 		}
-		return source{arg: u, opts: httpSourceOpts, remote: true}, nil
+		return source{arg: u, opts: hlsMuxHTTPOpts, remote: true}, nil
 	}
 	return source{}, ErrMuxUnsupported
 }
