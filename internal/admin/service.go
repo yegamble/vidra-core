@@ -126,6 +126,7 @@ type Repository interface {
 	ListLinkedAccounts(ctx context.Context, arg sqlcgen.ListLinkedAccountsParams) ([]sqlcgen.ListLinkedAccountsRow, error)
 	ReviewAccountLink(ctx context.Context, arg sqlcgen.ReviewAccountLinkParams) (int64, error)
 	PreviewRestrictions(ctx context.Context, arg sqlcgen.PreviewRestrictionsParams) ([]sqlcgen.PreviewRestrictionsRow, error)
+	PreviewSevereSpammers(ctx context.Context, arg sqlcgen.PreviewSevereSpammersParams) ([]sqlcgen.PreviewSevereSpammersRow, error)
 	ClearAccountLinkReview(ctx context.Context, arg sqlcgen.ClearAccountLinkReviewParams) error
 	// What an account was reported for (0224).
 	ListUpheldReports(ctx context.Context, arg sqlcgen.ListUpheldReportsParams) ([]sqlcgen.ListUpheldReportsRow, error)

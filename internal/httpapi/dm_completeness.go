@@ -236,6 +236,9 @@ func (s *Server) handleReportMessage(c *echo.Context) error {
 	if err := bindAndValidate(c, &in); err != nil {
 		return err
 	}
+	if err := in.videoOnlyRangeError(); err != nil {
+		return err
+	}
 	ctx := c.Request().Context()
 	_, snapshot, err := s.messagingsvc.ReportableMessage(ctx, userID, msgID)
 	if err != nil {
@@ -244,7 +247,7 @@ func (s *Server) handleReportMessage(c *echo.Context) error {
 		}
 		return err
 	}
-	reportID, err := s.moderationsvc.ReportMessage(ctx, userID, msgID, snapshot, strings.TrimSpace(in.Reason))
+	reportID, err := s.moderationsvc.ReportMessage(ctx, userID, msgID, snapshot, strings.TrimSpace(in.Reason), in.Reasons...)
 	if err != nil {
 		if errors.Is(err, moderation.ErrInvalidTarget) {
 			return echo.NewHTTPError(http.StatusNotFound, "message not found")

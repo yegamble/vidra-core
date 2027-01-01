@@ -7,7 +7,9 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -256,6 +258,91 @@ func (q *Queries) PreviewRestrictions(ctx context.Context, arg PreviewRestrictio
 			&i.Dislikes,
 			&i.WarnedAt,
 			&i.LapsesAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const previewSevereSpammers = `-- name: PreviewSevereSpammers :many
+SELECT u.id, u.username, u.display_name, u.created_at,
+       s.reporters, s.reports, s.last_reported_at, count(*) OVER () AS total
+FROM (
+    SELECT r.user_id, count(DISTINCT COALESCE(r.reporter_id::text, r.reporter_domain)) AS reporters,
+           count(*) AS reports, max(r.reported_at)::timestamptz AS last_reported_at
+    FROM account_report_records r
+    WHERE r.status = 'accepted' AND r.reasons @> ARRAY[$1::text]
+      AND COALESCE(r.reporter_id::text, r.reporter_domain) IS NOT NULL
+      AND r.reporter_id IS DISTINCT FROM r.user_id
+      AND r.reported_at > now() - make_interval(days => $2::int)
+      AND NOT EXISTS (SELECT 1 FROM account_sanctions p
+                      WHERE p.user_id = r.user_id AND p.kind IN ('suspension', 'ban')
+                        AND COALESCE(p.lifted_at, p.ends_at, p.created_at) >= r.reported_at)
+    GROUP BY r.user_id
+) s
+JOIN users u ON u.id = s.user_id AND u.deleted_at IS NULL AND u.is_active AND u.role = 'user' AND NOT u.is_owner
+WHERE s.reporters >= $3::int
+  AND NOT EXISTS (SELECT 1 FROM user_bans b WHERE b.user_id = u.id)
+  AND NOT EXISTS (SELECT 1 FROM account_sanctions p
+                  WHERE p.user_id = u.id AND p.kind = 'suspension' AND p.lifted_at IS NULL AND p.ends_at > now())
+ORDER BY s.reporters DESC, s.last_reported_at DESC, u.id
+LIMIT $4
+`
+
+type PreviewSevereSpammersParams struct {
+	SpamReason   string `json:"spam_reason"`
+	WindowDays   int32  `json:"window_days"`
+	MinReporters int32  `json:"min_reporters"`
+	MaxAccounts  int32  `json:"max_accounts"`
+}
+
+type PreviewSevereSpammersRow struct {
+	ID             uuid.UUID `json:"id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	CreatedAt      time.Time `json:"created_at"`
+	Reporters      int64     `json:"reporters"`
+	Reports        int64     `json:"reports"`
+	LastReportedAt time.Time `json:"last_reported_at"`
+	Total          int64     `json:"total"`
+}
+
+// The accounts in use that enough different people reported for spam lately, each
+// report accepted by staff: whom a moderator would be asked to suspend. total
+// ignores the limit.
+//
+// It counts people, not reports, a remote server being one, and leaves out the
+// account itself. What was reported before a suspension or ban ended is dealt
+// with, so serving one, or having it lifted, does not lead straight to the next.
+// Staff and accounts already penalised are left out, as above.
+func (q *Queries) PreviewSevereSpammers(ctx context.Context, arg PreviewSevereSpammersParams) ([]PreviewSevereSpammersRow, error) {
+	rows, err := q.db.Query(ctx, previewSevereSpammers,
+		arg.SpamReason,
+		arg.WindowDays,
+		arg.MinReporters,
+		arg.MaxAccounts,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PreviewSevereSpammersRow
+	for rows.Next() {
+		var i PreviewSevereSpammersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.DisplayName,
+			&i.CreatedAt,
+			&i.Reporters,
+			&i.Reports,
+			&i.LastReportedAt,
+			&i.Total,
 		); err != nil {
 			return nil, err
 		}

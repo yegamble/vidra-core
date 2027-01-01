@@ -21,6 +21,11 @@ func (f *authFakeRepo) PreviewRestrictions(_ context.Context, a sqlcgen.PreviewR
 	return f.links.preview, nil
 }
 
+func (f *authFakeRepo) PreviewSevereSpammers(_ context.Context, a sqlcgen.PreviewSevereSpammersParams) ([]sqlcgen.PreviewSevereSpammersRow, error) {
+	f.links.spamAsked = a
+	return f.links.spammers, nil
+}
+
 func previewRestrictions(f *modFixture, tok string) (int, string) {
 	rec := sendJSONAuth(f.env.srv, http.MethodGet, "/api/v1/admin/restriction-preview", "", tok)
 	return rec.Code, rec.Body.String()
@@ -38,6 +43,7 @@ func TestPreviewRestrictions(t *testing.T) {
 	moderate := strong
 	moderate.Outcome, moderate.HeldBanned, moderate.Device, moderate.Network, moderate.Confirmed = "moderate", false, false, false, true
 	links.preview = []sqlcgen.PreviewRestrictionsRow{strong, moderate}
+	links.spammers = []sqlcgen.PreviewSevereSpammersRow{{ID: uuid.New(), Username: "buy", CreatedAt: now, Reporters: 3, Reports: 4, LastReportedAt: now, Total: 120}}
 
 	for _, tok := range []string{f.mo, f.ada} {
 		code, body := previewRestrictions(f, tok)
@@ -55,7 +61,16 @@ func TestPreviewRestrictions(t *testing.T) {
 			t.Errorf("moderate = %+v", a)
 		}
 	}
+	_, body := previewRestrictions(f, f.mo)
+	var got restrictionPreviewResponse
+	_ = json.Unmarshal([]byte(body), &got)
+	if got.SevereSpamCount != 120 || len(got.Spammers) != 1 || got.Spammers[0].Username != "buy" || got.Spammers[0].Reporters != 3 || got.Spammers[0].Reports != 4 || got.Spammers[0].LastReportedAt.IsZero() {
+		t.Errorf("spammers = %s", body)
+	}
 	// The web page repeats these limits in words.
+	if want := (sqlcgen.PreviewSevereSpammersParams{SpamReason: "spamOrMisleading", WindowDays: 30, MinReporters: 3, MaxAccounts: 100}); links.spamAsked != want {
+		t.Errorf("spam limits = %+v", links.spamAsked)
+	}
 	want := sqlcgen.PreviewRestrictionsParams{MaxAccounts: 100, Crowd: 50, Few: 5, WindowDays: 90, GraceDays: 30, MinReporters: 3, MinDislikes: 10}
 	if links.previewed != want {
 		t.Errorf("limits = %+v", links.previewed)
@@ -65,8 +80,8 @@ func TestPreviewRestrictions(t *testing.T) {
 	}
 
 	// Nobody to list still answers with the totals.
-	links.preview = []sqlcgen.PreviewRestrictionsRow{{Held: 3, Waiting: 1}}
-	if code, body := previewRestrictions(f, f.mo); code != 200 || !strings.Contains(body, `"accounts":[]`) || !strings.Contains(body, `"penalised_count":3`) {
+	links.preview, links.spammers = []sqlcgen.PreviewRestrictionsRow{{Held: 3, Waiting: 1}}, nil
+	if code, body := previewRestrictions(f, f.mo); code != 200 || !strings.Contains(body, `"accounts":[]`) || !strings.Contains(body, `"severe_spam_accounts":[]`) || !strings.Contains(body, `"penalised_count":3`) {
 		t.Errorf("empty = %d %s", code, body)
 	}
 	for tok, want := range map[string]int{"": 401, f.uma: 403} {

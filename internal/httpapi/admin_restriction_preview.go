@@ -36,6 +36,16 @@ type penalisedAccountView struct {
 	FirstAt  time.Time `json:"first_penalised_at"`
 }
 
+type previewedSpammerView struct {
+	ID             string    `json:"id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	CreatedAt      time.Time `json:"created_at"`
+	Reporters      int64     `json:"reporter_count"`
+	Reports        int64     `json:"report_count"`
+	LastReportedAt time.Time `json:"last_reported_at"`
+}
+
 type restrictionPreviewResponse struct {
 	PenalisedCount  int64                  `json:"penalised_count"`
 	ComparableCount int64                  `json:"comparable_count"`
@@ -45,6 +55,8 @@ type restrictionPreviewResponse struct {
 	LapsedCount     int64                  `json:"lapsed_count"`
 	WaitingCount    int64                  `json:"waiting_count"`
 	Accounts        []previewedAccountView `json:"accounts"`
+	SevereSpamCount int64                  `json:"severe_spam_count"`
+	Spammers        []previewedSpammerView `json:"severe_spam_accounts"`
 }
 
 // handlePreviewRestrictions answers whom automatic restrictions would affect. It
@@ -61,13 +73,18 @@ func (s *Server) handlePreviewRestrictions(c *echo.Context) error {
 	}
 	if err := s.recordLookup(c, audit.Event{
 		Action: observability.ActionAdminRestrictionPreview, Result: observability.ResultSuccess, ActorID: callerID.String(),
-		Reason: "listed=" + strconv.Itoa(len(res.Accounts)),
+		Reason: "listed=" + strconv.Itoa(len(res.Accounts)) + " spam=" + strconv.Itoa(len(res.Spammers)),
 	}); err != nil {
 		return err
 	}
 	out := restrictionPreviewResponse{
 		PenalisedCount: res.Held, ComparableCount: res.Comparable, VeryStrongCount: res.VeryStrong, ModerateCount: res.Moderate,
 		WeakCount: res.Weak, LapsedCount: res.Lapsed, WaitingCount: res.Waiting, Accounts: make([]previewedAccountView, 0, len(res.Accounts)),
+		SevereSpamCount: res.SevereSpam, Spammers: make([]previewedSpammerView, 0, len(res.Spammers)),
+	}
+	for _, a := range res.Spammers {
+		out.Spammers = append(out.Spammers, previewedSpammerView{ID: a.ID.String(), Username: a.Username, DisplayName: a.DisplayName,
+			CreatedAt: a.CreatedAt, Reporters: a.Reporters, Reports: a.Reports, LastReportedAt: a.LastReportedAt})
 	}
 	for _, a := range res.Accounts {
 		penalty := "suspension"

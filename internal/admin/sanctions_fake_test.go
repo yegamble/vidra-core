@@ -113,6 +113,10 @@ func (f *fakeRepo) PreviewRestrictions(context.Context, sqlcgen.PreviewRestricti
 	return nil, nil
 }
 
+func (f *fakeRepo) PreviewSevereSpammers(context.Context, sqlcgen.PreviewSevereSpammersParams) ([]sqlcgen.PreviewSevereSpammersRow, error) {
+	return nil, nil
+}
+
 func (f *fakeRepo) ReviewAccountLink(context.Context, sqlcgen.ReviewAccountLinkParams) (int64, error) {
 	return 1, nil
 }

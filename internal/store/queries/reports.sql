@@ -16,8 +16,9 @@ RETURNING id;
 -- Report a comment (idempotent per reporter+comment; returns the new report's
 -- id, no row on a repeat). A non-existent comment raises a foreign-key
 -- violation, which the service maps to "invalid target".
-INSERT INTO reports (reporter_id, target_type, comment_id, reason)
-VALUES (sqlc.arg('reporter_id')::uuid, 'comment', sqlc.arg('comment_id'), sqlc.arg('reason'))
+INSERT INTO reports (reporter_id, target_type, comment_id, reason, predefined_reasons)
+VALUES (sqlc.arg('reporter_id')::uuid, 'comment', sqlc.arg('comment_id'), sqlc.arg('reason'),
+        COALESCE(sqlc.arg('predefined_reasons')::text[], '{}'))
 ON CONFLICT (reporter_id, comment_id) WHERE comment_id IS NOT NULL DO NOTHING
 RETURNING id;
 
@@ -26,8 +27,9 @@ RETURNING id;
 -- id, no row on a repeat). A non-existent target user raises a foreign-key
 -- violation, which the service maps to "invalid target". Self-reports are
 -- rejected in the service before insert.
-INSERT INTO reports (reporter_id, target_type, reported_user_id, reason)
-VALUES (sqlc.arg('reporter_id')::uuid, 'account', sqlc.arg('reported_user_id'), sqlc.arg('reason'))
+INSERT INTO reports (reporter_id, target_type, reported_user_id, reason, predefined_reasons)
+VALUES (sqlc.arg('reporter_id')::uuid, 'account', sqlc.arg('reported_user_id'), sqlc.arg('reason'),
+        COALESCE(sqlc.arg('predefined_reasons')::text[], '{}'))
 ON CONFLICT (reporter_id, reported_user_id) WHERE reported_user_id IS NOT NULL DO NOTHING
 RETURNING id;
 
@@ -47,8 +49,9 @@ RETURNING id;
 -- snapshot preserves the reported text for the moderator even after the sender
 -- tombstones it. The caller has already verified the reporter is a participant
 -- of the message's conversation.
-INSERT INTO reports (reporter_id, target_type, message_id, message_body_snapshot, reason)
-VALUES (sqlc.arg('reporter_id')::uuid, 'message', sqlc.arg('message_id'), sqlc.arg('message_body_snapshot'), sqlc.arg('reason'))
+INSERT INTO reports (reporter_id, target_type, message_id, message_body_snapshot, reason, predefined_reasons)
+VALUES (sqlc.arg('reporter_id')::uuid, 'message', sqlc.arg('message_id'), sqlc.arg('message_body_snapshot'), sqlc.arg('reason'),
+        COALESCE(sqlc.arg('predefined_reasons')::text[], '{}'))
 ON CONFLICT (reporter_id, message_id) WHERE message_id IS NOT NULL DO NOTHING
 RETURNING id;
 

@@ -164,11 +164,12 @@ func (s *Service) ReportVideoDetailed(ctx context.Context, reporterID, videoID u
 // ReportComment records reporterID's report of a comment (idempotent per
 // reporter+comment; uuid.Nil on a repeat). An unknown comment →
 // ErrInvalidTarget.
-func (s *Service) ReportComment(ctx context.Context, reporterID, commentID uuid.UUID, reason string) (uuid.UUID, error) {
+func (s *Service) ReportComment(ctx context.Context, reporterID, commentID uuid.UUID, reason string, reasons ...string) (uuid.UUID, error) {
 	id, err := newReportID(s.repo.CreateCommentReport(ctx, sqlcgen.CreateCommentReportParams{
-		ReporterID: reporterID,
-		CommentID:  pgconv.UUID(commentID),
-		Reason:     reason,
+		ReporterID:        reporterID,
+		CommentID:         pgconv.UUID(commentID),
+		Reason:            reason,
+		PredefinedReasons: NormalizeReasons(reasons),
 	}))
 	if isForeignKeyViolation(err) {
 		return uuid.Nil, ErrInvalidTarget
@@ -179,14 +180,15 @@ func (s *Service) ReportComment(ctx context.Context, reporterID, commentID uuid.
 // ReportAccount records reporterID's report of another account (idempotent per
 // reporter+account; uuid.Nil on a repeat). Reporting your own account →
 // ErrCannotReportSelf; an unknown target user → ErrInvalidTarget.
-func (s *Service) ReportAccount(ctx context.Context, reporterID, targetUserID uuid.UUID, reason string) (uuid.UUID, error) {
+func (s *Service) ReportAccount(ctx context.Context, reporterID, targetUserID uuid.UUID, reason string, reasons ...string) (uuid.UUID, error) {
 	if reporterID == targetUserID {
 		return uuid.Nil, ErrCannotReportSelf
 	}
 	id, err := newReportID(s.repo.CreateAccountReport(ctx, sqlcgen.CreateAccountReportParams{
-		ReporterID:     reporterID,
-		ReportedUserID: pgconv.UUID(targetUserID),
-		Reason:         reason,
+		ReporterID:        reporterID,
+		ReportedUserID:    pgconv.UUID(targetUserID),
+		Reason:            reason,
+		PredefinedReasons: NormalizeReasons(reasons),
 	}))
 	if isForeignKeyViolation(err) {
 		return uuid.Nil, ErrInvalidTarget
@@ -214,12 +216,13 @@ func (s *Service) ReportRemoteVideo(ctx context.Context, reporterID, remoteVideo
 // repeat). bodySnapshot is the message body captured at report time so the
 // moderator keeps context even after a sender tombstone. The caller has
 // confirmed the reporter is a participant of the message's conversation.
-func (s *Service) ReportMessage(ctx context.Context, reporterID, messageID uuid.UUID, bodySnapshot, reason string) (uuid.UUID, error) {
+func (s *Service) ReportMessage(ctx context.Context, reporterID, messageID uuid.UUID, bodySnapshot, reason string, reasons ...string) (uuid.UUID, error) {
 	id, err := newReportID(s.repo.CreateMessageReport(ctx, sqlcgen.CreateMessageReportParams{
 		ReporterID:          reporterID,
 		MessageID:           pgconv.UUID(messageID),
 		MessageBodySnapshot: bodySnapshot,
 		Reason:              reason,
+		PredefinedReasons:   NormalizeReasons(reasons),
 	}))
 	if isForeignKeyViolation(err) {
 		return uuid.Nil, ErrInvalidTarget

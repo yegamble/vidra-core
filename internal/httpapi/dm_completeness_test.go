@@ -188,7 +188,7 @@ func TestDMReportMessage(t *testing.T) {
 	_ = json.Unmarshal(send.Body.Bytes(), &msg)
 
 	// Bob (participant) reports it.
-	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/messages/"+msg.ID+"/report", `{"reason":"harassment"}`, bobTok); rec.Code != http.StatusNoContent {
+	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/messages/"+msg.ID+"/report", `{"reason":"harassment","reasons":["spamOrMisleading"]}`, bobTok); rec.Code != http.StatusNoContent {
 		t.Fatalf("report = %d, want 204; body=%s", rec.Code, rec.Body.String())
 	}
 	// A stranger cannot report → 404.
@@ -218,5 +218,8 @@ func TestDMReportMessage(t *testing.T) {
 	}
 	if got.MessageBody != "rude" {
 		t.Errorf("message_body = %q, want %q — the moderator cannot read the reported message", got.MessageBody, "rude")
+	}
+	if len(got.Reasons) != 1 || got.Reasons[0] != "spamOrMisleading" {
+		t.Errorf("reasons = %v, want the one chosen", got.Reasons)
 	}
 }

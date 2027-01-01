@@ -17,12 +17,12 @@ import (
 
 const maxReportReasonLen = 2000
 
-// createReportRequest is the body for reporting a video or comment.
+// createReportRequest is the body for reporting a video, comment, account or message.
 type createReportRequest struct {
 	Reason string `json:"reason"`
-	// Video reports only (0170): PeerTube-style predefined reasons and an
-	// optional timestamp range in whole seconds.
+	// PeerTube-style predefined reasons (0170).
 	Reasons []string `json:"reasons"`
+	// Video reports only: an optional timestamp range in whole seconds.
 	// int64 on the wire so an out-of-int32 value reaches Validate (422) instead
 	// of failing the JSON bind (400).
 	StartSeconds *int64 `json:"start_seconds"`
@@ -50,10 +50,6 @@ func (r createReportRequest) Validate() []FieldError {
 	return nil
 }
 
-func (r createReportRequest) hasVideoDetail() bool {
-	return len(r.Reasons) > 0 || r.StartSeconds != nil || r.EndSeconds != nil
-}
-
 func (r createReportRequest) videoDetail() moderation.VideoReportDetail {
 	narrow := func(v *int64) *int32 { // Validate has bounded it to int32
 		if v == nil {
@@ -65,12 +61,12 @@ func (r createReportRequest) videoDetail() moderation.VideoReportDetail {
 	return moderation.VideoReportDetail{Reasons: r.Reasons, StartSeconds: narrow(r.StartSeconds), EndSeconds: narrow(r.EndSeconds)}
 }
 
-// videoOnlyDetailError is the 422 for reasons/timestamps on a non-video report.
-func (r createReportRequest) videoOnlyDetailError() error {
-	if !r.hasVideoDetail() {
+// videoOnlyRangeError is the 422 for timestamps on a non-video report.
+func (r createReportRequest) videoOnlyRangeError() error {
+	if r.StartSeconds == nil && r.EndSeconds == nil {
 		return nil
 	}
-	return &ValidationError{Fields: []FieldError{{Field: "reasons", Message: "predefined reasons and timestamps apply to video reports only"}}}
+	return &ValidationError{Fields: []FieldError{{Field: "start_seconds", Message: "timestamps apply to video reports only"}}}
 }
 
 // reportEmailAlertsAvailable is the EFFECTIVE report-email gate: a mailer is
@@ -155,10 +151,10 @@ func (s *Server) handleReportComment(c *echo.Context) error {
 	if err := bindAndValidate(c, &in); err != nil {
 		return err
 	}
-	if err := in.videoOnlyDetailError(); err != nil {
+	if err := in.videoOnlyRangeError(); err != nil {
 		return err
 	}
-	reportID, err := s.moderationsvc.ReportComment(c.Request().Context(), userID, commentID, strings.TrimSpace(in.Reason))
+	reportID, err := s.moderationsvc.ReportComment(c.Request().Context(), userID, commentID, strings.TrimSpace(in.Reason), in.Reasons...)
 	if err != nil {
 		if errors.Is(err, moderation.ErrInvalidTarget) {
 			return echo.NewHTTPError(http.StatusNotFound, "comment not found")
@@ -184,10 +180,10 @@ func (s *Server) handleReportAccount(c *echo.Context) error {
 	if err := bindAndValidate(c, &in); err != nil {
 		return err
 	}
-	if err := in.videoOnlyDetailError(); err != nil {
+	if err := in.videoOnlyRangeError(); err != nil {
 		return err
 	}
-	reportID, err := s.moderationsvc.ReportAccount(c.Request().Context(), userID, targetID, strings.TrimSpace(in.Reason))
+	reportID, err := s.moderationsvc.ReportAccount(c.Request().Context(), userID, targetID, strings.TrimSpace(in.Reason), in.Reasons...)
 	if err != nil {
 		switch {
 		case errors.Is(err, moderation.ErrCannotReportSelf):

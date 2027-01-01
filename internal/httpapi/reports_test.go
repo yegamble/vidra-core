@@ -102,7 +102,7 @@ func (f *moderationFakeRepo) CreateCommentReport(_ context.Context, a sqlcgen.Cr
 	id := uuid.New()
 	f.reports = append(f.reports, modReportRow{
 		id: id, reporterID: a.ReporterID, targetType: "comment",
-		commentID: a.CommentID, reason: a.Reason, status: "open", createdAt: time.Now(),
+		commentID: a.CommentID, reason: a.Reason, reasons: a.PredefinedReasons, status: "open", createdAt: time.Now(),
 	})
 	return id, nil
 }
@@ -119,7 +119,7 @@ func (f *moderationFakeRepo) CreateAccountReport(_ context.Context, a sqlcgen.Cr
 	id := uuid.New()
 	f.reports = append(f.reports, modReportRow{
 		id: id, reporterID: a.ReporterID, targetType: "account",
-		reportedUserID: a.ReportedUserID, reason: a.Reason, status: "open", createdAt: time.Now(),
+		reportedUserID: a.ReportedUserID, reason: a.Reason, reasons: a.PredefinedReasons, status: "open", createdAt: time.Now(),
 	})
 	return id, nil
 }
@@ -134,7 +134,7 @@ func (f *moderationFakeRepo) CreateMessageReport(_ context.Context, a sqlcgen.Cr
 	f.reports = append(f.reports, modReportRow{
 		id: id, reporterID: a.ReporterID, targetType: "message",
 		messageID: a.MessageID, messageBody: a.MessageBodySnapshot,
-		reason: a.Reason, status: "open", createdAt: time.Now(),
+		reason: a.Reason, reasons: a.PredefinedReasons, status: "open", createdAt: time.Now(),
 	})
 	return id, nil
 }
@@ -1101,12 +1101,29 @@ func TestReportVideoReasonsAndRange(t *testing.T) {
 	if rec := listReports(srv, "?reason=bogus", admin); rec.Code != http.StatusBadRequest {
 		t.Errorf("bogus reason filter = %d, want 400", rec.Code)
 	}
-	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/users/"+uuid.New().String()+"/report", `{"reason":"x","reasons":["privacy"]}`, bob); rec.Code != http.StatusUnprocessableEntity {
-		t.Errorf("account report with reasons = %d, want 422", rec.Code)
+	_, caraID := registerAndUser(t, srv, `{"username":"cara","email":"cara@example.test","password":"supersecret"}`)
+	var comment struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(sendJSONAuth(srv, http.MethodPost, "/api/v1/videos/"+vid+"/comments", `{"body":"buy now"}`, admin).Body.Bytes(), &comment)
+	for kind, path := range map[string]string{"account": "/api/v1/users/" + caraID, "comment": "/api/v1/comments/" + comment.ID} {
+		for _, body := range []string{`{"reason":"x","start_seconds":1}`, `{"reason":"x","reasons":["nope"]}`} {
+			if rec := sendJSONAuth(srv, http.MethodPost, path+"/report", body, bob); rec.Code != http.StatusUnprocessableEntity {
+				t.Errorf("%s report %s = %d, want 422", kind, body, rec.Code)
+			}
+		}
+		if rec := sendJSONAuth(srv, http.MethodPost, path+"/report", `{"reason":"x","reasons":["spamOrMisleading"]}`, bob); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s report = %d; body=%s", kind, rec.Code, rec.Body.String())
+		}
+		var spam reportListResponse
+		_ = json.Unmarshal(listReports(srv, "?reason=spamOrMisleading", admin).Body.Bytes(), &spam)
+		if len(spam.Reports) == 0 || spam.Reports[0].TargetType != kind || len(spam.Reports[0].Reasons) != 1 {
+			t.Errorf("%s report lost its reason: %+v", kind, spam.Reports)
+		}
 	}
 	var mine myReportListResponse
 	_ = json.Unmarshal(sendJSONAuth(srv, http.MethodGet, "/api/v1/me/reports", "", bob).Body.Bytes(), &mine)
-	if len(mine.Reports) != 1 || len(mine.Reports[0].Reasons) != 2 {
+	if len(mine.Reports) != 3 || len(mine.Reports[2].Reasons) != 2 {
 		t.Errorf("my reports = %+v", mine.Reports)
 	}
 }

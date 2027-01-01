@@ -1535,6 +1535,11 @@ are in the header of `internal/store/queries/restriction_preview.sql`; the limit
 `internal/admin/restriction_preview.go`. Reports count from the account's
 record below, so deleting what was reported does not hide them.
 
+The same page lists severe spammers, whom a moderator would be asked to suspend:
+staff accepted reports marked "Spam or misleading" from 3 different people, all
+filed in the last 30 days. Reports from before an earlier suspension or ban ended
+do not count again. Only the chosen reason counts, not the reporter's words.
+
 **What an account was reported for.** Deleting a video or comment deletes its
 reports, so a database trigger also notes each report against the account it was
 about (`account_report_records`): who reported, the kind of content, the chosen
