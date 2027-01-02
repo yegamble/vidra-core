@@ -1541,8 +1541,8 @@ filed in the last 30 days. Reports from before an earlier suspension or ban ende
 do not count again. Only the chosen reason counts, not the reporter's words,
 and accepting a report with several reasons accepts them all. A person can report the
 same account again once staff resolved their last report of it, accepted or not. So resolve the open
-reports about an account when you suspend it: until then, those people reporting it
-again files nothing. Any one video, comment or message they can report only once.
+reports about an account when you suspend it, and any filed while it lasts: until then,
+those people reporting it again files nothing. Any one video, comment or message they can report only once.
 
 **What an account was reported for.** Deleting a video or comment deletes its
 reports, so a database trigger also notes each report against the account it was
