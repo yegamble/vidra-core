@@ -177,8 +177,8 @@ func (s *Service) ReportComment(ctx context.Context, reporterID, commentID uuid.
 	return id, err
 }
 
-// ReportAccount records reporterID's report of another account (idempotent per
-// reporter+account; uuid.Nil on a repeat). Reporting your own account →
+// ReportAccount records reporterID's report of another account (uuid.Nil while
+// their last report of it is still open). Reporting your own account →
 // ErrCannotReportSelf; an unknown target user → ErrInvalidTarget.
 func (s *Service) ReportAccount(ctx context.Context, reporterID, targetUserID uuid.UUID, reason string, reasons ...string) (uuid.UUID, error) {
 	if reporterID == targetUserID {

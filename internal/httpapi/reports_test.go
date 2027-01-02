@@ -112,7 +112,7 @@ func (f *moderationFakeRepo) CreateAccountReport(_ context.Context, a sqlcgen.Cr
 		return uuid.Nil, &pgconn.PgError{Code: "23503"} // foreign-key violation: no such user
 	}
 	for _, r := range f.reports {
-		if r.reporterID == a.ReporterID && r.reportedUserID == a.ReportedUserID {
+		if r.reporterID == a.ReporterID && r.reportedUserID == a.ReportedUserID && r.status == "open" {
 			return uuid.Nil, pgx.ErrNoRows // ON CONFLICT DO NOTHING yields no row
 		}
 	}
