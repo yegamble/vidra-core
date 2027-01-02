@@ -1,7 +1,8 @@
 -- 0225 down: one account report per person ever again, which has no room for
--- repeats: keep each person's newest (an open one always is) and delete the rest.
--- The account's record (0224) keeps them all, so the trigger that would remove
--- them from it is off meanwhile.
+-- repeats: keep each person's newest (an open one always is) and delete the rest,
+-- with their words, staff notes, messages and notifications. The account's record
+-- (0224) keeps them all, so the trigger that would remove them from it is off
+-- meanwhile.
 ALTER TABLE reports DISABLE TRIGGER account_report_records_track;
 DELETE FROM reports r USING reports newer
 WHERE r.reported_user_id IS NOT NULL

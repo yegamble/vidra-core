@@ -170,7 +170,8 @@ func (s *Server) handleReportComment(c *echo.Context) error {
 }
 
 // handleReportAccount files a report against another user account. Behind
-// requireAuth. Reporting yourself is 422; an unknown account is 404. Idempotent.
+// requireAuth. Reporting yourself is 422; an unknown account is 404. Files nothing
+// while the caller's last report of the account is open.
 func (s *Server) handleReportAccount(c *echo.Context) error {
 	userID, _, err := mustPrincipal(c)
 	if err != nil {

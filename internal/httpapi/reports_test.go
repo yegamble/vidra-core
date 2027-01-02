@@ -805,6 +805,33 @@ func TestNewReportNotifiesStaff(t *testing.T) {
 	}
 }
 
+// Reporting an account again files nothing while the last report is open, and a new
+// report, which staff hear about, once it is resolved.
+func TestReportAccountAgainOnceResolved(t *testing.T) {
+	srv := videoServer(t)
+	admin := createChannelFor(t, srv, "ada", "ada@example.test", "ada")
+	_, patID := registerAndUser(t, srv, `{"username":"pat","email":"pat@example.test","password":"supersecret"}`)
+	bob := registerAndToken(t, srv, `{"username":"bob","email":"bob@example.test","password":"supersecret"}`)
+	report := func(step string, want int) []reportView {
+		t.Helper()
+		if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/users/"+patID+"/report", `{"reason":"spam"}`, bob); rec.Code != http.StatusNoContent {
+			t.Fatalf("%s = %d; body=%s", step, rec.Code, rec.Body.String())
+		}
+		var all reportListResponse
+		_ = json.Unmarshal(listReports(srv, "", admin).Body.Bytes(), &all)
+		if told := unreadCount(t, srv, admin); len(all.Reports) != want || told != int64(want) {
+			t.Fatalf("%s: %d reports and %d notices, want %d of each", step, len(all.Reports), told, want)
+		}
+		return all.Reports
+	}
+	first := report("first", 1)[0].ID
+	report("while open", 1)
+	if rec := sendJSONAuth(srv, http.MethodPost, "/api/v1/admin/reports/"+first+"/resolve", `{"status":"rejected"}`, admin); rec.Code != http.StatusNoContent {
+		t.Fatalf("resolve = %d; body=%s", rec.Code, rec.Body.String())
+	}
+	report("once resolved", 2)
+}
+
 // TestNewReportStaffFanOutEdgeCases: a staff reporter is not self-notified, a
 // staff member who turned the new_report type off hears nothing, and a failing
 // notification store never fails the report itself (best-effort side effect).

@@ -130,7 +130,7 @@ func TestPreviewSevereSpammers(t *testing.T) {
 	exec(`UPDATE users SET role = 'moderator' WHERE id = $1`, full("staff"))
 	// Back at it after serving a suspension, reported by the same three people again.
 	again := seed("again")
-	for round := range 2 {
+	for round, status := range []string{"accepted", "rejected", "accepted"} {
 		for _, by := range people {
 			file := func() (uuid.UUID, error) {
 				return q.CreateAccountReport(ctx, sqlcgen.CreateAccountReportParams{ReporterID: by, ReportedUserID: pgtype.UUID{Bytes: again, Valid: true}, Reason: "r", PredefinedReasons: spam})
@@ -142,7 +142,7 @@ func TestPreviewSevereSpammers(t *testing.T) {
 			if _, err := file(); !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatalf("round %d, while the last one is open: %v, want no row", round, err)
 			}
-			if _, err := q.ResolveReport(ctx, sqlcgen.ResolveReportParams{ID: id, Status: "accepted"}); err != nil {
+			if _, err := q.ResolveReport(ctx, sqlcgen.ResolveReportParams{ID: id, Status: status}); err != nil {
 				t.Fatal(err)
 			}
 			if round == 0 { // the first round was ten days ago
