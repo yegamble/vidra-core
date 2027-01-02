@@ -81,7 +81,7 @@ func (f *fakeRepo) CreateAccountReport(_ context.Context, a sqlcgen.CreateAccoun
 		return uuid.Nil, f.accountErr
 	}
 	for _, r := range f.reports {
-		if r.reporterID == a.ReporterID && r.reportedUserID == a.ReportedUserID {
+		if r.reporterID == a.ReporterID && r.reportedUserID == a.ReportedUserID && r.status == StatusOpen {
 			return uuid.Nil, pgx.ErrNoRows // already reported: ON CONFLICT DO NOTHING yields no row
 		}
 	}
@@ -370,6 +370,14 @@ func TestReportAccount(t *testing.T) {
 	}
 	if items[0].TargetType != TargetAccount || items[0].ReportedUserID != target.String() || items[0].ReportedUsername != "target" {
 		t.Errorf("item = %+v, want account report for %s (target)", items[0], target)
+	}
+
+	// Once staff resolved it, the same person can report the account again.
+	if _, err := svc.Resolve(ctx, uuid.New(), items[0].ID, StatusRejected, ""); err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if id, err := svc.ReportAccount(ctx, reporter, target, "again"); err != nil || id == uuid.Nil {
+		t.Errorf("report after resolving = %v, %v; want a new report", id, err)
 	}
 
 	// Reporting yourself is rejected before any insert.

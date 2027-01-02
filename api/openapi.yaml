@@ -11224,8 +11224,9 @@ paths:
       operationId: reportAccount
       summary: Report an account
       description: >-
-        Files an abuse report against another user account (idempotent per
-        reporter). Reporting your own account is 422; an unknown account is 404.
+        Files an abuse report against another user account. While the caller's
+        last report of that account is open, another files nothing; once staff
+        resolved it, the account can be reported again. Reporting your own account is 422; an unknown account is 404.
       tags: [moderation]
       security:
         - bearerAuth: []
@@ -11244,7 +11245,7 @@ paths:
               $ref: "#/components/schemas/CreateReportRequest"
       responses:
         "204":
-          description: The report was filed (or already existed).
+          description: The report was filed (or one is still open).
         "401":
           description: Missing, invalid, or expired token.
           content:

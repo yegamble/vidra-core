@@ -67,13 +67,12 @@ type CreateAccountReportParams struct {
 	PredefinedReasons []string    `json:"predefined_reasons"`
 }
 
-// Report an account (idempotent per reporter+account; returns the new report's
-// id, no row on a repeat). A non-existent target user raises a foreign-key
+// Report an account (idempotent while that reporter's last report of it is open,
+// 0225; returns the new report's id, no row on a repeat). A non-existent target user raises a foreign-key
 // violation, which the service maps to "invalid target". Self-reports are
 // rejected in the service before insert.
 //
-// The conflict names no index: naming one ties this release to that exact index,
-// and a later release narrows it to open reports. This one must keep working then.
+// The conflict names no index, so this works on the schema before 0225 too.
 func (q *Queries) CreateAccountReport(ctx context.Context, arg CreateAccountReportParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, createAccountReport,
 		arg.ReporterID,

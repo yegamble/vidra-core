@@ -4,10 +4,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/vidra/vidra-core/internal/store/sqlcgen"
@@ -126,6 +128,30 @@ func TestPreviewSevereSpammers(t *testing.T) {
 	exec(`INSERT INTO user_bans (user_id, reason) VALUES ($1, 'r')`, banned)
 	exec(`UPDATE users SET is_active = false WHERE id = $1`, full("closed"))
 	exec(`UPDATE users SET role = 'moderator' WHERE id = $1`, full("staff"))
+	// Back at it after serving a suspension, reported by the same three people again.
+	again := seed("again")
+	for round, status := range []string{"accepted", "rejected", "accepted"} {
+		for _, by := range people {
+			file := func() (uuid.UUID, error) {
+				return q.CreateAccountReport(ctx, sqlcgen.CreateAccountReportParams{ReporterID: by, ReportedUserID: pgtype.UUID{Bytes: again, Valid: true}, Reason: "r", PredefinedReasons: spam})
+			}
+			id, err := file()
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+			if _, err := file(); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("round %d, while the last one is open: %v, want no row", round, err)
+			}
+			if _, err := q.ResolveReport(ctx, sqlcgen.ResolveReportParams{ID: id, Status: status}); err != nil {
+				t.Fatal(err)
+			}
+			if round == 0 { // the first round was ten days ago
+				exec(`UPDATE reports SET created_at = now() - interval '10 days' WHERE id = $1`, id)
+				exec(`UPDATE account_report_records SET reported_at = now() - interval '10 days' WHERE report_id = $1`, id)
+			}
+		}
+	}
+	sanction(again, "suspension", 9, "-1 days", nil)
 	top := full("top")
 	flag(top, "b.example")
 
@@ -144,7 +170,10 @@ func TestPreviewSevereSpammers(t *testing.T) {
 			got[l] = r
 		}
 	}
-	for _, l := range []string{"plain", "commented", "remote", "relapsed", "warned", "top"} {
+	if r := got["again"]; r.Reporters != 3 || r.Reports != 3 {
+		t.Errorf("again = %+v, want only the reports since the suspension", r)
+	}
+	for _, l := range []string{"plain", "commented", "remote", "relapsed", "warned", "again", "top"} {
 		if _, ok := got[l]; !ok {
 			t.Errorf("%s is missing", l)
 		}

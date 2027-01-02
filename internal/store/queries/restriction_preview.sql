@@ -167,8 +167,9 @@ ORDER BY l.place;
 -- with, so serving one, or having it lifted, does not lead straight to the next.
 -- Staff and accounts already penalised are left out, as above.
 --
--- It misses repeats: a person can report one account, comment or video only once
--- (reports.sql), so the same people reporting the same account again add nothing.
+-- The same people count again when they report an account that came back to it: they
+-- can once staff resolved their last report of it (0225). One comment, video or
+-- message they can report only once, ever.
 SELECT u.id, u.username, u.display_name, u.created_at,
        s.reporters, s.reports, s.last_reported_at, count(*) OVER () AS total
 FROM (
