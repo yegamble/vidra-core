@@ -27,10 +27,13 @@ RETURNING id;
 -- id, no row on a repeat). A non-existent target user raises a foreign-key
 -- violation, which the service maps to "invalid target". Self-reports are
 -- rejected in the service before insert.
+--
+-- The conflict names no index: naming one ties this release to that exact index,
+-- and a later release narrows it to open reports. This one must keep working then.
 INSERT INTO reports (reporter_id, target_type, reported_user_id, reason, predefined_reasons)
 VALUES (sqlc.arg('reporter_id')::uuid, 'account', sqlc.arg('reported_user_id'), sqlc.arg('reason'),
         COALESCE(sqlc.arg('predefined_reasons')::text[], '{}'))
-ON CONFLICT (reporter_id, reported_user_id) WHERE reported_user_id IS NOT NULL DO NOTHING
+ON CONFLICT DO NOTHING
 RETURNING id;
 
 -- name: CreateRemoteVideoReport :one
